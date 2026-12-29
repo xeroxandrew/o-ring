@@ -1,13 +1,13 @@
 # Artifacts
 
-[Shallow insertion](https://github.com/xeroxandrew/o-ring/releases/tag/station-depth) · [Blade compliance](https://github.com/xeroxandrew/o-ring/releases/tag/station-blades) · [Loaded rise](https://github.com/xeroxandrew/o-ring/releases/tag/station-roll) · [Side contact and lift](https://github.com/xeroxandrew/o-ring/releases/tag/station-retention) · [Mesh convergence](https://github.com/xeroxandrew/o-ring/releases/tag/station-convergence) · [Original contact sweep](https://github.com/xeroxandrew/o-ring/releases/tag/station-contact) · [Free-space inspection](https://github.com/xeroxandrew/o-ring/releases/tag/station-v2) · [All releases](https://github.com/xeroxandrew/o-ring/releases)
+[Second-arm capture](https://github.com/xeroxandrew/o-ring/releases/tag/station-capture) · [Shallow insertion](https://github.com/xeroxandrew/o-ring/releases/tag/station-depth) · [Blade compliance](https://github.com/xeroxandrew/o-ring/releases/tag/station-blades) · [Loaded rise](https://github.com/xeroxandrew/o-ring/releases/tag/station-roll) · [Side contact and lift](https://github.com/xeroxandrew/o-ring/releases/tag/station-retention) · [Mesh convergence](https://github.com/xeroxandrew/o-ring/releases/tag/station-convergence) · [Original contact sweep](https://github.com/xeroxandrew/o-ring/releases/tag/station-contact) · [Free-space inspection](https://github.com/xeroxandrew/o-ring/releases/tag/station-v2) · [All releases](https://github.com/xeroxandrew/o-ring/releases)
 
 Recordings live on GitHub Releases. Append `.mp4` to the recording name in `artifact_id`. The `video` field records the release tag, SHA-256 and byte count. The contact runs use descriptive names. Older station videos use opaque names.
 
 The [index](artifacts/manifest.jsonl) points to each recording's source. For the first five contact recordings, we checked that the published simulation, models, build files, tests and worker match the originals byte for byte. The private inventory retains each original run revision.
 
 ```powershell
-$id = 'hook-a-ae5a9bf254dc'
+$id = 'hook-a-9743e0fb9ecf'
 .\.venv\Scripts\python.exe -B -m cloud.artifacts list
 .\.venv\Scripts\python.exe -B -m cloud.artifacts inspect $id
 ```
@@ -30,6 +30,8 @@ See `validation.csv` for all cases, including the controls. The [report](cloud/e
 The [blade sweeps](STATUS.md#blade-compliance) add wrist offsets, per-blade peaks and preload means, estimated root stress, corrected clearance and retention to `validation.csv`. The damped trials report the assumed modal damping ratio and extra refinement checks in `summary.json`.
 
 The [depth sweeps](STATUS.md#shallow-insertion-limit) record the first offset case through the 700 ms endpoint. The CSV includes `damping_ratio`. The summary reports the largest refinement change, the number of changed retention decisions and the measured depth brackets when available.
+
+The [capture report](cloud/capture_report.py) plots nominal pad forces and ring height from the 50 µs trace. The transfer tables cover all placements and controls. See [the source for each recording](STATUS.md#handoff-recordings) for the receiver geometry and CSV schema used in that run.
 
 ## Register a run
 

@@ -4,21 +4,21 @@
   <a href="PLAN.md">Experiment</a> · <a href="STATUS.md">Results</a> · <a href="docs/cloud.md">Run on Modal</a> · <a href="ARTIFACTS.md">Replays</a> · <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-Can one YAM arm lift a recessed O-ring and hold it long enough for a second arm to grip it? This repo tests the mechanics in MuJoCo before comparing scripted control with π0.5.
+Can two YAM arms pass a recessed O-ring from one tool to the other? This repo tests the mechanics in MuJoCo before comparing scripted control with π0.5.
 
-Start with the [C++20 lift trial](src/simulation/extraction.cpp). It drives a [mounted tool](src/robotics/contact.h) against a [closed elastic ring](src/physics/fixture.cpp), measures the [tip and heel forces](src/physics/extraction.h) separately and [renders four views](src/rendering/contact.h). Python assembles the XML, launches the build on Modal and writes the report.
+Start with the [C++20 handoff](src/simulation/capture.cpp). It drives [both arms](src/robotics/contact.h) against a [closed elastic ring](src/physics/fixture.cpp), measures the [four pad forces](src/physics/extraction.h) separately and [renders four views](src/rendering/contact.h). Python assembles the XML, launches the build on Modal and writes the report.
 
 ![Cross sections of the two development grooves, drawn to scale](docs/groove.svg)
 
 Both grooves are 4 mm wide. Cut the second groove half a millimeter deeper and the hook has 60% less rubber above the surface.
 
-The flexible clip held the ring on both plates with a 35 µm upward error. At the finest timestep, moving 37.5 µm high and 50 µm outward caused more than 100 µm of slip. The simulated mount assumes critical damping. Second-arm capture remains untested. [Measurements and limits](STATUS.md#shallow-insertion-limit).
+Both plates passed the 100 ms handoff at the 180 µm target and the 145 µm shallow boundary. The 50 µs step understated receiver slip by up to 10.50 µm. The frictionless control also exceeded the contact overlap limit. Both checks remain open before peeling. [Measurements and limits](STATUS.md#second-arm-capture).
 
-[A · shallow lift (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-depth/hook-a-ae5a9bf254dc.mp4) · [B · shallow lift (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-depth/hook-b-c5a0d08520a1.mp4) · [Depth and damping recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-depth)
+[A · handoff (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-a-9743e0fb9ecf.mp4) · [B · handoff (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-b-1ad315f3a2c4.mp4) · [All capture recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-capture)
 
 ## Run the station
 
-Follow the [depth test instructions](docs/cloud.md#shallow-insertion-limit) to reproduce the full comparison. For the earlier press and slide test, use a draft release and run the following command.
+Follow the [capture instructions](docs/cloud.md#second-arm-capture) to reproduce the full comparison. For the earlier press and slide test, use a draft release and run the following command.
 
 ```sh
 python -m cloud.launch run contact --plate A --tool hook --video-draft station-example

@@ -133,6 +133,28 @@ Start from the same 180 µm seat. A command 40 µm too high seats the pads 140 �
 
 Each scan starts with a recorded 96-node stroke at 50 µs. For each mesh, timestep and radial offset, report the largest passing height error and smallest failing one. Discard the bracket if any trial on that grid is invalid or if a pass follows a failure as height increases. Keep all rows for diagnosis. Compare matching physical inputs when changing one numerical setting. Count changes in the hold decision separately from the size of the metric changes. A small change in slip can cross the limit.
 
+### Second-arm capture
+
+The [script](src/physics/capture.h) mounts a second flexible clip on the right YAM. A 55° wrist and an offset rail put its pad centers 22.5° around the ring from the picker. Each clip has two independent slides and two bending joints. Bounded motors pull the slides apart. The springs close them when the motors unload. Each picker slide uses 51 N/m and each receiver slide uses 58 N/m. The receiver stem extends an extra 110 mm horizontally to clear the picker wrist. The holder, stem and slides are rigid. The blades use the same 200 GPa modulus and critical damping as the picker. Both tool centers follow the arm servos. The controller uses the known fixture pose and a fixed schedule.
+
+| Time (ms) | Command |
+|---|---|
+| 0–480 | Insert the picker to 180 µm below the centerline. Let both pads settle. Open the receiver clear of the seal. |
+| 480–700 | Lift 1.5 mm over 120 ms. Hold for 100 ms and check the [existing retention limits](#shallow-insertion-limit). |
+| 700–850 | Lower the receiver to 950 µm above the initial centerline over 100 ms. Release its opening force over 30 ms. |
+| 850–1000 | Spread the picker, withdraw it 1.7 mm and raise the receiver 350 µm. |
+| 1000–1100 | Hold the receiver still. Measure both pad reactions, vertical force, picker residual, local height and slip. |
+
+The [driver](src/simulation/capture.cpp) follows the original ring material under the receiver. For the half-edge shift it interpolates between the two bracketing vertices. Require at least 0.5 mm of local rise from 700 ms through 1100 ms, including the interval when the picker withdraws. Check each picker pad through 850 ms. Require at least 10 ms of uninterrupted load on all four pads before opening the picker. Both receiver pads must stay loaded through the end. Each must average at least 0.5 mN during the final hold, with positive mean upward force on the ring from the pair. The picker must unload below 0.1 µN and stay below that threshold throughout the hold. Require at least 0.5 mm of local rise throughout that hold and at most 100 µm of slip relative to the receiver.
+
+Reject a slide stop, premature loading, unintended contact, a rigid strike or nonpositive corrected clearance on either tool. Keep overlap below 5 µm, absolute axial strain below 5%, tracking error below 150 µm and blade rotation below 0.035 rad. Each [pad pair](src/physics/extraction.h) has its own contact rows. Check their forces against the solver reactions on the corresponding arm and leaf joints.
+
+Repeat the nominal, 35 µm shallow and combined 35 µm shallow / 50 µm outward commands with twice the mesh density at 50 µs and with successively halved steps down to 6.25 µs at 96 nodes. Shift the mesh half an edge for all three commands. Also compare the last timestep halving directly. Require the same capture decision and less than 10% change from the 96-node, 50 µs trial in picker height and slip, peak bend, minimum height during transfer, receiver hold height and slip, each receiver pad load and mean upward force. Normalize force, bend and height errors to the refined value and slip error to the 100 µm allowance.
+
+Park the open receiver 3.1 mm above the original ring center. The picker must lift and release and the arc must fall below the height threshold. This control tests the need for support. A separate trial removes friction from both receiving pads while keeping the motion and normal contact. The frictionless result and the two height probes at 800 and 1000 µm are diagnostic. All cases must still meet the numerical limits.
+
+The 300 µs plate contact time constant allows excessive overlap on an unsupported drop. Use a separate 35 µs response on the groove floor and walls for `open`, `smooth` and `supported`, with steps of 12.5 and 6.25 µs. Only the receiver command or the pad friction changes relative to the supported control. Compare the supported result with `nominal` at the same step. This tests the sensitivity of a successful handoff to the plate contact model. Neither response has been calibrated against a real drop.
+
 ## Planned extraction trial
 
 Reset from a recorded seed and let the ring settle. Move the left tool into the groove, lift and hold for a fixed interval. Measure slip. Close the right gripper on the loop, transfer tension gradually and peel the remaining circumference free. Release over the tray. Withdraw the tools, inspect the groove and compare the decision with simulator truth. Bound retries and flag uncertain cases for human review.

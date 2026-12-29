@@ -1,5 +1,84 @@
 # Results
 
+## Second-arm capture
+
+**The receiver held the raised arc on both plates for 100 ms after the picker let go.** The complete [capture test](PLAN.md#second-arm-capture) failed its numerical checks. The frictionless control exceeded the 5 µm overlap limit and the 50 µs timestep understated slip. Keep peeling on hold.
+
+### Transfer at 50 µs
+
+The picker aimed 180 µm below the ring centerline. The shallow command left 145 µm of insertion. The receiver closed 22.5° around the ring at a height of 950 µm. All four pads carried load together before the picker opened at 850 ms.
+
+| Picker command | Shared grip (ms) | Picker released (ms) | A held (mm) | B held (mm) | A slip (µm) | B slip (µm) |
+|---|---:|---:|---:|---:|---:|---:|
+| Target | 38.40 | 879.65 | 1.494 | 1.494 | 30.99 | 30.98 |
+| 35 µm high | 38.90 | 878.55 | 1.362 | 1.362 | 66.76 | 66.75 |
+| 35 µm high and 50 µm outward | 37.15 | 880.25 | 1.365 | 1.365 | 65.65 | 65.68 |
+
+Timing agreed across plates. Height is the minimum rise of the material under the receiver during the final hold. Slip measures its largest downward displacement relative to that wrist since the hold began. The 22,001 samples in each nominal trace show 1.701 mm of picker withdrawal and zero residual picker load. The two receiving pads averaged about 14.53 and 14.67 mN of normal force, with 4.91 mN net upward force on the ring.
+
+At nominal picker depth, lowering the receiver to 800 µm gave a 1.592 mm hold with no measured downward slip. Raising it to 1000 µm gave a 1.433 mm hold with about 61 µm of slip. These two probes use only the base mesh and step.
+
+### Mesh and timestep
+
+All 36 distinct primary trials held the ring. Each plate had three commands at six settings. We used 96 nodes at four steps, then doubled the mesh density or shifted the mesh half an edge at 50 µs. Repeated rows matched exactly. Peak contact overlap was 3.963 µm. The smallest corrected tool clearance was 13.07 µm on B. The picker carried zero load throughout each receiver hold.
+
+| At 6.25 µs | Picker slip A / B (µm) | Receiver slip A / B (µm) | Min receiver hold A / B (mm) |
+|---|---:|---:|---:|
+| Target | 80.10 / 80.09 | 37.49 / 37.48 | 1.472 / 1.472 |
+| 35 µm high | 97.79 / 97.79 | 77.16 / 77.15 | 1.330 / 1.330 |
+| 35 µm high and 50 µm outward | 98.93 / 98.93 | 76.15 / 76.15 | 1.333 / 1.333 |
+
+Doubling the mesh changed receiver slip by at most 0.46 µm. Shifting the mesh changed it by less than 0.93 µm. Both comparisons passed the 10% test on all metrics. The timestep comparison failed. At the shallow outward command, reducing the step from 50 to 6.25 µs added 10.50 µm of slip on A and 10.46 µm on B. We allow less than 10 µm of change, one tenth of the slip allowance. The final halving from 12.5 to 6.25 µs changed slip by at most 0.62 µm. [#22](https://github.com/xeroxandrew/o-ring/issues/22) tracks the choice of reporting step.
+
+### Frictionless release
+
+We ran the controls with a 35 µs contact time constant across the groove. Changing the plate response alone changed the supported results by at most 1.43% against the original 300 µs fixture at the same step. The parked receiver never touched the ring. In all four parked trials the picker released and the arc fell to the floor.
+
+| Receiver | Held on A and B | Peak overlap A / B at 12.5 µs | Peak overlap A / B at 6.25 µs |
+|---|---|---:|---:|
+| Parked | No | 3.862 / 3.862 µm | 3.868 / 3.868 µm |
+| Frictionless | Invalid | 7.101 / 7.074 µm | 7.266 / 7.278 µm |
+| Normal friction | Yes | 3.755 / 3.755 µm | 3.754 / 3.754 µm |
+
+The frictionless receiver lost the ring on both plates. Its largest overlap was at a receiving pad at 897.00 ms and 896.95 ms respectively, after the picker unloaded. Neither timestep resolves slip-out within the 5 µm limit. [#21](https://github.com/xeroxandrew/o-ring/issues/21) tracks the contact fault. We cannot infer a minimum friction coefficient from these trials.
+
+### Earlier attempts
+
+The first setup put the two link 4 housings into contact at reset. All eight A trials failed. Extending the rigid stem 110 mm horizontally separated the wrists. Both plates then transferred the load with 51 N/m receiver springs and an 800 µm approach. The 600 µm and frictionless trials contacted surfaces outside the pads. The parked receiver let the ring fall with about 21 µm of peak overlap.
+
+The final design uses 58 N/m receiver springs and a 950 µm approach. We changed both together, so these results cannot isolate the effect of spring stiffness. The simulation assumes a rigid stem, a known fixture pose, critical blade damping and a fixed ring cross section. The measurements apply to the raised arc. The rest of the ring stays in the groove.
+
+The first combined refinement run hit its time limit and produced no result. We split the sweep into [three runs per plate](docs/cloud.md#second-arm-capture). The six final runs produced 70 rows with 54 distinct cases including controls and height probes. Each recorded stroke matched its reset replay. All 15 native tests passed on each build.
+
+### Handoff recordings
+
+Each clip shows the first case at one fifth speed. The labels describe the whole sweep. Controls and off-center cases appear in the measurements only. The [index](ARTIFACTS.md) links each run to the recorded stroke. Repeated seating and nominal clips can be identical.
+
+| Trial | Recording | Source |
+|---|---|---|
+| A seating, original mount | [hook-a-e32e317bb207 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-a-e32e317bb207.mp4) | [778762c](https://github.com/xeroxandrew/o-ring/commit/778762c99f2f3144ca0bf7761ae48c63a9de4c76) |
+| B seating, original mount | [hook-b-d794937edf2a (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-b-d794937edf2a.mp4) | [f38741a](https://github.com/xeroxandrew/o-ring/commit/f38741a43594b34c91957e241234c0bffe7adee7) |
+| A rejected, wrist collision | [hook-a-a4d81174dce4 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-a-a4d81174dce4.mp4) | [d6dce49](https://github.com/xeroxandrew/o-ring/commit/d6dce4956fb5a764c5f8df7d44369242c0a8a84b) |
+| A seating, offset stem | [hook-a-08e9067a9435 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-a-08e9067a9435.mp4) | [ad2570f](https://github.com/xeroxandrew/o-ring/commit/ad2570f0468e46ce63728008dcfe81004af7e4bd) |
+| B seating, offset stem | [hook-b-a58a6cfc6fd2 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-b-a58a6cfc6fd2.mp4) | [fccdb61](https://github.com/xeroxandrew/o-ring/commit/fccdb619283f435283e7f0253bd9cfbf5f9828b2) |
+| A transfer, failed controls | [hook-a-3372bc2f4384 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-a-3372bc2f4384.mp4) | [439a539](https://github.com/xeroxandrew/o-ring/commit/439a539bed1ce81fecdbbdc2ca2b483742f7a2da) |
+| B transfer, failed controls | [hook-b-aa2e8ab88e1f (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-b-aa2e8ab88e1f.mp4) | [1bb858d](https://github.com/xeroxandrew/o-ring/commit/1bb858d472ebe1d10df24126a6899a540a70a0ce) |
+| A seating, paired control | [hook-a-218d8e36151c (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-a-218d8e36151c.mp4) | [a88fbe8](https://github.com/xeroxandrew/o-ring/commit/a88fbe80a95200a1edbd94ea9940c6ec2343d340) |
+| B seating, paired control | [hook-b-272349087e88 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-b-272349087e88.mp4) | [14d210c](https://github.com/xeroxandrew/o-ring/commit/14d210c0274bee9902d39b82631fc1570e6433df) |
+| A transfer, coarse frictionless control | [hook-a-c3005ff679ff (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-a-c3005ff679ff.mp4) | [e2e05a3](https://github.com/xeroxandrew/o-ring/commit/e2e05a39751cda74003b6f1c37a2ffee97258de2) |
+| A seating, matched controls | [hook-a-6b3363aec814 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-a-6b3363aec814.mp4) | [b6c9d56](https://github.com/xeroxandrew/o-ring/commit/b6c9d5627718b8e1edee782d43e078e44c1c3f6b) |
+| B seating, matched controls | [hook-b-2dbb173900d8 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-b-2dbb173900d8.mp4) | [c610be0](https://github.com/xeroxandrew/o-ring/commit/c610be058ca627ac3062fc7c82744846eab512a6) |
+| A transfer, frictionless fault | [hook-a-3620ba28d235 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-a-3620ba28d235.mp4) | [7c7bb60](https://github.com/xeroxandrew/o-ring/commit/7c7bb6023e2b44bb3632ce4c03cfa82baeedcbfd) |
+| B transfer, frictionless fault | [hook-b-9f2d4f6fc859 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-b-9f2d4f6fc859.mp4) | [6d13288](https://github.com/xeroxandrew/o-ring/commit/6d13288bd14e8b7f9e8e85a47db6804277cbf43b) |
+| A seating, split sweeps | [hook-a-8d30733e6bda (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-a-8d30733e6bda.mp4) | [92540a3](https://github.com/xeroxandrew/o-ring/commit/92540a37da93e5c89c4226651bd63f9f9a73f993) |
+| B seating, split sweeps | [hook-b-643c4bd7d320 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-b-643c4bd7d320.mp4) | [0855040](https://github.com/xeroxandrew/o-ring/commit/0855040df229e21a1bc6ff217d1aebeada4bd84f) |
+| A capture and controls | [hook-a-9743e0fb9ecf (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-a-9743e0fb9ecf.mp4) | [faff892](https://github.com/xeroxandrew/o-ring/commit/faff8927598b62f8396bb83dd355085380756ebb) |
+| B capture and controls | [hook-b-1ad315f3a2c4 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-b-1ad315f3a2c4.mp4) | [859916c](https://github.com/xeroxandrew/o-ring/commit/859916cf01ef9569d559792f62a50c7519e4ea01) |
+| A mesh and alignment | [hook-a-8c5f6cb9423b (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-a-8c5f6cb9423b.mp4) | [10630f6](https://github.com/xeroxandrew/o-ring/commit/10630f6f766cebf91db93d67f50ed07f249c38f6) |
+| B mesh and alignment | [hook-b-8d0a31841024 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-b-8d0a31841024.mp4) | [641a9c9](https://github.com/xeroxandrew/o-ring/commit/641a9c96a7b9117a4a629146b6aaea327f4eded9) |
+| A timestep refinement | [hook-a-fd53ad9b0d90 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-a-fd53ad9b0d90.mp4) | [a6ab3a9](https://github.com/xeroxandrew/o-ring/commit/a6ab3a93995730588c8f489badedd1648781e247) |
+| B timestep refinement | [hook-b-481f302bcdd8 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-b-481f302bcdd8.mp4) | [acbb07d](https://github.com/xeroxandrew/o-ring/commit/acbb07deefe4b9cad162e1f386bf3741c25059fc) |
+
 ## Shallow insertion limit
 
 **A 35 µm upward error passed all 30 checks at that height.** That leaves a commanded seat 145 µm below the ring centerline. With the clip 50 µm outward, the worst slip was 98.93 µm against the 100 µm limit. A 37.5 µm upward error at the same radial offset failed on both plates. Keep the original 180 µm seat as the target.
@@ -37,7 +116,7 @@ The other 48 trials passed the numerical checks. At a given placement and timest
 
 All ten recordings replayed identically after reset. Each build passed 14 native tests. The damping clips show the 50 µs case, which passes even though finer steps fail.
 
-These results bracket a simulated command limit. The two damping probes do not cover every depth. Actual mount damping and local rubber flattening remain unmeasured. We stopped before second-arm capture.
+These results bracket a simulated command limit. The two damping probes do not cover every depth. Actual mount damping and local rubber flattening remain unmeasured.
 
 ### Depth recordings
 
@@ -58,7 +137,7 @@ The clips show the first 96-node case of each sweep at 50 µs and one fifth spee
 
 ## Blade compliance
 
-**Seating depth limited retention on both plates.** With a damped mount the clip passed all ten placement checks per plate. Seating 50 µm too shallow exceeded the 100 µm slip limit. We stopped before second-arm capture.
+**Seating depth limited retention on both plates.** With a damped mount the clip passed all ten placement checks per plate. Seating 50 µm too shallow exceeded the 100 µm slip limit.
 
 ### What changed under load
 
@@ -114,7 +193,7 @@ Each [recording](ARTIFACTS.md) shows the nominal stroke at one fifth speed. The 
 
 ## Loaded rise
 
-A [passive opposing finger](models/tools/clip.xml) held the ring on both plates for 100 ms in simulation. The original hook still slipped after rolling inward. A steeper probe cleared the rim on B. We stopped before second-arm capture.
+A [passive opposing finger](models/tools/clip.xml) held the ring on both plates for 100 ms in simulation. The original hook still slipped after rolling inward. A steeper probe cleared the rim on B.
 
 ### How the clip held the ring
 
@@ -182,7 +261,7 @@ Each [recording](https://github.com/xeroxandrew/o-ring/releases/tag/station-roll
 
 ## Scripted lift and retention
 
-**The original vertical retreat lost the ring on both plates.** Both tools engaged the outer flank, then lost contact within the first 11 ms of a 120 ms lift. The ring stayed in the groove. We stopped before second-arm capture.
+**The original vertical retreat lost the ring on both plates.** Both tools engaged the outer flank, then lost contact within the first 11 ms of a 120 ms lift. The ring stayed in the groove.
 
 | Video | Source | Tool rise | Last load | Retention | Outcome | Valid trials |
 |---|---|---:|---:|---:|---|---:|

@@ -39,7 +39,7 @@ After each run, check usage as it settles.
 
 The first launch records a private volume name in `.private/volume.txt`. Keep that file and the same Modal workspace and environment. A verified run updates [the public index](../artifacts/manifest.jsonl) locally. Review the diff before committing.
 
-Review and commit the updated index before launching another run. Each experiment uses one worker, 8 GiB RAM, no GPU and no configured retries. Blade seating and the four shallow insertion sweeps request eight CPU cores. Other runs request two. Startup allows 120 s, execution 300 s and scale-down 2 s. Image builds, platform restarts and storage can add usage.
+Review and commit the updated index before launching another run. Each experiment uses one worker, 8 GiB RAM, no GPU and no configured retries. Blade seating, the four shallow insertion sweeps and all three second-arm tests request eight CPU cores. Other runs request two. Startup allows 120 s, execution 300 s and scale-down 2 s. Image builds, platform restarts and storage can add usage.
 
 ### Side contact and lift
 
@@ -107,6 +107,21 @@ Start with a fresh draft and the two `bend` commands above. Once both pass, run 
 Expect 45, 43, 16 and 30 rows per plate, respectively. Check the [test grid](../PLAN.md#shallow-insertion-limit) against `validation.csv`. The first row names the filmed trial. Review `brackets` in `summary.json` for each depth scan. Height errors in that field are positive upward. The CSV uses negative depth offsets for the same motion. The damping sweep lists the ratio in each row.
 
 `passed` checks numerical validity and a maximum metric change below 10% for matching cases within a sweep. `classification_changes` counts pairs whose retention decisions disagree. `qualified` requires all cases to retain the ring and pass the load and bend checks. See the [results](../STATUS.md#shallow-insertion-limit) for the failed samples and across-sweep comparisons.
+
+### Second-arm capture
+
+Start a new draft release. Check both plates with the two `bend` commands above using the same source. Run the following commands individually. Review and commit the new recording entry after each one.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run capture --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run capture --plate B --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run handoff --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run handoff --plate B --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run timing --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run timing --plate B --tool hook --video-draft $tag
+```
+
+`capture` tests ten placements and controls per plate. `handoff` checks the denser mesh, a 25 µs timestep and half-edge shifts in 16 cases including controls. `timing` checks the 50, 12.5 and 6.25 µs steps in nine cases. Each sweep films and replays the first nominal stroke. The [native review](../src/simulation/capture.cpp) writes `summary.json`. Check `passed` for numerical validity, `qualified` for the [transfer and refinement criteria](../PLAN.md#second-arm-capture) and `outcome` for the filmed case. A null `max_change` means a required comparison could not be made. Inspect `captured`, `faults` and `rigid_pair` for each row in `validation.csv`. Load and release times indicate the start of the final uninterrupted state. A value of −1 means that state did not persist. The `open`, `smooth` and `supported` controls share a shorter plate contact time constant in `capture` and `handoff`. Compare each supported control with the nominal case at the same timestep. Check `peak_ms` and `peak_surface` to locate the deepest contact in each trial.
 
 ## Private limits
 
