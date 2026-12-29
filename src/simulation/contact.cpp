@@ -4,6 +4,7 @@
 
 #include <iostream>
 #include <memory>
+#include <span>
 #include <string_view>
 
 namespace fs = std::filesystem;
@@ -22,10 +23,14 @@ double tip_impedance(double mass) {
   return impedance;
 }
 
-void split_compliance(mjContact& a, mjContact& b) {
-  const double deepest = std::min(a.dist,b.dist);
-  const double ratio = (a.dist+b.dist)/deepest;
-  for (auto* c : {&a,&b}) {
+void split_compliance(std::span<mjContact*> contacts) {
+  double deepest = 0, sum = 0;
+  for (auto* c : contacts) {
+    deepest = std::min(deepest,c->dist);
+    sum += c->dist;
+  }
+  const double ratio = sum/deepest;
+  for (auto* c : contacts) {
     const double impedance = 1 - (1-c->solimp[0])*ratio;
     if (!(impedance > 0 && impedance < 1)) throw std::runtime_error("Invalid shared stiffness");
     c->solimp[0] = c->solimp[1] = impedance;
@@ -41,56 +46,56 @@ void split_compliance(mjContact& a, mjContact& b) {
 void test_compliance() {
   for (int n : {48,96,192}) {
     const double mass = .001/n;
-    for (double ratio : {0., .125, .5, 1.}) {
-      mjContact a{}, b{};
-      a.dist = -2e-6;
-      b.dist = a.dist*ratio;
-      a.solimp[0] = b.solimp[0] = tip_impedance(mass);
-      split_compliance(a,b);
+    for (int count : {1,2,6,10}) {
+      std::vector<mjContact> patches(count);
+      std::vector<mjContact*> contacts;
+      for (int i = 0; i<count; ++i) {
+        auto& c = patches[i];
+        c.dist = -2e-6 * (i+1) / count;
+        c.solimp[0] = tip_impedance(mass);
+        contacts.push_back(&c);
+      }
+      split_compliance(contacts);
       auto force = [mass](const mjContact& c) {
         if (c.solimp[0] != c.solimp[1]) throw std::runtime_error("Nonuniform patch impedance");
         return -c.dist*mass / ((1-c.solimp[0])*tau*tau);
       };
-      if (std::abs(force(a)+force(b)-.008) > 1e-12)
-        throw std::runtime_error("Static stiffness changed at a vertex");
       auto damping = [mass](const mjContact& c) {
         if (std::abs(c.solref[0]*c.solref[1]-tau) > 1e-12)
           throw std::runtime_error("Patch time scale changed");
         return 2*mass/((1-c.solimp[0])*c.solref[0]);
       };
-      if (std::abs((damping(a)+damping(b))/(2*stiffness*tau*damping_ratio)-1) > 2e-6)
+      double total = 0, viscous = 0;
+      for (const auto& c : patches) {
+        total += force(c);
+        viscous += damping(c);
+      }
+      if (std::abs(total-.008) > 1e-12)
+        throw std::runtime_error("Static stiffness changed at a vertex");
+      if (std::abs(viscous/(2*stiffness*tau*damping_ratio)-1) > 2e-6)
         throw std::runtime_error("Damping changed at a vertex");
     }
   }
 }
 
-// A round tip can overlap two neighboring capsules near their common vertex.
-// They describe a single surface. Share its compliance so the elastic sum
-// is k * max(depth), continuous when either candidate leaves the patch.
+// One short working end can span several capsules on the same crown.
+// Share its compliance so the elastic sum is k * max(depth), continuous
+// when any candidate leaves the patch.
 // Preserve each contact, its velocity, friction cone and reaction on the rod.
-void share_tip(const mjModel* m, mjData* d, int tool) {
-  mjContact* first = nullptr;
-  mjContact* second = nullptr;
-  int previous = -1;
+void share_tip(const mjModel* m, mjData* d, int tool, const double* tip, double reach,
+               std::vector<mjContact*>& contacts) {
+  contacts.clear();
   for (int i=0; i<d->ncon; ++i) {
     auto& c = d->contact[i];
     const int side = c.flex[0]==0 ? 0 : (c.flex[1]==0 ? 1 : -1);
     if (side<0 || c.dist>=0 || c.efc_address<0) continue;
     const int geom = c.geom[1-side];
     if (geom<0 || m->geom_bodyid[geom]!=tool) continue;
-    if (!first) {
-      first = &c;
-      previous = c.elem[side];
-    } else {
-      const int delta = std::abs(previous-c.elem[side]);
-      if (second || previous<0 || c.elem[side]<0 ||
-          (delta!=1 && delta!=m->flex_edgenum[0]-1) ||
-          mju_dist3(first->pos,c.pos) > 2*m->geom_size[3*geom])
-        throw std::runtime_error("Expected one local contact patch");
-      second = &c;
-    }
+    if (mju_dist3(tip,c.pos)>reach || std::abs(c.frame[2])<.9)
+      throw std::runtime_error("Contact outside the working end or the crown");
+    contacts.push_back(&c);
   }
-  if (second) split_compliance(*first,*second);
+  if (contacts.size()>1) split_compliance(contacts);
 }
 
 struct Load {
@@ -174,6 +179,9 @@ Sample simulate(const mjModel* m, mjData* d, const Trial& run, const fs::path& f
   trace << std::setprecision(17)
         << "time_s,normal_n,tangent_n,tip_y_m,ring_y_m,deflection_m,overlap_m,tracking_m\n";
   std::vector<double> baseline(nodes/2);
+  std::vector<mjContact*> contacts;
+  // One cap diameter beyond the end of the straight probe or 2 mm hook.
+  const double reach = (run.tool=="hook" ? .002 : 0) + .00032;
   for (int k=0; k<=steps; ++k) {
     const double t = k*dt;
     if (std::abs(d->time-t)>1e-9) throw std::runtime_error("Unexpected reset");
@@ -181,7 +189,7 @@ Sample simulate(const mjModel* m, mjData* d, const Trial& run, const fs::path& f
       arm.command(d);
       // The discrete solver regularizes the detected contacts in step 2.
       mj_step1(m,d);
-      share_tip(m,d,run.mount);
+      share_tip(m,d,run.mount,arm.point(d).data(),reach,contacts);
       mj_step2(m,d);
       arm.check(d);
     } else {
