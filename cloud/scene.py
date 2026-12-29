@@ -16,9 +16,12 @@ def _receiver():
     # A dogleg connects the wrist shaft to the offset rail. The right arm
     # faces the other way, so the rail also needs a half turn about its Z.
     stem, neck = tool.findall("geom[@type='capsule']")
-    stem.set("fromto", "0 0 .0935 -.0054570657 0 .175")
-    neck.set("fromto", "-.0054570657 0 .175 -.0054570657 .003585 .18688")
-    elbow = ET.SubElement(tool, "frame", pos="-.0054570657 0 .192", axisangle="1 0 0 .6108652381980153")
+    # Extend 110 mm horizontally at this pitch to separate the two
+    # link 4 housings without changing the distal pad positions.
+    stem.set("fromto", "0 0 .0935 -.0054570657 .0901067249 .238093408")
+    neck.set("fromto", "-.0054570657 .0901067249 .238093408 -.0054570657 .0936917249 .249973408")
+    elbow = ET.SubElement(tool, "frame", pos="-.0054570657 .0901067249 .255093408",
+                          axisangle="1 0 0 .6108652381980153")
     frame.attrib.clear()
     frame.set("axisangle", "0 0 1 -2.748893571891069")
     elbow.append(frame)

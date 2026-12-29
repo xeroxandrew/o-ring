@@ -15,7 +15,7 @@ TRACE = ("time_s,left_outer_n,left_inner_n,right_outer_n,right_inner_n,left_tip_
 CHECKS = ("plate,tool,experiment,case,nodes,dt_s,shallow_um,radial_um,target_um,picker_hold_m,"
           "picker_slip_m,receiver_start_m,receiver_radius_m,left_release_ms,right_load_ms,"
           "shared_ms,right_outer_n,right_inner_n,right_up_n,left_residual_n,held_m,slip_m,"
-          "left_gap_m,right_gap_m,overlap_m,tracking_m,strain,bend_m,plate_steps,rigid_pair,"
+          "left_gap_m,right_gap_m,overlap_m,tracking_m,strain,bend_m,transfer_min_m,plate_steps,rigid_pair,"
           "faults,valid,captured").split(",")
 _FAULTS = ("slide stop", "unintended contact", "plate or tool strike", "clearance", "overlap",
            "strain", "tracking", "bend", "picker preload", "premature receiver load")
@@ -111,7 +111,7 @@ def render_report(run: Path, tag: str) -> Path:
     transfer = _table(trials, "Load transfer and receiver hold", {
         "right_load_ms": "Receiver load<br>ms", "left_release_ms": "Picker release<br>ms",
         "shared_ms": "Shared load<br>ms", "held_m": "Held lift<br>µm",
-        "slip_m": "Slip<br>µm", "captured": "Captured"})
+        "slip_m": "Slip<br>µm", "transfer_min_m": "Min since 700 ms<br>µm", "captured": "Captured"})
     loads = _table(trials, "Pad loads and residual force", {
         "right_outer_n": "Receiver outer<br>mN", "right_inner_n": "Receiver inner<br>mN",
         "right_up_n": "Receiver upward<br>mN", "left_residual_n": "Picker residual<br>mN"})
@@ -127,7 +127,7 @@ def render_report(run: Path, tag: str) -> Path:
         "rigid_pair": "Rigid pair", "faults": "Faults"})
     title = "Second-arm capture" if experiment == "capture" else "Handoff refinement"
     variants = ("Lower and higher vary the receiver height. Inward uses a −50 µm radial offset."
-                if experiment == "capture" else "Half and limit_half rotate the mesh by half an edge.")
+                if experiment == "capture" else "The three half cases rotate the mesh by half an edge.")
     replay = "identical" if summary["replay_identical"] else "mismatch"
     status = "Passed" if summary["passed"] else "Failed"
     qualified = "Passed" if summary["qualified"] else "Failed"
@@ -148,8 +148,9 @@ from {hold*1e3:g} to {duration*1e3:g} ms.</p>
 <main><div>{player(run.name, tag)}</div><div>{plots}</div></main>
 <h2>Transfer</h2>
 <p>Qualification requires every primary case to transfer the ring and pass the numerical checks.
-Load and release times run from the start of the trial. A dash means the event was absent.
-Shared load measures the time both tools carried load together. Tables use every simulation step.</p>
+Load and release mark the start of the final uninterrupted state. A dash means it did not persist.
+Shared time counts continuous contact on all four pads up to the opening command at 850 ms,
+provided the receiver stays loaded. Tables use every simulation step.</p>
 {transfer}{loads}
 <h2>Insertion and controls</h2>
 <p>The picker targets 180 µm of insertion. A 35 µm shallow error leaves 145 µm at the limit.

@@ -26,13 +26,13 @@ class CaptureReportTests(unittest.TestCase):
         self.trials = []
         for nodes, step, case in extraction_cases(experiment, "hook"):
             control = case in ("open", "smooth")
-            shallow = 35 if case in ("limit", "edge", "limit_half", "inward") else 0
-            radial = {"edge": 50, "inward": -50}.get(case, 0)
+            shallow = 35 if case in ("limit", "edge", "limit_half", "edge_half", "inward") else 0
+            radial = {"edge": 50, "edge_half": 50, "inward": -50}.get(case, 0)
             self.trials.append([
                 plate, "hook", experiment, case, nodes, step / 1e6, shallow, radial, 0, .0013,
                 22e-6, .0014, .016, 900, -1 if control else 812.5, 0 if control else 87.5,
                 .003, .004, .00075, 0, .0012, 66e-6, 9e-6, 24e-6, 5e-6, 2e-6, .021, 3e-6,
-                0, "none", 0, 1, int(not control)])
+                .0011, 0, "none", 0, 1, int(not control)])
 
     def write_trace(self, bad=None):
         with (self.run / "trajectory.csv").open("w", newline="", encoding="utf-8") as f:
@@ -80,7 +80,7 @@ class CaptureReportTests(unittest.TestCase):
         self.assertIn("13.50%", html)
         self.assertIn("slide stop, plate or tool strike, premature receiver load", html)
         self.assertEqual(html.count('<tr class="Failed">'), 4)
-        self.assertEqual(html.count('<tr class="Valid">'), 4 * 18)
+        self.assertEqual(html.count('<tr class="Valid">'), 4 * 19)
         self.assertIn("<td>6.25</td>", html)
 
     def test_valid_miss(self):

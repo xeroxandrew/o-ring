@@ -139,7 +139,7 @@ std::set<Key> cases(const std::string& experiment) {
       keys.emplace(name,192,50e-6);
       for (double dt:{25e-6,12.5e-6,6.25e-6}) keys.emplace(name,96,dt);
     }
-    for (auto name:{"half","limit_half"}) keys.emplace(name,96,50e-6);
+    for (auto name:{"half","limit_half","edge_half"}) keys.emplace(name,96,50e-6);
   } else throw std::runtime_error("Unknown experiment");
   return keys;
 }
@@ -161,7 +161,7 @@ void review(const fs::path& dir) {
     if (!(stream>>c.plate>>tool>>c.experiment>>c.mode>>c.nodes>>c.dt>>shallow>>radial>>target
           >>r.picker_hold>>r.picker_slip>>r.start>>r.radius_at_start>>r.release>>r.load>>r.shared
           >>r.outer>>r.inner>>r.up>>r.residual>>r.held>>r.slip>>r.left_gap>>r.right_gap>>r.overlap
-          >>r.tracking>>r.strain>>r.bend>>r.strikes>>r.pair>>r.faults>>valid>>captured) ||
+          >>r.tracking>>r.strain>>r.bend>>r.minimum>>r.strikes>>r.pair>>r.faults>>valid>>captured) ||
         stream>>extra || tool!="hook" || (c.plate!="A" && c.plate!="B") || shallow!=c.shallow() ||
         radial!=c.radial() || target!=c.target() || valid!=!r.faults || captured!=r.captured())
       throw std::runtime_error("Inconsistent result");
@@ -172,7 +172,7 @@ void review(const fs::path& dir) {
       throw std::runtime_error("Mixed trials");
     if (!pending.erase({c.mode,c.nodes,c.dt})) throw std::runtime_error("Unexpected trial");
     passed&=!r.faults;
-    if (c.mode=="open") qualified&=r.load<0 && !captured;
+    if (c.mode=="open") qualified&=r.released() && r.load<0 && r.held<retention && !captured;
     else if (c.mode!="smooth" && c.mode!="lower" && c.mode!="higher") qualified&=captured;
     results.push_back(r);
   }
@@ -184,11 +184,14 @@ void review(const fs::path& dir) {
   if (refine) for (const auto& row:results) {
     const auto& c=row.run;
     if (c.mode=="open" || c.mode=="smooth") continue;
-    const std::string base=c.mode=="half"?"nominal":c.mode=="limit_half"?"limit":c.mode;
+    const std::string base=c.mode=="half"?"nominal":c.mode.substr(0,c.mode.find("_half"));
     const auto reference=std::find_if(results.begin(),results.end(),[&](const auto& trial) {
       return trial.run.mode==base && trial.run.nodes==96 && trial.run.dt==50e-6;
     });
     worst=std::max(worst,change(*reference,row));
+    if (c.dt==6.25e-6) for (const auto& prior:results)
+      if (prior.run.mode==base && prior.run.dt==12.5e-6)
+        worst=std::max(worst,change(prior,row));
   }
   const auto outcome=first.faults?"invalid":first.captured()?"captured":"miss";
   std::ofstream out(dir/"summary.json");
@@ -218,13 +221,13 @@ void test() {
       const bool left=i<=17200 || fault==1;
       const bool right=i>=(fault==2?16900:16200) && !(fault==3 && i==21111);
       transfer.sample(i*c.dt,left?grip:Load{},right?grip:Load{},0,0,.001,
-                      fault==4 && i>20000?.0008:.001,radius);
+                      fault==5 && i==18000?0:fault==4 && i>20000?.0008:.001,radius);
     }
     transfer.r.left_gap=transfer.r.right_gap=.00003;
     transfer.finish();
     return transfer.r.captured();
   };
-  if (!trial(0) || trial(1) || trial(2) || trial(3) || trial(4))
+  if (!trial(0) || trial(1) || trial(2) || trial(3) || trial(4) || trial(5))
     throw std::runtime_error("Invalid transfer gate");
 }
 }  // namespace

@@ -12,11 +12,11 @@ struct Trial {
   std::string plate, experiment, mode;
   int nodes;
   double dt;
-  bool half() const { return mode=="half" || mode=="limit_half"; }
+  bool half() const { return mode=="half" || mode.ends_with("_half"); }
   int shallow() const {
-    return mode=="limit" || mode=="limit_half" || mode=="edge" || mode=="inward" ? 35 : 0;
+    return mode=="limit" || mode=="limit_half" || radial()!=0 ? 35 : 0;
   }
-  int radial() const { return mode=="edge"?50:mode=="inward"?-50:0; }
+  int radial() const { return mode=="edge" || mode=="edge_half"?50:mode=="inward"?-50:0; }
   int target() const {
     return mode=="open"?3100:mode=="lower"?600:mode=="higher"?1000:800;
   }
@@ -51,22 +51,25 @@ struct Script {
 constexpr auto columns="plate,tool,experiment,case,nodes,dt_s,shallow_um,radial_um,target_um,"
     "picker_hold_m,picker_slip_m,receiver_start_m,receiver_radius_m,left_release_ms,right_load_ms,"
     "shared_ms,right_outer_n,right_inner_n,right_up_n,left_residual_n,held_m,slip_m,left_gap_m,"
-    "right_gap_m,overlap_m,tracking_m,strain,bend_m,plate_steps,rigid_pair,faults,valid,captured";
+    "right_gap_m,overlap_m,tracking_m,strain,bend_m,transfer_min_m,plate_steps,rigid_pair,faults,valid,captured";
 
 struct Result {
   Trial run;
   double picker_hold=1,picker_slip=0,start=0,radius_at_start=0,release=-1,load=-1,shared=0;
   double outer=0,inner=0,up=0,residual=0,held=1,slip=0;
-  double left_gap=0,right_gap=0,overlap=0,tracking=0,strain=0,bend=0;
+  double left_gap=0,right_gap=0,overlap=0,tracking=0,strain=0,bend=0,minimum=1;
   int strikes=0;
   std::string pair="none";
   int faults=0;
 
-  bool captured() const {
+  bool released() const {
     return !faults && picker_hold>=retention && picker_slip<=.0001 && start>=retention &&
-           load>=700-1e-8 && shared>=10-1e-8 && release>=850-1e-8 && release<=1000+1e-8 &&
+           release>=850-1e-8 && release<=1000+1e-8 && residual<loaded;
+  }
+  bool captured() const {
+    return released() && minimum>=retention && load>=700-1e-8 && shared>=10-1e-8 &&
            load+shared<=release+1e-8 && std::min(outer,inner)>=.0005 && up>0 &&
-           residual<loaded && held>=retention && slip<=.0001;
+           held>=retention && slip<=.0001;
   }
   std::string row() const {
     std::ostringstream out;
@@ -74,7 +77,7 @@ struct Result {
        <<','<<run.dt<<','<<run.shallow()<<','<<run.radial()<<','<<run.target()<<','<<picker_hold
        <<','<<picker_slip<<','<<start<<','<<radius_at_start<<','<<release<<','<<load<<','<<shared
        <<','<<outer<<','<<inner<<','<<up<<','<<residual<<','<<held<<','<<slip<<','<<left_gap
-       <<','<<right_gap<<','<<overlap<<','<<tracking<<','<<strain<<','<<bend<<','<<strikes
+       <<','<<right_gap<<','<<overlap<<','<<tracking<<','<<strain<<','<<bend<<','<<minimum<<','<<strikes
        <<','<<pair<<','<<faults<<','<<(!faults)<<','<<captured()<<'\n';
     return out.str();
   }
@@ -104,6 +107,7 @@ struct Transfer {
       r.picker_slip=std::max(r.picker_slip,left_zero-(arc-left_z));
     }
     if (std::abs(t-.70)<eps) { r.start=local; r.radius_at_start=radial; }
+    if (t>=.70-eps) r.minimum=std::min(r.minimum,local);
     if (receiver && r.load<0) r.load=ms;
     if (!receiver) { r.load=-1; r.shared=0; }
     if (std::abs(t-.85)<eps && continuous && receiver) r.shared=ms-r.load;
@@ -139,7 +143,9 @@ struct Transfer {
 inline double change(const Result& a,const Result& b) {
   if (!a.captured() || !b.captured()) return INFINITY;
   auto relative=[](double x,double reference){return std::abs(x/reference-1);};
-  return std::max({relative(a.held,b.held),relative(a.outer,b.outer),relative(a.inner,b.inner),
+  return std::max({relative(a.picker_hold,b.picker_hold),std::abs(a.picker_slip-b.picker_slip)/.0001,
+                   relative(a.minimum,b.minimum),relative(a.bend,b.bend),
+                   relative(a.held,b.held),relative(a.outer,b.outer),relative(a.inner,b.inner),
                    relative(a.up,b.up),std::abs(a.slip-b.slip)/.0001});
 }
 }  // namespace oring::capture

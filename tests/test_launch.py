@@ -134,7 +134,7 @@ class LaunchTests(unittest.TestCase):
         for mode in ("nominal", "limit", "edge"):
             for nodes, step in ((192, 50), (96, 25), (96, 12.5), (96, 6.25)):
                 self.assertIn((nodes, step, mode), handoff)
-        for mode in ("half", "limit_half"):
+        for mode in ("half", "limit_half", "edge_half"):
             self.assertIn((96, 50, mode), handoff)
 
     @patch("cloud.launch.draft_id")
