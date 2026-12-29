@@ -65,10 +65,14 @@ Sample simulate(const mjModel* m, mjData* d, const Trial& run, const fs::path& f
   const double dt = m->opt.timestep;
   auto ticks = [dt](double t){return int(std::lround(t/dt));};
   const int steps = ticks(.32);
-  int nearest = 0;
+  // Both generated meshes start on +X or half an edge past it. Track
+  // the material at the initial -X bearing even when it bisects an edge.
+  const int anchor = nodes/2;
+  const bool half = std::abs(d->flexvert_xpos[3*anchor+1])>1e-9;
+  if (half != (run.mode=="half")) throw std::runtime_error("Wrong mesh alignment");
   double peak = 0, overlap = 0, strain = 0, tracking = 0, deflection = 0;
   double hold = 0, slide = 0, drag = 0, slip = 0;
-  int hits = 0, contact = 0;
+  int hits = 0, contact = 0, holding = 0, sliding = 0, after = 0;
   std::ostringstream trace;
   trace << std::setprecision(17)
         << "time_s,normal_n,tangent_n,tip_y_m,ring_y_m,deflection_m,overlap_m,tracking_m\n";
@@ -94,14 +98,13 @@ Sample simulate(const mjModel* m, mjData* d, const Trial& run, const fs::path& f
     if (!std::isfinite(error)) throw std::runtime_error("Nonfinite tracking error");
     tracking = std::max(error,tracking);
     overlap = std::max(overlap,load.overlap);
-    if (k < steps) {
-      hits += load.strike;
-      contact += load.normal > 1e-7;
-    }
+    const bool active = load.normal > 1e-7;
+    hits += load.strike;
+    if (k < steps) contact += active;
+    if (k >= ticks(.30)) after += active;
     deflection = 0;
     for (int i=0; i<nodes; ++i) {
       const auto* p = d->flexvert_xpos + 3*i;
-      if (!k && p[0] < d->flexvert_xpos[3*nearest]) nearest=i;
       const double e = d->flexedge_length[i]/m->flexedge_length0[i]-1;
       if (!std::isfinite(e)) throw std::runtime_error("Invalid strain");
       strain = std::max(strain,std::abs(e));
@@ -112,11 +115,16 @@ Sample simulate(const mjModel* m, mjData* d, const Trial& run, const fs::path& f
       deflection = std::max(deflection,std::abs(span-baseline[i]));
     }
     peak = std::max(peak,deflection);
-    const double y = d->flexvert_xpos[3*nearest+1];
+    const auto* marker = d->flexvert_xpos + 3*anchor+1;
+    const double y = half ? .5*(marker[-3]+marker[0]) : *marker;
     if (k == ticks(.14)) slip = y-tip[1];
     if (k == ticks(.20)) slip += tip[1]-y;
-    if (k >= ticks(.12) && k < ticks(.14)) hold += load.normal;
+    if (k >= ticks(.12) && k < ticks(.14)) {
+      holding += active;
+      hold += load.normal;
+    }
     if (k >= ticks(.14) && k < ticks(.20)) {
+      sliding += active;
       slide += load.normal;
       drag += load.tangent;
     }
@@ -131,8 +139,9 @@ Sample simulate(const mjModel* m, mjData* d, const Trial& run, const fs::path& f
   slide /= ticks(.06);
   drag /= ticks(.06);
   const bool expected = run.mode=="clear" ? contact==0 :
-      (hold>1e-4 && slide>1e-4 && (run.mode=="smooth" ? drag<1e-8 : drag>1e-5));
-  const bool valid = expected && !hits && overlap<5e-6 && strain<.05 && tracking<.00015;
+      (holding==ticks(.02) && sliding==ticks(.06) && hold>1e-4 && slide>1e-4 &&
+       (run.mode=="smooth" ? drag<1e-8 : drag>1e-5));
+  const bool valid = expected && !after && !hits && overlap<5e-6 && strain<.05 && tracking<.00015;
   std::ostringstream row;
   row << std::setprecision(15) << run.plate << ',' << run.tool << ',' << run.mode << ','
       << nodes << ',' << dt << ',' << run.pitch << ',' << contact*dt*1000 << ',' << hits

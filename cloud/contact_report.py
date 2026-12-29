@@ -23,7 +23,7 @@ _COLUMNS = {
     "pitch_deg": ("Pitch<br>°", 1), "contact_ms": ("Contact<br>ms", 1),
     "plate_steps": ("Plate<br>steps", 1), "hold_n": ("Hold<br>mN", 1e3),
     "slide_n": ("Slide<br>mN", 1e3), "drag_n": ("Drag<br>mN", 1e3),
-    "slip_m": ("Slip<br>µm", 1e6), "peak_deflection_m": ("Deflection<br>µm", 1e6),
+    "slip_m": ("Relative Y<br>µm", 1e6), "peak_deflection_m": ("Deflection<br>µm", 1e6),
     "residual_m": ("Residual<br>µm", 1e6), "overlap_m": ("Overlap<br>µm", 1e6),
     "peak_strain": ("Strain<br>%", 100), "tracking_m": ("Tip error<br>µm", 1e6),
     "mu": ("Friction<br>µ", 1), "drive_g": ("Drive<br>g", 1), "travel_m": ("Travel<br>µm", 1e6),
@@ -151,10 +151,11 @@ tr>:first-child{background:inherit}caption{width:max-content;padding-bottom:6px;
 measurements. These tests do not establish rubber material accuracy or successful extraction.</aside>
 <section><h2>Hold and slide</h2>
 <p>Hold and slide show mean normal force over 120–140 ms and 140–200 ms. Drag is the mean sum of
-absolute tangential forces during the slide. Slip tracks tool travel along +Y relative to the ring
-point nearest the initial load.</p>
+absolute tangential forces during the slide. Relative Y tracks tool travel along +Y relative to the
+ring material initially at the negative X axis. The clearance pass measures travel without contact.</p>
 <p>Deflection is the largest absolute change in diameter between opposite material points.
-Overlap measures contact penetration. Tip error is the peak distance from the commanded tip position.</p>
+Overlap measures penetration across all contacts, including the floor. Tip error is the peak distance
+from the commanded tip position.</p>
 $contact</section>
 <section><h2>Floor friction</h2>
 <p>With the side walls disabled, the ring settles for 20 ms, moves under lateral load for 20 ms and

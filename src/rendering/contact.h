@@ -61,7 +61,7 @@ class ContactViews {
     number << std::setprecision(4) << value << ' ' << units;
     mjr_label({x, 62, 306, 32}, mjFONT_NORMAL, title, .08f, .14f, .18f, 1,
               .65f, .8f, .85f, &context);
-    mjr_label({x, 14, 306, 48}, mjFONT_BIG, number.str().c_str(), .08f, .14f, .18f, 1,
+    mjr_label({x, 14, 306, 48}, mjFONT_NORMAL, number.str().c_str(), .08f, .14f, .18f, 1,
               1, 1, 1, &context);
   }
 
@@ -82,6 +82,7 @@ class ContactViews {
     option.flags[mjVIS_FLEXVERT] = option.flags[mjVIS_FLEXSKIN] = 0;
     mjv_defaultScene(&scene);
     mjv_makeScene(m, &scene, 4096);
+    scene.flags[mjRND_SHADOW] = 0;  // Avoid a bench-scale shadow map in the macro view.
     mjr_defaultContext(&context);
     mjr_makeContext(m, &context, mjFONTSCALE_150);
     mjr_resizeOffscreen(width, height, &context);
@@ -113,13 +114,13 @@ class ContactViews {
     time << std::fixed << std::setprecision(1) << time_s * 1000 << " ms";
     mjr_label({666, 820, 302, 60}, mjFONT_BIG, time.str().c_str(), .04f, .09f, .12f, 1,
               .65f, .8f, .85f, &context);
-    const bool loaded = normal_N > 0;
+    const bool loaded = normal_N > 1e-7;
     mjr_label({988, 826, 276, 48}, mjFONT_NORMAL, loaded ? "LOADED" : "UNLOADED",
               loaded ? .99f : .60f, .76f, loaded ? .33f : .82f, 1, .04f, .09f, .12f, &context);
     metric(0, "Normal force", normal_N * 1000, "mN");
     metric(1, "Tangential force", tangential_N * 1000, "mN");
-    metric(2, "Deflection", deflection_m * 1000, "mm");
-    metric(3, "Penetration", penetration_m * 1000, "mm");
+    metric(2, "Diameter change", deflection_m * 1e6, "um");
+    metric(3, "Max overlap (all)", penetration_m * 1e6, "um");
 
     mjr_readPixels(rgb.data(), nullptr, {0, 0, width, height}, &context);
     if (mjr_getError()) throw std::runtime_error("OpenGL error");

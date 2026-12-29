@@ -1,5 +1,6 @@
 #pragma once
 #include "arms.h"
+#include <vector>
 
 namespace oring {
 
@@ -13,6 +14,7 @@ class ContactDrive {
   double pitch, level;
   bool clear;
   Vec offset{};  // Terminal surface relative to the left grasp site.
+  std::vector<mjtNum> acceleration, velocity, effort;
   static constexpr double radius = .01426, base = .34;
 
   static double ramp(double t, double a, double b) {
@@ -53,7 +55,8 @@ class ContactDrive {
  public:
   ContactDrive(const mjModel* model, mjData* d, double top, double degrees, bool miss)
       : arms(model, d), m(model), edge(arms.find(mjOBJ_GEOM, "left_terminal")),
-        pitch(degrees*std::numbers::pi/180), level(top), clear(miss) {
+        pitch(degrees*std::numbers::pi/180), level(top), clear(miss),
+        acceleration(m->nv), velocity(m->nv), effort(m->nv) {
     // The last hook segment lies horizontally. Track the rounded end at
     // the named site even when the other end is fractionally lower.
     reset(d, Arms::solve(.06, .06, pitch));
@@ -74,8 +77,24 @@ class ContactDrive {
     return mju_dist3(point(d).data(), target(t).data());
   }
 
-  void command(mjData* d, bool initial=false) const {
-    const auto q = pose(d->time), next = pose(d->time + m->opt.timestep);
+  void command(mjData* d, bool initial=false) {
+    const double dt = m->opt.timestep;
+    const auto prev = pose(d->time-dt), q = pose(d->time), next = pose(d->time+dt);
+    for (int j=0; j<6; ++j) {
+      const int v = m->jnt_dofadr[arms.sides[0].joint[j]];
+      velocity[v] = (q[j]-prev[j])/dt;
+      acceleration[v] = (next[j]-2*q[j]+prev[j])/(dt*dt);
+    }
+    // Feed forward the inertia and bounded dry friction of the drives.
+    // Exclude contact forces so the ring can resist the motion.
+    mj_mulM(m,d,effort.data(),acceleration.data());
+    for (int row=0; row<d->nefc; ++row) {
+      if (d->efc_type[row]!=mjCNSTR_FRICTION_DOF) continue;
+      const int v=d->efc_id[row];
+      const double loss=d->efc_frictionloss[row];
+      const double demand=acceleration[v]+d->efc_KBIP[4*row+1]*velocity[v];
+      effort[v] += std::clamp(d->efc_D[row]*demand,-loss,loss);
+    }
     for (int i = 0; i < 2; ++i) {
       const auto& s = arms.sides[i];
       for (int j = 0; j < 6; ++j) {
@@ -83,10 +102,13 @@ class ContactDrive {
         const double kp = m->actuator_gainprm[a*mjNGAIN];
         const double kv = -m->actuator_biasprm[a*mjNBIAS+2];
         const double desired = i ? arms.goal[j] : q[j];
-        const double rate = i ? 0 : (next[j]-q[j])/m->opt.timestep;
+        const double rate = velocity[v];
         const double e = desired - d->qpos[m->jnt_qposadr[k]];
-        const double feedback = std::clamp(20*e + 2*kv*(rate-d->qvel[v])/kp, -.004, .004);
-        const double feed = (d->qfrc_bias[v]-d->qfrc_gravcomp[v] + kv*rate)/kp;
+        // Soften pitch-plane tracking for the loaded part of the stroke.
+        const double loaded = ramp(d->time,.04,.07) - ramp(d->time,.24,.28);
+        const double gain = !i && j>0 && j<=3 ? std::lerp(20.,3.,loaded) : 20.;
+        const double feedback = std::clamp(gain*e + 2*kv*(rate-d->qvel[v])/kp, -.004, .004);
+        const double feed = (effort[v]+d->qfrc_bias[v]-d->qfrc_gravcomp[v]+kv*rate)/kp;
         const auto* range = m->actuator_ctrlrange + 2*a;
         const double ctrl = std::clamp(desired + feedback + feed, range[0], range[1]);
         const double slew = 1.5*m->opt.timestep;
