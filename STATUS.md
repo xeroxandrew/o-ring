@@ -1,5 +1,61 @@
 # Results
 
+## Shallow insertion limit
+
+**A 35 µm upward error passed all 30 checks at that height.** That leaves a commanded seat 145 µm below the ring centerline. With the clip 50 µm outward, the worst slip was 98.93 µm against the 100 µm limit. A 37.5 µm upward error at the same radial offset failed on both plates. Keep the original 180 µm seat as the target.
+
+### Where the decision changes
+
+Each cell gives the last passing and first failing height errors in µm. A and B gave the same brackets. The [scan](PLAN.md#shallow-insertion-limit) used critical damping, 96 nodes and a 100 ms hold. At 50 µs the 192-node scan gave the same brackets.
+
+| Radial shift | 50 µs | 25 µs | 12.5 µs | 6.25 µs |
+|---|---:|---:|---:|---:|
+| 50 µm inward | 47.5 / 50 | 42.5 / 45 | 42.5 / 45 | 40 / 42.5 |
+| Centered | 45 / 47.5 | 40 / 42.5 | 37.5 / 40 | 35 / 40 |
+| 50 µm outward | 42.5 / 45 | 37.5 / 40 | 35 / 37.5 | 35 / 37.5 |
+
+The finest grid sampled fewer heights. We did not test 37.5 µm centered at 6.25 µs. A wider bracket there reflects the sampling interval.
+
+Doubling the mesh changed slip by at most 0.185 µm across 42 paired trials at 50 µs. For the original six failures at 50 µm high, both meshes also failed at 25 µs. At 96 nodes, reducing the step from 50 to 6.25 µs added 3.17–3.48 µm of slip and changed 14 of 30 decisions. The final halving added 0.175–0.192 µm. That still changed both inward trials at 42.5 µm high. We have no 192-node scan at the finest timestep.
+
+All 208 depth trials, including repeats, passed the contact checks. Both pads stayed loaded and rise stayed above 1.30 mm. Of those trials, 108 exceeded the slip limit. Minimum corrected tool clearance was 28.17 µm on A and 13.49 µm on B. The offsets are commands at the clip midpoint. Tracking error reached 21.07 µm.
+
+### Sensitivity to blade damping
+
+We changed only the [blade damper](src/physics/blade.h) at each placement and timestep. At 3% of critical damping, six of twelve trials exceeded the 5 µm overlap limit. Overlap reached 25.17 µm. Both damping sweeps failed the numerical screen. Exclude the 3% setting from the slip comparison.
+
+The other 48 trials passed the numerical checks. At a given placement and timestep, 25%, 50%, 100% and 150% of critical damping gave the same hold decision. These are the slip ranges across those four settings and both plates.
+
+| Command | Timestep (µs) | Slip (µm) | Hold |
+|---|---:|---:|---|
+| Centered, 40 µm high | 50 | 96.971–97.107 | Pass |
+| Centered, 40 µm high | 25 | 99.433–99.471 | Pass |
+| Centered, 40 µm high | 12.5 | 100.127–100.134 | Fail |
+| Centered, 40 µm high | 6.25 | 100.310–100.313 | Fail |
+| 50 µm outward, 50 µm high | 50 | 102.951–103.095 | Fail |
+| 50 µm outward, 50 µm high | 12.5 | 106.292–106.299 | Fail |
+
+All ten recordings replayed identically after reset. Each build passed 14 native tests. The damping clips show the 50 µs case, which passes even though finer steps fail.
+
+These results bracket a simulated command limit. The two damping probes do not cover every depth. Actual mount damping and local rubber flattening remain unmeasured. We stopped before second-arm capture.
+
+### Depth recordings
+
+The clips show the first 96-node case of each sweep at 50 µs and one fifth speed. Each lift ends with a one-second freeze on the measured slip. The [index](ARTIFACTS.md) links the other cases to the same recording.
+
+| Recorded command | Recording | Source |
+|---|---|---|
+| A - seating control | [hook-a-27095cc82e1f (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-depth/hook-a-27095cc82e1f.mp4) | [1344d49](https://github.com/xeroxandrew/o-ring/commit/1344d496e93fda2a888513badb605de74d4f9deb) |
+| B - seating control | [hook-b-418ad352ae91 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-depth/hook-b-418ad352ae91.mp4) | [24a239b](https://github.com/xeroxandrew/o-ring/commit/24a239bbfc8ab54f1d7078fa953f799f6ca9138e) |
+| A - 50 um outward, 50 um high | [hook-a-ae5a9bf254dc (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-depth/hook-a-ae5a9bf254dc.mp4) | [15ac9a1](https://github.com/xeroxandrew/o-ring/commit/15ac9a17d5f937256f89e6a1f6b02069aa72cd89) |
+| B - 50 um outward, 50 um high | [hook-b-c5a0d08520a1 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-depth/hook-b-c5a0d08520a1.mp4) | [253f6d4](https://github.com/xeroxandrew/o-ring/commit/253f6d40babad3c6c458a2fe6372cf1c46e9b5cf) |
+| A - centered, 50 um high | [hook-a-67db95af399a (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-depth/hook-a-67db95af399a.mp4) | [5618704](https://github.com/xeroxandrew/o-ring/commit/5618704e89f88c8c26d4ec6ebe6471679468ea12) |
+| B - centered, 50 um high | [hook-b-bdd70d8db29b (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-depth/hook-b-bdd70d8db29b.mp4) | [f224fe7](https://github.com/xeroxandrew/o-ring/commit/f224fe7a35ca5bb80569227b7328bdde86d7efa9) |
+| A - 50 um inward, 50 um high | [hook-a-e5ffb5000f21 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-depth/hook-a-e5ffb5000f21.mp4) | [cd799fe](https://github.com/xeroxandrew/o-ring/commit/cd799fee1f7d70e12e6f4265e5426981ff5bc7e3) |
+| B - 50 um inward, 50 um high | [hook-b-a3acdb4566b8 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-depth/hook-b-a3acdb4566b8.mp4) | [41cd144](https://github.com/xeroxandrew/o-ring/commit/41cd1443e91d4f33a9927dbce4d853a7a4c22b7e) |
+| A - centered, 40 um high, damping ratio 0.5 | [hook-a-e6c9710fa267 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-depth/hook-a-e6c9710fa267.mp4) | [f4f12f5](https://github.com/xeroxandrew/o-ring/commit/f4f12f55522b1033eb742e1deadb09b043114409) |
+| B - centered, 40 um high, damping ratio 0.5 | [hook-b-381dbf9eefe1 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-depth/hook-b-381dbf9eefe1.mp4) | [2c1879b](https://github.com/xeroxandrew/o-ring/commit/2c1879b783e34b1fa08757f8e1f80f1db4839be0) |
+
 ## Blade compliance
 
 **Seating depth limited retention on both plates.** With a damped mount the clip passed all ten placement checks per plate. Seating 50 µm too shallow exceeded the 100 µm slip limit. We stopped before second-arm capture.
@@ -39,7 +95,7 @@ For the 50 µm outward command at nominal depth, the smallest corrected clearanc
 
 The six sweeps for the damped mount passed the numerical checks in all 102 trials, including controls and repeats. The maximum overlap was 3.87 µm. Mean preload deflection agreed with load divided by blade stiffness within 0.36%. The largest estimated bending stress was 48.02 MPa. The six slip failures disqualify the wider placement range. All eight recorded strokes replayed identically after reset and passed 14 native tests.
 
-Treat the offsets as commands at the clip midpoint. Tracking error reached 21.08 µm and the jaws moved passively. The shallow trials used a 50 µs step. The smallest slip excess was 0.42 µm, less than the 2.60 µm change in nominal slip under timestep refinement. Repeat the shallow cases at finer steps before assigning a depth limit. The model assumes a damped mount and a ring with a fixed circular section. Measure the actual damping and local rubber compression before relying on these clearances.
+Treat the offsets as commands at the clip midpoint. Tracking error reached 21.08 µm and the jaws moved passively. The shallow trials used a 50 µs step. The smallest slip excess was 0.42 µm, less than the 2.60 µm change in nominal slip under timestep refinement. The [depth scan](#shallow-insertion-limit) repeats those cases at finer steps. The model assumes a damped mount and a ring with a fixed circular section. Measure the actual damping and local rubber compression before relying on these clearances.
 
 ### Blade recordings
 

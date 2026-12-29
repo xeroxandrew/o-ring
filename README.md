@@ -12,13 +12,13 @@ Start with the [C++20 lift trial](src/simulation/extraction.cpp). It drives a [m
 
 Both grooves are 4 mm wide. Cut the second groove half a millimeter deeper and the hook has 60% less rubber above the surface.
 
-With a [damped mount](src/physics/blade.h), the flexible clip held the ring on A and B for 100 ms. Seating 50 µm too shallow exceeded the slip limit on both plates. The damping is an assumption. Second-arm capture remains untested. [Measurements and limits](STATUS.md#blade-compliance).
+The flexible clip held the ring on both plates with a 35 µm upward error. At the finest timestep, moving 37.5 µm high and 50 µm outward caused more than 100 µm of slip. The simulated mount assumes critical damping. Second-arm capture remains untested. [Measurements and limits](STATUS.md#shallow-insertion-limit).
 
-[A · flexible blades (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-blades/hook-a-e727b528cd20.mp4) · [B · flexible blades (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-blades/hook-b-db1dde83e2a0.mp4) · [All blade recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-blades)
+[A · shallow lift (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-depth/hook-a-ae5a9bf254dc.mp4) · [B · shallow lift (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-depth/hook-b-c5a0d08520a1.mp4) · [Depth and damping recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-depth)
 
 ## Run the station
 
-Follow the [blade test instructions](docs/cloud.md#blade-compliance-and-placement) to reproduce the full comparison. For the earlier press and slide test, use a draft release and run the following command.
+Follow the [depth test instructions](docs/cloud.md#shallow-insertion-limit) to reproduce the full comparison. For the earlier press and slide test, use a draft release and run the following command.
 
 ```sh
 python -m cloud.launch run contact --plate A --tool hook --video-draft station-example

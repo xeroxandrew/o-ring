@@ -39,7 +39,7 @@ After each run, check usage as it settles.
 
 The first launch records a private volume name in `.private/volume.txt`. Keep that file and the same Modal workspace and environment. A verified run updates [the public index](../artifacts/manifest.jsonl) locally. Review the diff before committing.
 
-Review and commit the updated index before launching another run. Each experiment uses one worker, two CPU cores, 8 GiB RAM, no GPU and no configured retries. Startup allows 120 s, execution 300 s and scale-down 2 s. Image builds, platform restarts and storage can add usage.
+Review and commit the updated index before launching another run. Each experiment uses one worker, 8 GiB RAM, no GPU and no configured retries. Blade seating and the four shallow insertion sweeps request eight CPU cores. Other runs request two. Startup allows 120 s, execution 300 s and scale-down 2 s. Image builds, platform restarts and storage can add usage.
 
 ### Side contact and lift
 
@@ -85,9 +85,28 @@ Use the same `extraction` phase and a new draft. Run one command at a time. Revi
 .\.venv\Scripts\python.exe -B -m cloud.launch run margin --plate B --tool hook --video-draft $tag
 ```
 
-Expect 12 seating trials, 21 placement trials and 18 margin trials per plate in `validation.csv`. See the [case list](../cloud/trials.py) and [offset conventions](../PLAN.md#placement-errors). The worker runs up to two independent cases at once and writes them in list order. The video shows the first row.
+Expect 12 seating trials, 21 placement trials and 18 margin trials per plate in `validation.csv`. See the [case list](../cloud/trials.py) and [offset conventions](../PLAN.md#placement-errors). The worker writes the results of parallel cases in list order. The video shows the first row.
 
 Check `passed` for numerical validity and `qualified` for the load, bend and retention tests. The `outcome` field describes only the recorded trial. Review `retained_ok` and `faults` on each offset. The [early runs](../STATUS.md#blade-compliance) have a different damping assumption and fewer cases. Use their linked revisions for reproduction.
+
+### Shallow insertion limit
+
+Start with a fresh draft and the two `bend` commands above. Once both pass, run each command separately and review and commit each recording entry.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run depth --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run depth --plate B --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run refine --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run refine --plate B --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run threshold --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run threshold --plate B --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run damping --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run damping --plate B --tool hook --video-draft $tag
+```
+
+Expect 45, 43, 16 and 30 rows per plate, respectively. Check the [test grid](../PLAN.md#shallow-insertion-limit) against `validation.csv`. The first row names the filmed trial. Review `brackets` in `summary.json` for each depth scan. Height errors in that field are positive upward. The CSV uses negative depth offsets for the same motion. The damping sweep lists the ratio in each row.
+
+`passed` checks numerical validity and a maximum metric change below 10% for matching cases within a sweep. `classification_changes` counts pairs whose retention decisions disagree. `qualified` requires all cases to retain the ring and pass the load and bend checks. See the [results](../STATUS.md#shallow-insertion-limit) for the failed samples and across-sweep comparisons.
 
 ## Private limits
 

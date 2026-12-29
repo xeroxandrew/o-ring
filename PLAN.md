@@ -122,6 +122,17 @@ Start 1.16 mm above the centerline to avoid initial overlap at combined offsets.
 
 A numerical pass records valid measurements. Qualification also requires retention for every loaded lift case, excluding clear and frictionless controls. Report each failed case. The finite samples do not establish a continuous tolerance region.
 
+### Shallow insertion limit
+
+Start from the same 180 µm seat. A command 40 µm too high seats the pads 140 µm below the ring centerline. Run each [depth scan](src/physics/shallow.h) at the nominal radial position and at 50 µm inward and outward. Require both pads to stay loaded from 480 to 700 ms, a minimum rise of 0.5 mm throughout the last 100 ms, and slip of at most 100 µm. Slip is the largest decrease in the local ring height relative to the clip since the start of the hold.
+
+- `depth` tests 35 through 50 µm above target in 2.5 µm steps. Use 96 and 192 nodes at 50 µs. Repeat all three 50 µm shallow cases with 192 nodes at 25 µs.
+- `refine` repeats the full depth grid at 96 nodes with 25 and 12.5 µs steps.
+- `threshold` repeats the 35, 40, 45 and 50 µm heights at 96 nodes and 6.25 µs. Add 37.5 µm outward and 42.5 µm at the other two radial positions.
+- `damping` tests 3%, 25%, 50%, 100% and 150% of critical damping for the unloaded bending mode. Hold the section, mass, modulus, slide springs and pad friction constant. Compare a centered 40 µm height error at all four timesteps with a 50 µm outward and 50 µm high command at 50 and 12.5 µs.
+
+Each scan starts with a recorded 96-node stroke at 50 µs. For each mesh, timestep and radial offset, report the largest passing height error and smallest failing one. Discard the bracket if any trial on that grid is invalid or if a pass follows a failure as height increases. Keep all rows for diagnosis. Compare matching physical inputs when changing one numerical setting. Count changes in the hold decision separately from the size of the metric changes. A small change in slip can cross the limit.
+
 ## Planned extraction trial
 
 Reset from a recorded seed and let the ring settle. Move the left tool into the groove, lift and hold for a fixed interval. Measure slip. Close the right gripper on the loop, transfer tension gradually and peel the remaining circumference free. Release over the tray. Withdraw the tools, inspect the groove and compare the decision with simulator truth. Bound retries and flag uncertain cases for human review.
