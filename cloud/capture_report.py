@@ -155,8 +155,9 @@ provided the receiver stays loaded. Tables use every simulation step.</p>
 <h2>Insertion and controls</h2>
 <p>The picker targets 180 µm of insertion. A 35 µm shallow error leaves 145 µm at the limit.
 Edge combines that error with a +50 µm radial offset. Target height places the receiver pad center
-relative to the initial ring center. {variants} Open keeps the receiver clear.
-Smooth removes friction at the receiver.</p>
+relative to the initial ring center. {variants} Smooth removes friction at the receiver.
+Open keeps the receiver clear. Supported repeats the nominal motion at the same step as Open.
+Only this pair uses a faster floor response (35 µs) to resolve the free drop.</p>
 {setup}{checks}</body></html>
 """
     output = run / "report.html"

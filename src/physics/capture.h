@@ -6,6 +6,7 @@
 namespace oring::capture {
 using namespace extraction;
 constexpr double radius=.01426, section=.001765, end=1.1;
+constexpr double receiver_spring=58;  // N/m per slide
 constexpr double angle=std::numbers::pi/8;
 
 struct Trial {
@@ -18,7 +19,7 @@ struct Trial {
   }
   int radial() const { return mode=="edge" || mode=="edge_half"?50:mode=="inward"?-50:0; }
   int target() const {
-    return mode=="open"?3100:mode=="lower"?600:mode=="higher"?1000:800;
+    return mode=="open"?3100:mode=="lower"?800:mode=="higher"?1000:950;
   }
 };
 
@@ -44,7 +45,7 @@ struct Script {
   // External opening forces in N. Zero drive leaves passive spring closure.
   double opening(double t,bool right) const {
     if (!right) return 51*.000310*ramp(t,.85,.89);
-    return 51*.000304*ramp(t,.04,.10)*(run.mode=="open"?1:1-ramp(t,.80,.83));
+    return receiver_spring*.000304*ramp(t,.04,.10)*(run.mode=="open"?1:1-ramp(t,.80,.83));
   }
 };
 

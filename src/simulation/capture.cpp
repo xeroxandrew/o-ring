@@ -28,6 +28,7 @@ struct Clip {
           !m->actuator_forcelimited[a] || m->actuator_forcerange[2*a]!=0 ||
           m->actuator_forcerange[2*a+1]!=.020 || m->jnt_stiffness[j]!=51)
         throw std::runtime_error("Invalid jaw drive");
+      if (right) m->jnt_stiffness[j]=receiver_spring;
     }
   }
 
@@ -131,7 +132,11 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
 using Key=std::tuple<std::string,int,double>;
 std::set<Key> cases(const std::string& experiment) {
   std::set<Key> keys;
-  for (auto name:{"nominal","limit","edge","open","smooth"}) keys.emplace(name,96,50e-6);
+  for (auto name:{"nominal","limit","edge","smooth"}) keys.emplace(name,96,50e-6);
+  for (auto name:{"open","supported"}) {
+    keys.emplace(name,96,12.5e-6);
+    if (experiment=="handoff") keys.emplace(name,96,6.25e-6);
+  }
   if (experiment=="capture") {
     for (auto name:{"lower","higher","inward"}) keys.emplace(name,96,50e-6);
   } else if (experiment=="handoff") {
@@ -184,13 +189,15 @@ void review(const fs::path& dir) {
   if (refine) for (const auto& row:results) {
     const auto& c=row.run;
     if (c.mode=="open" || c.mode=="smooth") continue;
-    const std::string base=c.mode=="half"?"nominal":c.mode.substr(0,c.mode.find("_half"));
+    // Compare the faster floor response with a matched supported stroke.
+    const bool impact=c.mode=="supported";
+    const auto base=c.mode=="half" || impact?"nominal":c.mode.substr(0,c.mode.find("_half"));
     const auto reference=std::find_if(results.begin(),results.end(),[&](const auto& trial) {
-      return trial.run.mode==base && trial.run.nodes==96 && trial.run.dt==50e-6;
+      return trial.run.mode==base && trial.run.nodes==96 && trial.run.dt==(impact?c.dt:50e-6);
     });
     worst=std::max(worst,change(*reference,row));
     if (c.dt==6.25e-6) for (const auto& prior:results)
-      if (prior.run.mode==base && prior.run.dt==12.5e-6)
+      if (prior.run.mode==c.mode && prior.run.dt==12.5e-6)
         worst=std::max(worst,change(prior,row));
   }
   const auto outcome=first.faults?"invalid":first.captured()?"captured":"miss";
@@ -250,6 +257,15 @@ int main(int argc,char** argv) try {
   if ((c.plate!="A" && c.plate!="B") || !cases(c.experiment).contains({c.mode,c.nodes,c.dt}) ||
       std::abs(center+section-(c.plate=="A"?.00883:.00833))>1e-9 ||
       std::abs(m->flex_radius[0]-section)>1e-10) throw std::runtime_error("Wrong trial or fixture");
+  // The free drop reaches the floor too quickly for the quasi-static
+  // contact setting. Pair each falling trial with the same supported
+  // motion and floor response. Keep the original fixture for all others.
+  if (c.mode=="open" || c.mode=="supported") {
+    if (c.dt>12.5e-6 || m->geom_priority[floor]!=0)
+      throw std::runtime_error("Unexpected impact settings");
+    m->geom_priority[floor]=1;
+    m->geom_solref[2*floor]=35e-6;
+  }
   Clip left(m,false,false,"left_"),right(m,true,c.mode=="smooth","right_");
   std::unique_ptr<mjData,decltype(&mj_deleteData)> d(mj_makeData(m),mj_deleteData);
   if (!d) throw std::runtime_error("Missing state");
