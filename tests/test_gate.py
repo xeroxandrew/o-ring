@@ -26,7 +26,7 @@ class FlankTests(unittest.TestCase):
         self.rows.extend([dict(event="reserve", phase="extraction", experiment=experiment, tool="hook",
                                plate=plate, artifact_id=key, commit=commit),
                           dict(event="complete", artifact_id=key)])
-        kind = artifacts._SEAT if experiment == "seat" else artifacts._FLANK
+        kind = artifacts._RECORDINGS[experiment]
         bundle = dict(kind, git_commit=commit, created_at="2026-01-01T00:00:00Z",
                       artifact_id=key, experiment_id="exp_" + digit*32, size_bytes=55,
                       video=dict(tag="station-example", sha256=digit*64, size_bytes=42))
@@ -34,6 +34,8 @@ class FlankTests(unittest.TestCase):
         self.index[alias] = artifacts.recording(bundle, alias)
         self.bundles[key] = bundle
         self.summaries[key] = dict(experiment=experiment, plate=plate, tool="hook", passed=True, replay_identical=True)
+        if experiment == "bend":
+            self.summaries[key]["qualified"] = True
         return key
 
     def read(self, volume, key, member=None):
@@ -48,7 +50,35 @@ class FlankTests(unittest.TestCase):
                           call("example", self.b), call("example", self.b, "summary.json")])
         for key, args in zip((self.a, self.b), self.git.call_args_list, strict=True):
             self.assertEqual(args.args[3:], (self.bundles[key]["git_commit"], self.head, "--",
-                             "src", "models", "CMakeLists.txt", "cloud/worker.py", "cloud/scene.py"))
+                             "src", "models", "CMakeLists.txt", "cloud/worker.py", "cloud/scene.py",
+                             "cloud/trials.py"))
+
+    def test_bend_requires_qualified_results_from_both_plates(self):
+        a = self.add_run("A", "bend")
+        with self.assertRaises(ValueError):
+            gate.check_flanks(self.head, "bend")
+        b = self.add_run("B", "bend")
+        gate.check_flanks(self.head, "bend")
+        for key in (a, b):
+            for change in (dict(qualified=False), dict(qualified=1), dict(passed=False),
+                           dict(replay_identical=False), dict(experiment="seat")):
+                with self.subTest(key=key, change=change), patch.dict(self.summaries[key], change):
+                    with self.assertRaises(ValueError):
+                        gate.check_flanks(self.head, "bend")
+        latest = self.add_run("B", "bend")
+        del self.summaries[latest]["qualified"]
+        self.remote.reset_mock()
+        with self.assertRaises(ValueError):
+            gate.check_flanks(self.head, "bend")
+        self.assertNotIn(call("example", b), self.remote.call_args_list)
+
+    def test_changed_trial_definitions_invalidate_bend_results(self):
+        for plate in ("A", "B"):
+            self.add_run(plate, "bend")
+        self.git.side_effect = lambda *args: b"cloud/trials.py" if "cloud/trials.py" in args else b""
+        with self.assertRaises(ValueError):
+            gate.check_flanks(self.head, "bend")
+        self.remote.assert_not_called()
 
     def test_opposing_finger_requires_its_own_two_seating_sweeps(self):
         with self.assertRaises(ValueError):

@@ -60,6 +60,15 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(extraction_cases("clasp", "hook"), offsets + [(96, 50, "shallow")])
         for experiment in ("lift", "replay"):
             self.assertEqual(extraction_cases(experiment, "probe"), offsets + [(192, 50, "outward")])
+        bend = baseline + [(96, 50, "rigid"), (96, 50, "soft"), (96, 50, "stiff"), (96, 12.5, "nominal")]
+        self.assertEqual(extraction_cases("bend", "hook"), bend)
+        positioning = ("inward", "outward", "left", "right", "low", "high",
+                       "in_low", "out_low", "in_high", "out_high")
+        self.assertEqual(extraction_cases("tolerance", "hook"), bend + [(96, 50, name) for name in positioning])
+        margin = ("steep", "flat", "deep", "raised", "in_deep", "out_deep",
+                  "in_raised", "out_raised", "inward", "outward")
+        self.assertEqual(extraction_cases("margin", "hook"),
+                         baseline + [(96, 50, name) for name in margin] + [(192, 50, "outward"), (96, 25, "outward")])
 
     @patch("cloud.launch.draft_id")
     def test_extraction_requires_separate_allocation_and_supported_geometry(self, draft):
@@ -69,10 +78,46 @@ class LaunchTests(unittest.TestCase):
             ("extraction", "flank", "C", "hook"), ("extraction", "lift", "C", "probe"),
             ("extraction", "seat", "B", "probe"), ("extraction", "clasp", "A", "probe"),
             ("extraction", "replay", "A", "hook"), ("extraction", "replay", "C", "probe"),
+            ("extraction", "bend", "A", "probe"), ("extraction", "tolerance", "B", "probe"),
+            ("extraction", "margin", "A", "probe"), ("extraction", "bend", "C", "hook"),
+            ("extraction", "tolerance", "C", "hook"), ("extraction", "margin", "C", "hook"),
+            ("station", "bend", "A", "hook"), ("station", "tolerance", "B", "hook"),
+            ("station", "margin", "B", "hook"),
         ):
             with self.subTest(experiment=experiment, phase=phase, plate=plate), self.assertRaises(launch.Blocked):
                 launch.launch(dict(self.cfg, phase=phase), experiment, plate, tool, "station-example")
         draft.assert_not_called()
+
+    @patch("cloud.launch.usage")
+    @patch("cloud.launch.current_source", return_value="a"*40)
+    @patch("cloud.launch.draft_id", return_value=42)
+    @patch("cloud.gate.check_flanks", side_effect=ValueError("private detail"))
+    def test_positioning_requires_bend_before_reservation(self, gate, draft, source, usage):
+        for experiment in ("tolerance", "margin"):
+            with self.subTest(experiment=experiment), self.assertRaisesRegex(launch.Blocked, "qualified bend"):
+                launch.launch(dict(self.cfg, phase="extraction"), experiment, "B", "hook", "station-example")
+            gate.assert_called_once_with(source.return_value, "bend")
+            gate.reset_mock()
+        usage.assert_not_called()
+
+    def test_blade_trials_require_linked_recordings(self):
+        with tempfile.TemporaryDirectory() as root:
+            video = dict(tag="station-blades", sha256="a"*64, size_bytes=321)
+            for experiment in ("bend", "tolerance", "margin"):
+                with self.subTest(experiment=experiment):
+                    key = artifacts.new_id()
+                    path = Path(root) / key
+                    path.mkdir()
+                    for name in artifacts._STATION_FILES:
+                        (path / name).write_bytes(b"test")
+                    with self.assertRaisesRegex(ValueError, "Missing release video"):
+                        artifacts.register(root, key, "a"*40, dict(experiment=experiment))
+                    bundle = artifacts.register(root, key, "a"*40, dict(experiment=experiment, video=video))
+                    self.assertEqual(artifacts.verify(root, key), bundle)
+                    with self.assertRaises(ValueError):
+                        artifacts.merge(bundle, Path(root) / "manifest.jsonl")
+                    alias = launch.recording_name("hook", "A", bundle)
+                    self.assertEqual(artifacts.recording(bundle, alias)["video"], video)
 
     @patch("cloud.launch.usage")
     @patch("cloud.launch.current_source", return_value="a"*40)

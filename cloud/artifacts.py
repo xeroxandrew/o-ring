@@ -65,8 +65,24 @@ _CLASP = {
     "name": "YAM passive jaw lift",
     "description": "Lift and hold with a passive opposing finger.",
 }
+_BEND = {
+    **_LINKED,
+    "name": "YAM blade flex",
+    "description": "Measure blade deflection as the passive jaws engage the ring.",
+}
+_TOLERANCE = {
+    **_LINKED,
+    "name": "YAM clip positioning",
+    "description": "Test retention with flexible blades and positioning errors.",
+}
+_MARGIN = {
+    **_LINKED,
+    "name": "YAM clip clearance",
+    "description": "Measure clearance at the limits of clip positioning.",
+}
 _RECORDINGS = {"contact": _CONTACT, "flank": _FLANK, "lift": _LIFT, "replay": _REPLAY,
-               "seat": _SEAT, "clasp": _CLASP}
+               "seat": _SEAT, "clasp": _CLASP, "bend": _BEND,
+               "tolerance": _TOLERANCE, "margin": _MARGIN}
 MEMBERS = sorted(_STATION_FILES | _CONTACT_FILES | {"views.mp4"})
 
 

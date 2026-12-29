@@ -6,7 +6,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from cloud.extraction_report import CHECKS, TRACE, render_report
+from cloud.extraction_report import BLADE_CHECKS, CHECKS, TRACE, render_report
+from cloud.trials import extraction_cases
 
 
 class ExtractionReportTests(unittest.TestCase):
@@ -21,6 +22,7 @@ class ExtractionReportTests(unittest.TestCase):
                             outcome="validated", private="not for display")
         self.trace = [[i/1000, 0, 0, 0, 0, .008, 0, 0] for i in range(321)]
         self.trace[170][1:5] = [.003, .002, .004, -.001]
+        self.columns = CHECKS
         self.trials = [
             ["A", "hook", "flank", case, n, dt, .003, .002, .004, -.001, .006, 2e-6, 3e-6, 0, 0,
              1e-6, 0, 0, 0, 12e-6, 27e-6, -1, "none", 0, -1, -1, 0, 0, 0, 0, 1]
@@ -30,10 +32,28 @@ class ExtractionReportTests(unittest.TestCase):
 
     def render(self, tag="station-flank"):
         (self.run / "summary.json").write_text(json.dumps(self.summary), encoding="utf-8")
-        for name, columns, rows in (("trajectory", TRACE, self.trace), ("validation", CHECKS, self.trials)):
+        for name, columns, rows in (("trajectory", TRACE, self.trace), ("validation", self.columns, self.trials)):
             with (self.run / f"{name}.csv").open("w", newline="", encoding="utf-8") as f:
                 csv.writer(f).writerows([columns, *rows])
         return render_report(self.run, tag).read_text(encoding="utf-8")
+
+    def blades(self, experiment):
+        lift = experiment != "bend"
+        self.columns = BLADE_CHECKS
+        self.summary.update(experiment=experiment, qualified=True)
+        if lift:
+            self.summary.update(duration_s=.4, outcome="retained")
+            self.trace = [[i*50e-6, 0, 0, 0, 0, .009, 19e-6, 0] for i in range(8001)]
+        template = self.trials[0]
+        self.trials = []
+        for nodes, us, case in extraction_cases(experiment, "hook"):
+            row = ["A", "hook", experiment, case, nodes, us / 1e6, *template[6:-2]]
+            retained = int(lift and case == "nominal")
+            if retained:
+                row[15:19] = [.0014, .0013, 100, 8e-5]
+            beam = ([0] * 6 if case == "rigid"
+                    else [195, 1.2e-6, 2.3e-6, 1.1e-6, 2e-6, 12.5e6])
+            self.trials.append([*row, 0, 0, 0, 0, *beam, 8.5e-6, retained, 0, 1])
 
     def lift(self, tool="probe", experiment="lift", duration_ms=400):
         self.summary.update(experiment=experiment, tool=tool, outcome="slip", duration_s=duration_ms/1000)
@@ -115,6 +135,54 @@ class ExtractionReportTests(unittest.TestCase):
             self.render()
         self.trials[-1][3] = "shallow"
         self.assertIn("Both pads must stay loaded", self.render())
+
+    def test_bend_measures_seating_without_claiming_a_lift(self):
+        self.blades("bend")
+        page = self.render("station-bend")
+        for text in ("Blade compliance during seating", "Core qualification · Passed",
+                     "<td>Rigid</td>", "soft", "stiff", "Peak stress<br>MPa",
+                     "<td>1.2</td><td>2.3</td><td>1.1</td><td>2</td><td>12.5</td>"):
+            self.assertIn(text, page)
+        self.assertNotIn("Ascent and hold", page)
+        self.assertNotIn("Retained", page)
+
+    def test_tolerance_separates_individual_retention_and_core_qualification(self):
+        self.blades("tolerance")
+        self.summary.update(qualified=False)
+        self.trials[-1][-14:-10] = [-25, 18, -5, .5]
+        page = self.render("station-tolerance")
+        for text in ("Numerical screen · Passed", "Core qualification · Failed",
+                     "Recorded trial · retained", "Both pads must stay loaded",
+                     "<td>-25</td><td>18</td><td>-5</td><td>0.5</td>",
+                     "<td>8.5</td><td>Yes</td>", "<td>8.5</td><td>No</td>"):
+            self.assertIn(text, page)
+        self.assertNotIn("nominal hook rolls", page)
+
+    def test_margin_keeps_failures_and_signed_corrected_gap(self):
+        self.blades("margin")
+        self.summary.update(passed=False, qualified=False)
+        failed = self.trials[-1]
+        failed[-4:] = [-.35e-6, 0, 1024 + 2048, 0]
+        page = self.render("station-margin")
+        self.assertIn("excessive bend / shape margin", page)
+        self.assertIn("<td>-0.35</td><td>No</td><td>Failed</td>", page)
+        self.trials.pop()
+        with self.assertRaises(ValueError):
+            self.render()
+
+    def test_bend_schema_and_measurements(self):
+        self.blades("bend")
+        first = self.trials[0]
+        for row, key, bad in ((self.summary, "qualified", 1), (first, 3, "unlisted"),
+                              (first, -2, 4096), (first, -3, 1), (first, -3, 2),
+                              (first, -4, "nan"), (first, -5, -1), (first, -10, -1)):
+            old, row[key] = row[key], bad
+            with self.subTest(field=key, value=bad), self.assertRaises(ValueError):
+                self.render()
+            row[key] = old
+        self.columns = CHECKS
+        with self.assertRaises(ValueError):
+            self.render()
 
     def test_native_failure_remains_visible(self):
         self.summary.update(phase_change=None, passed=False, outcome="invalid")

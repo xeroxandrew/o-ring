@@ -25,10 +25,12 @@ struct Trial {
   int nodes;
   double dt;
   bool hook() const { return tool=="hook"; }
-  bool clip() const { return experiment=="seat" || experiment=="clasp"; }
-  bool lift() const { return experiment=="clasp" || experiment=="lift" || experiment=="replay"; }
+  bool blades() const { return experiment=="bend" || experiment=="tolerance" || experiment=="margin"; }
+  bool clip() const { return blades() || experiment=="seat" || experiment=="clasp"; }
+  bool lift() const { return experiment=="clasp" || experiment=="lift" || experiment=="replay" ||
+                            experiment=="tolerance" || experiment=="margin"; }
   bool roll() const { return !clip() && lift() && hook() && mode!="vertical"; }
-  double pitch() const { return !hook() && experiment=="lift" ? 83 : 79; }
+  double pitch() const { return blades()?79+setting(mode).pitch:!hook() && experiment=="lift"?83:79; }
   bool clear() const { return mode=="clear"; }
   double duration() const { return lift() ? .4 : .26; }
 };
@@ -38,15 +40,19 @@ struct Stroke {
   const Trial& run;
   double center, correction=0, rate=0, stamp=0;
   Roll turn{};
+  Setting placement=run.blades()?setting(run.mode):Setting{};
   std::array<double,3> operator()(double t) const {
     const double half=run.hook() ? .001 : 0.;
     const double offset=run.mode=="inward" ? -50e-6 : run.mode=="outward" ? 50e-6 : 0.;
     if (run.clip()) {
       // Move only the wrist. Both opposing pads slide on passive springs.
-      const double depth=run.mode=="shallow"?.00106:.00124;
+      // Extra approach height keeps even the deepest combined error clear at reset.
+      const double start=run.blades()?.00116:.00106;
+      const double depth=start+(run.mode=="shallow"?0.:.00018);
       const double insertion=run.clear()?0:depth*ramp(t,.005,.15);
       const double travel=run.lift()?.0015*ramp(t,.18,.30):0.;
-      return {-radius-offset,0,center+.00106-.00007-insertion+travel};
+      return {-radius-(run.blades()?placement.radial*1e-6:offset),placement.tangent*1e-6,
+              center+start-.00007-insertion+travel-placement.depth*1e-6};
     }
     const double sine=std::sin(61*std::numbers::pi/180)+offset/(section+pad);
     const double rise=run.lift() ? ramp(t,.18,.30) : 0.;
@@ -85,6 +91,7 @@ struct Result {
   std::string pair="none";
   double reaction=0,loss=-1,last=-1,peak_up=0,mean_up=0,peak_radial=0;
   int faults=0,valid=0;
+  Deflection bend{};
 
   std::string row() const {
     std::ostringstream s;
@@ -92,8 +99,14 @@ struct Result {
      <<','<<run.nodes<<','<<run.dt<<','<<tip<<','<<heel<<','<<radial<<','<<vertical
      <<','<<peak<<','<<overlap<<','<<tracking<<','<<strikes<<','<<missed<<','<<lift
      <<','<<held<<','<<retained<<','<<slip<<','<<cap<<','<<shaft<<','<<hit<<','<<pair
-     <<','<<reaction<<','<<loss<<','<<last<<','<<peak_up<<','<<mean_up<<','<<peak_radial
-     <<','<<faults<<','<<valid<<'\n';
+     <<','<<reaction<<','<<loss<<','<<last<<','<<peak_up<<','<<mean_up<<','<<peak_radial;
+    if (run.blades()) {
+      const auto p=setting(run.mode);
+      s<<','<<p.radial<<','<<p.tangent<<','<<p.depth<<','<<p.pitch<<','<<p.young
+       <<','<<bend.peak[0]<<','<<bend.peak[1]<<','<<bend.mean[0]<<','<<bend.mean[1]
+       <<','<<bend.stress<<','<<bend.gap<<','<<bend.retained;
+    }
+    s<<','<<faults<<','<<valid<<'\n';
     return s.str();
   }
   std::string outcome() const {
@@ -101,21 +114,27 @@ struct Result {
     if (run.lift() && peak<=loaded) return "miss";
     if (!valid) return "invalid";
     if (!run.lift()) return "validated";
-    if (retained>=100-1e-8 && held>=retention && slip<=.0001) return "retained";
+    if (retained>=100-1e-8 && held>=retention && slip<=.0001 && (!run.blades() || loss<0))
+      return "retained";
     return lift>=.00005 ? "temporary" : "slip";
   }
 };
-constexpr auto columns="plate,tool,experiment,case,nodes,dt_s,tip_n,heel_n,radial_n,vertical_n,peak_n,"
+std::string columns(bool blades) {
+  std::string header="plate,tool,experiment,case,nodes,dt_s,tip_n,heel_n,radial_n,vertical_n,peak_n,"
     "overlap_m,tracking_m,plate_steps,missed_steps,peak_lift_m,held_lift_m,retained_ms,slip_m,"
     "tip_gap_m,shaft_gap_m,rigid_time_s,rigid_pair,reaction_n,first_loss_ms,last_load_ms,"
-    "peak_up_n,mean_up_n,peak_radial_n,faults,valid";
+    "peak_up_n,mean_up_n,peak_radial_n,";
+  if (blades) header+="radial_um,tangent_um,depth_um,pitch_deg,young_gpa,outer_bend_m,inner_bend_m,"
+                      "outer_hold_m,inner_hold_m,stress_pa,shape_gap_m,retained_ok,";
+  return header+"faults,valid";
+}
 
 struct Sample {
   std::string row,trace;
   bool operator==(const Sample&) const = default;
 };
 
-Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Trial& run,double center,
+Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Blades& blades,const Trial& run,double center,
                 oring::ContactViews* views,const fs::path& frames) {
   mj_resetData(m,d);
   Stroke path{run,center};
@@ -126,7 +145,9 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Trial& run,double ce
     for (int sign:{-1,1}) {
       const int geom=mj_name2id(m,mjOBJ_GEOM,sign<0?"left_terminal":"left_heel");
       const auto* p=d->geom_xpos+3*geom;
-      if (std::hypot(p[0]-q[0]-sign*.00156,p[1]-q[1],p[2]-q[2]-.00007)>1e-7)
+      const double angle=(run.pitch()-79)*std::numbers::pi/180;
+      if (std::hypot(p[0]-q[0]-sign*.00156*std::cos(angle),p[1]-q[1],
+                     p[2]-q[2]-.00007+sign*.00156*std::sin(angle))>1e-6)
         throw std::runtime_error("Incorrect jaw orientation");
     }
   } else if (run.hook()) {
@@ -161,6 +182,7 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Trial& run,double ce
     // Sample the endpoint from the same discrete solver as every other step.
     arm.command(d);
     mj_step1(m,d);
+    const double bend=blades.sample(m,d,r.bend,k>=ticks(.15) && k<ticks(.18));
     pads.prepare(d);
     mj_step2(m,d);
     clearance.sample(m,d,t);
@@ -226,7 +248,8 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Trial& run,double ce
       const char* phase=t<.065?"ALIGN":t<.18?"PRESS":!run.lift()?"RELEASE":t<.30?"LIFT":"HOLD";
       if (run.clip() && (!run.lift() || t<.18)) phase=t<.15?"INSERT":"SEAT";
       views->save_extraction(m,d,frames/(std::to_string(k/ticks(.01))+".ppm"),
-          run.plate,run.clip()?"clip":run.tool,run.experiment,phase,t,f.tip,f.heel,height,f.overlap);
+          run.plate,run.clip()?"clip":run.tool,run.experiment,phase,t,f.tip,f.heel,height,f.overlap,
+          run.blades()?bend:-1.);
     }
     path.update(t,f);
   }
@@ -237,6 +260,8 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Trial& run,double ce
   r.pair=clearance.pair;
   r.reaction=clearance.force;
   const int count=ticks(.18)-ticks(.15);
+  for (auto& value:r.bend.mean) value/=count;
+  r.bend.gap=std::min(r.cap,r.shaft)-Beam::allowance(r.bend.maximum());
   for (auto* x:{&r.tip,&r.heel,&r.radial,&r.vertical}) *x/=count;
   const double normal=r.tip+r.heel;
   const bool engaged=!r.missed && r.tip>.0005 && (!run.hook() || r.heel>.0005)
@@ -250,7 +275,10 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Trial& run,double ce
   if (r.overlap>=5e-6) r.faults|=128;
   if (strain>=.05) r.faults|=256;
   if (r.tracking>=.00015) r.faults|=512;
+  if (r.bend.maximum()>=.035*Beam::arm) r.faults|=1024;
+  if (run.blades() && r.bend.gap<=0) r.faults|=2048;
   r.valid=!r.faults;
+  r.bend.retained=r.outcome()=="retained";
   return {r.row(),trace.str()};
 }
 
@@ -262,6 +290,10 @@ double comparison(const Result& a,const Result& b) {
   };
   check(a.tip,b.tip);
   if (a.run.hook()) check(a.heel,b.heel);
+  if (a.run.blades()) for (int i=0;i<2;++i) {
+    check(a.bend.mean[i],b.bend.mean[i]);
+    check(a.bend.peak[i],b.bend.peak[i]);
+  }
   if (a.run.clip()) {
     // Opposing reactions can cancel. Compare force errors to the
     // reference clamp load while still testing each pad independently.
@@ -285,7 +317,9 @@ double comparison(const Result& a,const Result& b) {
 void review(const fs::path& dir) {
   std::ifstream in(dir/"validation.csv");
   std::string line;
-  if (!std::getline(in,line) || line!=columns) throw std::runtime_error("Incorrect trial schema");
+  if (!std::getline(in,line) || (line!=columns(true) && line!=columns(false)))
+    throw std::runtime_error("Incorrect trial schema");
+  const bool blades=line==columns(true);
   const std::array<std::string,8> modes={"nominal","nominal","nominal","half","clear","smooth","inward","outward"};
   std::vector<Result> rows;
   bool passed=true;
@@ -299,9 +333,21 @@ void review(const fs::path& dir) {
     if (!(fields>>c.plate>>c.tool>>c.experiment>>c.mode>>c.nodes>>c.dt>>r.tip>>r.heel>>r.radial
           >>r.vertical>>r.peak>>r.overlap>>r.tracking>>r.strikes>>r.missed>>r.lift>>r.held
           >>r.retained>>r.slip>>r.cap>>r.shaft>>r.hit>>r.pair>>r.reaction>>r.loss>>r.last
-          >>r.peak_up>>r.mean_up >>r.peak_radial>>r.faults>>r.valid) || fields>>extra || i>modes.size() ||
-        c.mode!=(i<modes.size()?modes[i]:c.clip()?"shallow":c.hook()?"vertical":"outward") ||
-        c.nodes!=((i==1 || (i==8 && !c.hook()))?192:96) || c.dt!=(i==2?25e-6:50e-6) ||
+          >>r.peak_up>>r.mean_up>>r.peak_radial) || c.blades()!=blades)
+      throw std::runtime_error("Incomplete trial");
+    if (blades) {
+      Setting p;
+      auto& b=r.bend;
+      if (!(fields>>p.radial>>p.tangent>>p.depth>>p.pitch>>p.young>>b.peak[0]>>b.peak[1]
+            >>b.mean[0]>>b.mean[1]>>b.stress>>b.gap>>b.retained) || p!=setting(c.mode) ||
+          !blade_case(c.experiment,i,c.mode,c.nodes,c.dt))
+        throw std::runtime_error("Incorrect blade sweep");
+    } else if (i>modes.size() ||
+               c.mode!=(i<modes.size()?modes[i]:c.clip()?"shallow":c.hook()?"vertical":"outward") ||
+               c.nodes!=((i==1 || (i==8 && !c.hook()))?192:96) || c.dt!=(i==2?25e-6:50e-6))
+      throw std::runtime_error("Incorrect control");
+    if (!(fields>>r.faults>>r.valid) || fields>>extra || r.valid!=!r.faults ||
+        (blades && r.bend.retained!=(r.outcome()=="retained")) ||
         (r.valid!=0 && r.valid!=1) ||
         (i && (c.plate!=rows[0].run.plate || c.tool!=rows[0].run.tool ||
                c.experiment!=rows[0].run.experiment)))
@@ -309,7 +355,8 @@ void review(const fs::path& dir) {
     rows.push_back(r);
     passed=passed && r.valid==1 && r.cap>0 && r.shaft>0 && !r.strikes && r.hit<0;
   }
-  if (in.bad() || rows.empty() || rows.size()!=(rows[0].run.lift()?9:6))
+  if (in.bad() || rows.empty() || rows.size()!=(blades?blade_count(rows[0].run.experiment):
+                                                 rows[0].run.lift()?9:6))
     throw std::runtime_error("Incomplete side-contact sweep");
   const auto& base=rows[0];
   const auto& c=base.run;
@@ -330,11 +377,78 @@ void review(const fs::path& dir) {
   emit("mesh",base,rows[1]);
   emit("time",base,rows[2]);
   emit("phase",rows[3],base);
+  if (blades) {
+    if (c.experiment!="margin") emit("fine_time",base,rows[9]);
+    else {
+      emit("outer_mesh",rows[15],rows[16]);
+      emit("outer_time",rows[15],rows[17]);
+    }
+    bool qualified=passed;
+    for (const auto& r:rows) {
+      if (r.run.clear() || r.run.mode=="smooth") {
+        if (r.bend.retained) qualified=false;
+      } else if (r.run.lift() && !r.bend.retained) qualified=false;
+      if (!r.run.clear() && r.run.mode!="rigid") {
+        const Beam beam{setting(r.run.mode).young};
+        for (int i=0;i<2;++i) {
+          const double expected=(i?r.heel:r.tip)/beam.spring();
+          if (!(expected>0 && std::abs(r.bend.mean[i]/expected-1)<.10)) qualified=false;
+        }
+      }
+    }
+    out<<",\"qualified\":"<<qualified;
+  }
   out<<",\"passed\":"<<passed<<",\"outcome\":\""<<base.outcome()<<"\"}\n";
+}
+
+// A separate bench fixture removes gravity and contact. Apply opposite
+// forces at the actual pad centers, without prescribing either joint.
+void bench(const fs::path& tool) {
+  std::ifstream file(tool);
+  if (!file) throw std::runtime_error("Missing blade fixture");
+  std::ostringstream xml;
+  xml<<R"(<mujoco><option integrator="discrete" gravity="0 0 0" timestep=".00005">)"
+     <<R"(<flag contact="disable"/></option><worldbody>)"<<file.rdbuf()<<"</worldbody></mujoco>";
+  char error[1024]{};
+  std::unique_ptr<mjSpec,decltype(&mj_deleteSpec)> spec(
+      mj_parseXMLString(xml.str().c_str(),nullptr,error,sizeof(error)),mj_deleteSpec);
+  if (!spec) throw std::runtime_error(error);
+  std::unique_ptr<mjModel,decltype(&mj_deleteModel)> model(mj_compile(spec.get(),nullptr),mj_deleteModel);
+  auto* m=model.get();
+  if (!m || m->nv!=4) throw std::runtime_error("Invalid clip fixture");
+  Blades blades(m,200,"");
+  std::unique_ptr<mjData,decltype(&mj_deleteData)> state(mj_makeData(m),mj_deleteData);
+  auto* d=state.get();
+  if (!d) throw std::runtime_error("Missing fixture state");
+  const int slides[]={mj_name2id(m,mjOBJ_JOINT,"outer_slide"),mj_name2id(m,mjOBJ_JOINT,"inner_slide")};
+  const int pads[]={mj_name2id(m,mjOBJ_GEOM,"terminal"),mj_name2id(m,mjOBJ_GEOM,"heel")};
+  for (int i:{0,1}) if (slides[i]<0 || pads[i]<0) throw std::runtime_error("Invalid fixture names");
+  mj_forward(m,d);
+  for (double force:{.007,.014,0.}) {
+    for (int k=0;k<1000;++k) {
+      mju_zero(d->qfrc_applied,m->nv);
+      for (int i:{0,1}) {
+        mjtNum load[3];
+        mju_scl3(load,d->xaxis+3*slides[i],force);
+        mj_applyFT(m,d,load,nullptr,d->geom_xpos+3*pads[i],m->geom_bodyid[pads[i]],d->qfrc_applied);
+      }
+      mj_step(m,d);
+    }
+    mj_forward(m,d);
+    for (int i:{0,1}) {
+      const double slide=d->qpos[m->jnt_qposadr[slides[i]]];
+      const double pad=mju_dot3(d->geom_xpos+3*pads[i],d->xaxis+3*slides[i]);
+      const double deflection=pad-.00156-slide;
+      std::cout<<"Blade "<<i<<" load "<<force*1000<<" mN, deflection "<<deflection*1e6<<" um\n";
+      if (!(std::abs(slide-force/51)<1e-7 && std::abs(deflection-force/blades.beam.spring())<1e-7))
+        throw std::runtime_error("Blade loading or recovery failed");
+    }
+  }
 }
 
 void test() {
   test_clearance();
+  test_blade();
   Result a{{"A","hook","lift","nominal",96,50e-6}};
   auto straight=a.run;
   straight.mode="vertical";
@@ -367,11 +481,17 @@ void test() {
   if (a.outcome()=="retained") throw std::runtime_error("Accepted invalid hold");
   a.strikes=1;
   if (a.outcome()!="strike") throw std::runtime_error("Accepted plate strike");
+  clip.run.experiment="tolerance";
+  clip.loss=210;
+  if (clip.outcome()=="retained") throw std::runtime_error("Accepted regrip");
+  if (blade_case("margin",16,"outward",96,50e-6) || !blade_case("bend",9,"nominal",96,12.5e-6))
+    throw std::runtime_error("Accepted wrong refinement");
 }
 }  // namespace
 
 int main(int argc,char** argv) try {
   if (argc==2 && std::string_view(argv[1])=="--test") { test(); return 0; }
+  if (argc==3 && std::string_view(argv[1])=="--bench") { bench(argv[2]); return 0; }
   if (argc==3 && std::string_view(argv[1])=="--review") { review(argv[2]); return 0; }
   if (argc!=7 && argc!=8)
     throw std::runtime_error("Usage: oring_extraction scene output plate tool experiment case [frames]");
@@ -381,7 +501,7 @@ int main(int argc,char** argv) try {
   if ((trial.plate!="A" && trial.plate!="B") || (!trial.hook() && trial.tool!="probe") ||
       (trial.experiment=="replay" && trial.hook()) || (trial.clip() && !trial.hook()) ||
       (!trial.lift() && ((trial.experiment!="flank" && !trial.clip()) || !trial.hook())) ||
-      (mode!="nominal" && mode!="half" && mode!="clear" && mode!="smooth" &&
+      (!trial.blades() && mode!="nominal" && mode!="half" && mode!="clear" && mode!="smooth" &&
        !(trial.lift() && (mode=="inward" || mode=="outward" || (trial.clip()?mode=="shallow":trial.hook() && mode=="vertical")))))
     throw std::runtime_error("Invalid development case");
   char error[2048]{};
@@ -397,7 +517,9 @@ int main(int argc,char** argv) try {
   const double center=m->geom_pos[3*floor+2]+m->geom_size[3*floor+2]+section;
   if (std::abs(center+section-(trial.plate=="A"?.00883:.00833))>1e-9 ||
       std::abs(m->flex_radius[0]-section)>1e-10 || (trial.nodes!=96 && trial.nodes!=192) ||
-      (trial.dt!=50e-6 && trial.dt!=25e-6)) throw std::runtime_error("Wrong fixture");
+      (trial.dt!=50e-6 && trial.dt!=25e-6 && !(trial.blades() && trial.dt==12.5e-6)))
+    throw std::runtime_error("Wrong fixture");
+  Blades blades(m,trial.blades()?setting(mode).young:0);
   Pads pads(m,trial.hook(),mode=="smooth",trial.clip());
   std::unique_ptr<mjData,decltype(&mj_deleteData)> d(mj_makeData(m),mj_deleteData);
   if (!d) throw std::runtime_error("No state");
@@ -409,12 +531,13 @@ int main(int argc,char** argv) try {
       throw std::runtime_error("Record the reference stroke first");
     views=std::make_unique<oring::ContactViews>(m);
   }
-  const auto sample=simulate(m,d.get(),pads,trial,center,views.get(),frames);
+  const auto sample=simulate(m,d.get(),pads,blades,trial,center,views.get(),frames);
   const auto csv=dir/"validation.csv";
   if (record) {
-    if (fs::exists(csv) || simulate(m,d.get(),pads,trial,center,nullptr,frames)!=sample)
+    if (fs::exists(csv) || simulate(m,d.get(),pads,blades,trial,center,nullptr,frames)!=sample)
       throw std::runtime_error("Replay changed after reset");
-    if (!(std::ofstream(dir/"trajectory.csv")<<sample.trace) || !(std::ofstream(csv)<<columns<<'\n'))
+    if (!(std::ofstream(dir/"trajectory.csv")<<sample.trace) ||
+        !(std::ofstream(csv)<<columns(trial.blades())<<'\n'))
       throw std::runtime_error("Trace write failed");
   }
   if (!fs::exists(csv) || !(std::ofstream(csv,std::ios::app)<<sample.row))

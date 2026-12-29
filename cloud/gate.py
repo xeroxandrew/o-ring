@@ -1,4 +1,4 @@
-"""Check both flank sweeps against the current station before reserving a lift run."""
+"""Verify the latest completed prerequisite on both plates before reserving a run."""
 
 import json
 import re
@@ -23,7 +23,7 @@ def _latest(experiment):
 
 def check_flanks(commit, experiment="flank"):
     try:
-        kind = {"flank": artifacts._FLANK, "seat": artifacts._SEAT}[experiment]
+        kind = {"flank": artifacts._FLANK, "seat": artifacts._SEAT, "bend": artifacts._BEND}[experiment]
         latest = _latest(experiment)
         if set(latest) != {"A", "B"} or not re.fullmatch(r"[a-f0-9]{40}", commit):
             raise ValueError
@@ -42,7 +42,8 @@ def check_flanks(commit, experiment="flank"):
                 raise ValueError
             # The recording index and documentation change between launches.
             if launch.command("git", "diff", "--name-only", source, commit, "--",
-                              "src", "models", "CMakeLists.txt", "cloud/worker.py", "cloud/scene.py"):
+                              "src", "models", "CMakeLists.txt", "cloud/worker.py", "cloud/scene.py",
+                              "cloud/trials.py"):
                 raise ValueError
             inventory, _ = artifacts.read_remote(volume, key)
             owner, data = artifacts.read_remote(volume, key, "summary.json")
@@ -50,7 +51,8 @@ def check_flanks(commit, experiment="flank"):
                 raise ValueError
             summary = json.loads(data)
             if (summary["experiment"] != experiment or summary["plate"] != plate or summary["tool"] != "hook"
-                    or summary["passed"] is not True or summary["replay_identical"] is not True):
+                    or summary["passed"] is not True or summary["replay_identical"] is not True
+                    or (experiment == "bend" and summary["qualified"] is not True)):
                 raise ValueError
     except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError):
         raise ValueError("Could not verify both engagement sweeps.") from None

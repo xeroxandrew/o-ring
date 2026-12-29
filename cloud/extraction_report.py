@@ -7,6 +7,7 @@ import re
 from string import Template
 
 from cloud.station_report import _numbers, _policy, _rows, player
+from cloud.trials import extraction_cases
 
 
 TRACE = "time_s,tip_n,heel_n,radial_n,vertical_n,tip_z_m,lift_m,overlap_m".split(",")
@@ -14,6 +15,20 @@ CHECKS = ("plate,tool,experiment,case,nodes,dt_s,tip_n,heel_n,radial_n,vertical_
           "overlap_m,tracking_m,plate_steps,missed_steps,peak_lift_m,held_lift_m,retained_ms,"
           "slip_m,tip_gap_m,shaft_gap_m,rigid_time_s,rigid_pair,reaction_n,first_loss_ms,"
           "last_load_ms,peak_up_n,mean_up_n,peak_radial_n,faults,valid").split(",")
+_BLADE = ("bend", "tolerance", "margin")
+_NO_LIFT = ("flank", "seat", "bend")
+_TITLES = {
+    "flank": "Hook side contact", "lift": "Scripted lift and retention",
+    "replay": "Probe replay at the previous pitch", "seat": "Passive hook seating",
+    "clasp": "Passive hook lift and retention", "bend": "Blade compliance during seating",
+    "tolerance": "Lift under positioning errors", "margin": "Lift at the clearance limits",
+}
+_SETUP = ("radial_um", "tangent_um", "depth_um", "pitch_deg", "young_gpa")
+_BENDING = ("outer_bend_m", "inner_bend_m", "outer_hold_m", "inner_hold_m", "stress_pa")
+BLADE_CHECKS = [*CHECKS[:-2], *_SETUP, *_BENDING, "shape_gap_m", "retained_ok", *CHECKS[-2:]]
+_FAULTS = ("slide limit", "early lift", "unintended contact", "preload", "late contact state",
+           "rigid contact", "clearance", "overlap", "strain", "tracking",
+           "excessive bend", "shape margin")
 _LOADS = ("tip_n", "heel_n", "radial_n", "vertical_n", "peak_n")
 _CHECKS = ("overlap_m", "tracking_m", "plate_steps", "missed_steps")
 _HOLD = ("peak_lift_m", "held_lift_m", "retained_ms", "slip_m")
@@ -29,26 +44,27 @@ _LABELS = {
     "rigid_pair": "Rigid surfaces", "reaction_n": "Reaction", "first_loss_ms": "First loss",
     "last_load_ms": "Last load", "peak_up_n": "Peak vertical", "mean_up_n": "Mean vertical",
     "peak_radial_n": "Peak |radial|",
+    "radial_um": "Radial", "tangent_um": "Tangent", "depth_um": "Depth",
+    "pitch_deg": "Pitch change", "young_gpa": "Young’s modulus",
+    "outer_bend_m": "Outer peak", "inner_bend_m": "Inner peak",
+    "outer_hold_m": "Outer mean", "inner_hold_m": "Inner mean",
+    "stress_pa": "Peak stress", "shape_gap_m": "Corrected gap", "retained_ok": "Retained",
 }
 _UNITS = {"n": ("mN", 1e3), "m": ("µm", 1e6), "ms": ("ms", 1), "s": ("ms", 1e3),
-          "steps": ("steps", 1)}
+          "steps": ("steps", 1), "um": ("µm", 1), "deg": ("°", 1), "gpa": ("GPa", 1),
+          "pa": ("MPa", 1e-6)}
 
 
 def _trials(path, plate, tool, experiment, duration):
-    cases = {"nominal", "half", "clear", "smooth"}
-    if experiment not in ("flank", "seat"):
-        cases.update(("inward", "outward"))
-    expected = {(case, 96, 50e-6) for case in cases} | {("nominal", 192, 50e-6), ("nominal", 96, 25e-6)}
-    if experiment not in ("flank", "seat"):
-        expected.add(("outward", 192, 50e-6) if tool == "probe" else
-                     ("shallow" if experiment == "clasp" else "vertical", 96, 50e-6))
+    expected = {(case, n, us / 1e6) for n, us, case in extraction_cases(experiment, tool)}
+    columns = BLADE_CHECKS if experiment in _BLADE else CHECKS
     trials = []
-    for p, t, e, case, n, dt, *raw, valid in _rows(path, CHECKS):
+    for p, t, e, case, n, dt, *raw, valid in _rows(path, columns):
         key = case, int(n), float(dt)
         if ((p, t, e) != (plate, tool, experiment) or key not in expected or valid not in ("0", "1")):
             raise ValueError("Unexpected trial, duplicate or invalid flag")
         expected.remove(key)
-        fields = dict(zip(CHECKS[6:-1], raw, strict=True))
+        fields = dict(zip(columns[6:-1], raw, strict=True))
         pair = fields.pop("rigid_pair")
         if not re.fullmatch(r"none|[A-Za-z0-9_-]+[+/][A-Za-z0-9_-]+", pair):
             raise ValueError("Invalid rigid surface names")
@@ -61,8 +77,14 @@ def _trials(path, plate, tool, experiment, duration):
         for field in ("plate_steps", "missed_steps"):
             if not values[field].is_integer() or values[field] < 0:
                 raise ValueError("Invalid step count")
-        if not values["faults"].is_integer() or not 0 <= values["faults"] < 1024:
+        if not values["faults"].is_integer() or not 0 <= values["faults"] < 1 << len(_FAULTS):
             raise ValueError("Invalid fault mask")
+        if experiment in _BLADE:
+            if any(values[field] < 0 for field in ("young_gpa", *_BENDING)):
+                raise ValueError("Negative modulus, deflection magnitude or peak bending stress")
+            if (fields["retained_ok"] not in ("0", "1")
+                    or (values["retained_ok"] and (valid != "1" or experiment in _NO_LIFT))):
+                raise ValueError("Invalid retention result")
         trials.append((key, values, "Valid" if valid == "1" else "Failed"))
     if expected:
         raise ValueError("Incomplete trial sweep")
@@ -71,7 +93,7 @@ def _trials(path, plate, tool, experiment, duration):
 
 def _table(trials, caption, fields):
     def column(name):
-        if name == "rigid_pair":
+        if name in ("rigid_pair", "retained_ok"):
             return f'<th scope="col">{_LABELS[name]}</th>'
         unit, _ = _UNITS[name.rsplit("_", 1)[1]]
         return f'<th scope="col">{_LABELS[name]}<br>{unit}</th>'
@@ -79,6 +101,10 @@ def _table(trials, caption, fields):
     def format_value(name, value):
         if name == "rigid_pair":
             return value
+        if name == "retained_ok":
+            return "Yes" if value else "No"
+        if name == "young_gpa" and value == 0:
+            return "Rigid"
         _, scale = _UNITS[name.rsplit("_", 1)[1]]
         if name in _EVENTS:
             return "—" if value == -1 else f"{value * scale:.9g}"
@@ -93,6 +119,23 @@ def _table(trials, caption, fields):
     return f"""<div class="scroll" tabindex="0"><table><caption>{caption}</caption>
 <thead><tr><th>Case</th><th>Nodes</th><th>Step<br>µs</th>{header}<th>Numerics</th></tr></thead>
 <tbody>{''.join(rows)}</tbody></table></div>"""
+
+
+def _blade_tables(trials, lift):
+    fields = (*_SETUP, "shape_gap_m")
+    note = ""
+    if lift:
+        fields += ("retained_ok",)
+        note = (" Each row reports whether that trial retained the ring with uninterrupted load. "
+                "The core qualification above applies to the specified group of tests.")
+    return ("""<section><h2>Positioning and blade response</h2>
+<p>Positive radial offsets move outward, positive tangential offsets move along +Y and positive
+depth offsets move down. Pitch is relative to the nominal angle. The rigid reference disables
+blade bending. The corrected gap is the minimum clearance after the beam correction."""
+            + note + "</p>" + _table(trials, "Offsets and clearance", fields)
+            + """<p>Peak values use the largest absolute bend of each blade. The means use absolute
+deflections during the 150–180 ms preload. The beam model estimates peak bending stress.</p>"""
+            + _table(trials, "Blade deflection and stress", _BENDING) + "</section>")
 
 
 def _plot(trace, title, labels, index, scale):
@@ -130,45 +173,51 @@ def render_report(run: Path, tag: str) -> Path:
     plate, tool, experiment = summary["plate"], summary["tool"], summary["experiment"]
     version, outcome = summary["mujoco_version"], summary["outcome"]
     duration, dt = _numbers([summary["duration_s"], summary["timestep_s"]])
-    if (plate not in ("A", "B") or tool not in ("hook", "probe") or experiment not in ("flank", "lift", "replay", "seat", "clasp")
-            or (experiment in ("flank", "seat", "clasp") and tool != "hook") or (experiment == "replay" and tool != "probe")
-            or (experiment not in ("flank", "seat") and duration <= .28) or type(summary["passed"]) is not bool
+    blade = experiment in _BLADE
+    lift = experiment not in _NO_LIFT
+    clip = blade or experiment in ("seat", "clasp")
+    if (plate not in ("A", "B") or tool not in ("hook", "probe") or experiment not in _TITLES
+            or (experiment not in ("lift", "replay") and tool != "hook") or (experiment == "replay" and tool != "probe")
+            or (blade and type(summary.get("qualified")) is not bool)
+            or (lift and duration <= .28) or type(summary["passed"]) is not bool
             or type(summary["replay_identical"]) is not bool or dt != 50e-6 or duration <= 0
             or not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
             or outcome not in ("validated", "invalid", "miss", "slip", "temporary", "retained", "strike", "unstable")):
         raise ValueError("Invalid experiment metadata")
     trace = [_numbers(row) for row in _rows(run / "trajectory.csv", TRACE)]
-    spacing = .001 if experiment in ("flank", "seat") else dt
+    spacing = dt if lift else .001
     if (len(trace) < 2 or abs(trace[-1][0] - duration) > 1e-8
             or any(abs(row[0] - i*spacing) > 1e-8 for i, row in enumerate(trace))):
         raise ValueError("Incomplete trajectory")
     trace = trace[::round(.001/spacing)]
     trials = _trials(run / "validation.csv", plate, tool, experiment, duration)
-    faults = ("slide limit", "early lift", "unintended contact", "preload", "late contact state",
-              "rigid contact", "clearance", "overlap", "strain", "tracking")
     failed = []
     for (case, n, step), row, flag in trials:
         if flag == "Failed":
-            labels = [label for i, label in enumerate(faults) if int(row["faults"]) & (1 << i)]
+            labels = [label for i, label in enumerate(_FAULTS) if int(row["faults"]) & (1 << i)]
             failed.append(f"{case} ({n} nodes, {step * 1e6:g} µs) {' / '.join(labels)}".strip())
-    title = {"flank": "Hook side contact", "lift": "Scripted lift and retention",
-             "seat": "Passive hook seating", "clasp": "Passive hook lift and retention",
-             "replay": "Probe replay at the previous pitch"}[experiment]
+    qualification = ""
+    if blade:
+        qualification = ('<b class="Passed">Core qualification · Passed</b>' if summary["qualified"]
+                         else '<b class="Failed">Core qualification · Failed</b>')
     hold = ""
-    if experiment not in ("flank", "seat"):
+    if lift:
         control = ("The nominal hook rolls inward. The vertical case repeats the lift without the roll."
                    if tool == "hook" else "The outward offset is repeated at 192 nodes to check mesh sensitivity.")
-        if experiment == "clasp":
-            control = ("The shallow control stops at the equator. Both pads must stay loaded "
-                       "to count the lift and the full hold.")
+        if clip:
+            control = "Both pads must stay loaded to count the lift and the full hold."
+            if experiment == "clasp":
+                control = "The shallow control stops at the equator. " + control
         hold = (_HOLD_NOTE.format(start=duration * 1000 - 100, end=duration * 1000, control=control)
                 + _table(trials, "Load loss and force on the ring", _ASCENT)
                 + _table(trials, "Lift and retention", _HOLD))
     page = _PAGE.substitute(
         policy=_policy(tag), player=player(run.name, tag), version=version, plate=plate, tool=tool,
-        title=title, geometry=("The orange outer pad is the tip. The teal inner finger is the heel. "
-                              "Tip error follows the fixed midpoint of the two slides."
-                              if experiment in ("seat", "clasp") else ""), valid=len(trials) - len(failed), total=len(trials),
+        title=_TITLES[experiment], qualification=qualification,
+        blades=_blade_tables(trials, lift) if blade else "",
+        geometry=("The orange outer pad is the tip. The teal inner finger is the heel. "
+                  "Tip error follows the fixed midpoint of the two slides." if clip else ""),
+        valid=len(trials) - len(failed), total=len(trials),
         failures=f'<p class="Failed">Failed cases include {", ".join(failed)}.</p>' if failed else "",
         duration=f"{duration*1e3:g}", replay="identical" if summary["replay_identical"] else "mismatch",
         status="Passed" if summary["passed"] else "Failed", outcome=outcome,
@@ -229,10 +278,11 @@ caption{padding-bottom:6px;font-size:16px;font-weight:650}
 <h1>$title</h1>
 <p>$duration ms simulated · 96 nodes · 50 µs timestep · 1 ms samples · Replay after reset <b>$replay</b></p>
 <div class="results"><b class="$status">Numerical screen · $status</b><span>Recorded trial · $outcome</span>
-<span>$valid of $total cases valid</span></div>
+<span>$valid of $total cases valid</span>$qualification</div>
 $failures
 <p>The video shows the nominal case. Tables use every physics step, including those between plotted samples.</p>
 <main><div>$player</div><div>$normal$force$motion</div></main>
+$blades
 <section><h2>Refinement and controls</h2>
 <p>Maximum changes were <strong>$mesh</strong> from 96 to 192 nodes, <strong>$step</strong> from
 50 to 25 µs and <strong>$rotation</strong> after rotating the mesh by half an edge.</p>

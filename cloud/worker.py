@@ -4,6 +4,8 @@ from pathlib import Path
 
 import modal
 
+from cloud.trials import extraction_cases
+
 
 SOURCES = (
     "CMakeLists.txt",
@@ -24,26 +26,17 @@ STATION = (
     "src/simulation/contact.cpp", "src/robotics/contact.h", "src/rendering/contact.h",
     "src/simulation/extraction.cpp", "src/physics/patch.h", "src/physics/extraction.h",
     "src/physics/clearance.h", "src/robotics/roll.h",
+    "src/physics/blade.h", "cloud/trials.py", "models/tools/blade.xml",
     "cloud/extraction_report.py", "models/tools/pads.xml", "models/tools/clip.xml",
 )
 
 
-def extraction_cases(experiment, tool):
-    # The first row is the recorded stroke. Change one variable per comparison.
-    cases = [(96, 50, "nominal"), (192, 50, "nominal"), (96, 25, "nominal"),
-             (96, 50, "half"), (96, 50, "clear"), (96, 50, "smooth")]
-    if experiment in ("lift", "replay", "clasp"):
-        cases.extend([(96, 50, "inward"), (96, 50, "outward")])
-        control = "shallow" if experiment == "clasp" else "vertical"
-        cases.append((96, 50, control) if tool == "hook" else (192, 50, "outward"))
-    return cases
-
-
 def make_job(volume_name: str, experiment: str):
-    if experiment not in {"reference", "station", "contact", "flank", "lift", "replay", "seat", "clasp"}:
+    blades = experiment in ("bend", "tolerance", "margin")
+    extraction = blades or experiment in {"flank", "lift", "replay", "seat", "clasp"}
+    if not extraction and experiment not in {"reference", "station", "contact"}:
         raise ValueError("Unknown experiment")
     contact = experiment == "contact"
-    extraction = experiment in {"flank", "lift", "replay", "seat", "clasp"}
     trials = {tool: extraction_cases(experiment, tool) for tool in ("hook", "probe")} if extraction else {}
     station = experiment != "reference"
     version = "4.2.0"
@@ -115,10 +108,10 @@ def make_job(volume_name: str, experiment: str):
             if station and not VIDEO_TAG.fullmatch(video_draft or ""):
                 raise ValueError
             if extraction and (plate not in ("A", "B") or tool not in ("hook", "probe")
-                               or (experiment in ("flank", "seat", "clasp") and tool != "hook")
+                               or ((blades or experiment in ("flank", "seat", "clasp")) and tool != "hook")
                                or (experiment == "replay" and tool != "probe")):
                 raise ValueError
-            passive = experiment in ("seat", "clasp")
+            passive = blades or experiment in ("seat", "clasp")
             cases = trials.get(tool, ())
 
             def execute(*args):
@@ -165,7 +158,8 @@ def make_job(volume_name: str, experiment: str):
                     execute(build / "oring_fixture", plate, str(nodes), f"{dt}e-6", ring,
                             *(["half"] if mode == "half" else []))
                     make_station(Path("/opt/yam"), scene, ring, tool=tool,
-                                 pads=(tool == "hook" and not passive), clip=passive)
+                                 pads=(tool == "hook" and not passive), clip=passive,
+                                 flexible=blades and mode != "rigid")
                     stage = f"{experiment}-{mode}-{nodes}-{dt}"
                     execute(program, scene, run, plate, tool, experiment, mode,
                             *([build / "frames"] if i == 0 else []))
@@ -275,8 +269,10 @@ def make_job(volume_name: str, experiment: str):
                     config.update(plate=plate, tool=tool, nodes=48 if experiment == "station" else 96,
                                   upstream=json.loads(Path("/opt/yam/source.json").read_text()))
                     if extraction:
-                        model = "clip" if passive else "pads" if tool == "hook" else "probe"
+                        model = "blade" if blades else "clip" if passive else "pads" if tool == "hook" else "probe"
                         config["tool_model"] = f"models/tools/{model}.xml"
+                        if blades:
+                            config["rigid_control"] = "models/tools/clip.xml"
                         config["cases"] = [dict(nodes=n, timestep_us=dt, mode=mode) for n, dt, mode in cases]
                 public_record = register(root, artifact_id, commit, config)
                 if verify(root, artifact_id) != public_record:

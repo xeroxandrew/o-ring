@@ -21,12 +21,14 @@ cloud/report.py
 cloud/requirements.txt
 cloud/scene.py
 cloud/station_report.py
+cloud/trials.py
 cloud/worker.py
 cloud/yam.py
 docs/cloud.md
 docs/groove.svg
 models/fixtures/reference.xml
 models/station.xml
+models/tools/blade.xml
 models/tools/clip.xml
 models/tools/hook.xml
 models/tools/pads.xml
@@ -34,6 +36,7 @@ models/tools/probe.xml
 scripts/install-scanner.ps1
 scripts/public-files.txt
 scripts/publication.py
+src/physics/blade.h
 src/physics/clearance.h
 src/physics/extraction.h
 src/physics/fixture.cpp

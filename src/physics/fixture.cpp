@@ -71,8 +71,8 @@ void ring(std::ostream& out, int n, double z, bool half) {
 std::string fixture(std::string_view plate, int n, double dt, bool half = false) {
   if (plate != "A" && plate != "B") throw std::invalid_argument("Expected development plate A or B");
   if (n != 48 && n != 96 && n != 192) throw std::invalid_argument("Expected 48, 96 or 192 nodes");
-  if (dt != .0001 && dt != .00005 && dt != .000025)
-    throw std::invalid_argument("Expected timestep of 100, 50 or 25 microseconds");
+  if (dt != .0001 && dt != .00005 && dt != .000025 && dt != .0000125)
+    throw std::invalid_argument("Expected timestep of 100, 50, 25 or 12.5 microseconds");
   const double depth = plate == "A" ? .00270 : .00320;
   const double floor = top - depth;
   std::ostringstream out;
@@ -173,7 +173,7 @@ void test() {
   for (std::string_view plate : {"A", "B"}) {
     check_rim(fixture(plate, 48, .0001), plate == "A" ? .0027 : .0032);
     for (int n : {48, 96, 192})
-      for (double dt : {.0001, .00005, .000025})
+    for (double dt : {.0001, .00005, .000025, .0000125})
         for (bool half : {false, true}) check_ring(plate, n, dt, half);
   }
   auto reject = [](auto generate) {
