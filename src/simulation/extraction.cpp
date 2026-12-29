@@ -28,8 +28,7 @@ struct Trial {
   double duration() const { return lift() ? .4 : .26; }
 };
 
-// A spherical pad meets the unloaded torus at a specified bearing. Align
-// the hook chord tangentially with the two pad centres at equal radii.
+// A spherical pad meets the unloaded torus at a specified bearing.
 struct Stroke {
   const Trial& run;
   double center, correction=0, rate=0, stamp=0;
@@ -97,15 +96,16 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Trial& run,double ce
                 oring::ContactViews* views,const fs::path& frames) {
   mj_resetData(m,d);
   Stroke path{run,center};
-  oring::ContactDrive arm(m,d,center+section,90,run.clear(),std::ref(path));
+  oring::ContactDrive arm(m,d,center+section,79,run.clear(),std::ref(path));
   if (run.hook()) {
     const int heel=mj_name2id(m,mjOBJ_GEOM,"left_heel");
     const auto* p=d->geom_xpos+3*heel;
     const auto q=arm.point(d);
-    if (std::abs(std::hypot(p[0],p[1])-std::hypot(q[0],q[1]))>1e-7 ||
-        std::abs(p[2]-pad-q[2])>1e-7)
-      throw std::runtime_error("Hook alignment error in um: "+
-            std::to_string((std::hypot(p[0],p[1])-std::hypot(q[0],q[1]))*1e6));
+    const double bearing=61*std::numbers::pi/180;
+    const double skew=(std::hypot(p[0],p[1])-std::hypot(q[0],q[1]))*std::sin(bearing)
+        +(p[2]-pad-q[2])*std::cos(bearing);
+    if (std::abs(skew)>1e-7)
+      throw std::runtime_error("Hook skew in um: "+std::to_string(skew*1e6));
   }
   const int anchor=run.nodes/2;
   if ((std::abs(d->flexvert_xpos[3*anchor+1])>1e-9)!=(run.mode=="half"))

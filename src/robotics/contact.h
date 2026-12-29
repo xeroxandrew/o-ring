@@ -37,9 +37,12 @@ class ContactDrive {
     const double arm_x = std::sqrt(radial*radial - offset[1]*offset[1]);
     auto angles = Arms::solve(base-arm_x+offset[0], p[2]-offset[2], pitch);
     angles[0] = std::atan2(p[1], p[0]+base) - std::atan2(offset[1], arm_x);
-    // With the shaft pointing straight down, cancel base yaw about the
-    // opposite wrist axis. Keep the line between pads parallel to world Y.
-    if (path && std::abs(pitch-std::numbers::pi/2)<1e-10) angles[5]=angles[0];
+    // Counter the base yaw with wrist roll so the pads lie on the same
+    // tangent plane. Project both rotations onto the flank normal.
+    if (path) {
+      const double bearing=61*std::numbers::pi/180;
+      angles[5]=angles[0]*std::sin(bearing)/(-std::cos(bearing+pitch));
+    }
     return angles;
   }
 
@@ -135,7 +138,9 @@ class ContactDrive {
   void check(const mjData* d) {
     arms.observe(d);
     if (!arms.in_range || arms.peak_speed >= 2 || arms.mismatch > .0015)
-      throw std::runtime_error("Arm exceeded inspection limits");
+      throw std::runtime_error("Arm exceeded inspection limits at ms "+std::to_string(d->time*1e3)+
+          " speed "+std::to_string(arms.peak_speed)+" mismatch "+std::to_string(arms.mismatch)+
+          " in range "+std::to_string(arms.in_range));
   }
 };
 
