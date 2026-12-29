@@ -1,0 +1,15 @@
+<mujoco model="sphere_drop">
+  <!-- SI units. The sphere begins at rest with 50 mm of clearance. -->
+  <option timestep="0.0001" gravity="0 0 -9.81" integrator="Euler"/>
+  <default>
+    <!-- A short contact response time for this rigid reference fixture only. -->
+    <geom solref="0.0005 1" solimp="0.95 0.95 0.001"/>
+  </default>
+  <worldbody>
+    <geom name="floor" type="plane" size="0.2 0.2 0.01"/>
+    <body name="ball" pos="0 0 0.06">
+      <freejoint/>
+      <geom name="sphere" type="sphere" size="0.01" mass="0.01"/>
+    </body>
+  </worldbody>
+</mujoco>

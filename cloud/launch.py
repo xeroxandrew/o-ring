@@ -1,0 +1,204 @@
+"""PowerShell entry point. All amounts and infrastructure settings stay private."""
+
+import argparse
+import contextlib
+from datetime import UTC, datetime
+from decimal import Decimal
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import warnings
+
+from cloud import artifacts
+
+PRIVATE = Path(".private")
+LEDGER = PRIVATE / "ledger.jsonl"
+SETTINGS = PRIVATE / "limits.json"
+VOLUME = PRIVATE / "volume.txt"
+
+
+class Blocked(Exception):
+    """Only use fixed, safe messages here."""
+
+
+def now():
+    return datetime.now(UTC).isoformat()
+
+
+def amount(value):
+    value = Decimal(str(value))
+    if not value.is_finite() or value < 0:
+        raise Blocked("Invalid private amount.")
+    return value
+
+
+def estimate(cfg):
+    rate = 2 * amount(cfg["cpu_second"]) + 8 * amount(cfg["gib_second"])
+    if rate <= 0:
+        raise Blocked("Check pricing.")
+    # Reserve separately for image builds, transfers, storage and platform restarts.
+    return rate * 120, rate * (300 + 120 + 2) + amount(cfg["overhead_reserve"])
+
+
+def check(cfg, rows, metered, billed):
+    if cfg["overage_checks_passed"] is not True or billed != 0:
+        raise Blocked("Confirm provider overage protection and net charges.")
+    expiry = datetime.fromisoformat(cfg["approved_until_utc"])
+    if expiry <= datetime.now(UTC):
+        raise Blocked("Recheck credits, provider limits and rates before continuing.")
+    reserve = amount(cfg["per_run_reserve"])
+    if reserve < estimate(cfg)[1]:
+        raise Blocked("Reservation below conservative estimate.")
+    runs = [row for row in rows if row["event"] == "reserve"]
+    if len(runs) >= cfg["max_runs"]:
+        raise Blocked("Reference run limit reached.")
+    reserved = sum(amount(row["amount"]) for row in runs)
+    limit = min(amount(cfg[k]) for k in ("allocation", "lifetime_limit", "verified_credit"))
+    baseline = amount(cfg["cycle_baseline"])
+    cap = amount(cfg["workspace_limit"])
+    if metered < baseline or cap > baseline + amount(cfg["verified_credit"]):
+        raise Blocked("Workspace limit or cycle requires a new review.")
+    used = max(reserved, metered - baseline)
+    if used + reserve > limit or baseline + used + reserve > cap:
+        raise Blocked("Insufficient approved headroom.")
+    if (used + reserve) * 5 >= limit * 4:
+        print("Warning: nearing allocation limit.")
+    return reserve
+
+
+def record(event, **fields):
+    with LEDGER.open("a", encoding="utf-8") as stream:
+        print(json.dumps(dict(event=event, utc=now(), **fields), sort_keys=True), file=stream)
+
+
+def usage():
+    import modal
+    summary = modal.Workspace.from_context().billing.summary()
+    return amount(summary.metered_cost), amount(summary.billed_cost)
+
+
+def current_source():
+    def git(*args):
+        return subprocess.run(["git", *args], capture_output=True, check=True).stdout.strip()
+
+    if git("status", "--porcelain", "--untracked-files=normal"):
+        raise Blocked("Review and commit the source before launching.")
+    return git("rev-parse", "HEAD").decode("ascii")
+
+
+def volume_name(create=False):
+    if create and not VOLUME.exists():
+        with VOLUME.open("x", encoding="ascii") as stream:
+            stream.write("ref-" + secrets.token_hex(12))
+    return VOLUME.read_text(encoding="ascii").strip()
+
+
+def reconcile():
+    metered, billed = usage()
+    record("meter", workspace_metered=str(metered), workspace_billed=str(billed))
+    print(f"Workspace metered {metered:.8f}, billed {billed:.8f}. Provider readings may lag.")
+
+
+def launch(cfg):
+    from cloud.worker import reference_job
+
+    commit = current_source()
+    # Exclusive creation prevents two launches reserving the same headroom.
+    lock = PRIVATE / "launch.lock"
+    lock.touch(exist_ok=False)
+    try:
+        rows = [json.loads(line) for line in LEDGER.read_text().splitlines()] if LEDGER.exists() else []
+        metered, billed = usage()
+        reserved = check(cfg, rows, metered, billed)
+        key = artifacts.new_id()
+        volume = volume_name(create=True)
+        app, job = reference_job(volume)
+        record("reserve", artifact_id=key, commit=commit, amount=str(reserved),
+               workspace_metered=str(metered), workspace_billed=str(billed))
+        print(f"Reference run reserved for {key}", flush=True)
+        try:
+            with app.run():
+                public = artifacts.validate_public(job.remote(key, commit))
+            if public["artifact_id"] != key or public["git_commit"] != commit:
+                raise Blocked("Run provenance mismatch.")
+            # A fresh read by ID verifies remote persistence and the compact summary.
+            persisted, _ = artifacts.read_remote(volume, key, "summary.json")
+            if persisted != public:
+                raise Blocked("Persisted metadata mismatch.")
+            artifacts.merge(public)
+            record("complete", artifact_id=key)
+            print(f"Verified {key}. Review the public index before committing.")
+        except Exception as exc:
+            stage = re.search(r"reference stage: (inputs|build|ctest|simulation|report|verification|persistence)\b", str(exc))
+            label = stage[1] if stage else type(exc).__name__
+            record("failed", artifact_id=key, stage=label)
+            raise Blocked("Run incomplete at " + label + ". Reservation retained.") from None
+        finally:
+            try:
+                reconcile()
+            except Exception:
+                print("Reconciliation pending. Reservation retained.")
+    finally:
+        lock.unlink()
+
+
+def retrieve(key, name):
+    rows = artifacts.read_manifest()
+    if key not in rows:
+        raise Blocked("Artifact absent from the public index.")
+    result, data = artifacts.read_remote(volume_name(), key, name)
+    if result != rows[key]:
+        raise Blocked("Artifact metadata mismatch.")
+    if data is not None:
+        destination = PRIVATE / "previews" / key
+        destination.mkdir(parents=True, exist_ok=True)
+        path = destination / name
+        if path.exists():
+            if path.read_bytes() != data:
+                raise Blocked("Different file already exists.")
+        else:
+            with path.open("xb") as stream:
+                stream.write(data)
+        print(f"Verified {path.as_posix()}")
+    else:
+        print(f"All bundle members verified for {key}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    cmds = parser.add_subparsers(required=True, dest="cmd")
+    for name in ("estimate", "run", "reconcile"):
+        cmds.add_parser(name)
+    cmds.add_parser("verify").add_argument("artifact_id")
+    fetch = cmds.add_parser("fetch")
+    fetch.add_argument("artifact_id")
+    fetch.add_argument("member", choices=["report.html", "summary.json", "trajectory.csv", "ctest.log"])
+    args = parser.parse_args()
+    if args.cmd == "reconcile":
+        return reconcile()
+    if args.cmd in {"verify", "fetch"}:
+        return retrieve(args.artifact_id, getattr(args, "member", None))
+    cfg = json.loads(SETTINGS.read_text(encoding="utf-8"))
+    expected, upper = estimate(cfg)
+    print(f"Worker estimate {expected:.6f}, conservative planning estimate {upper:.6f}.")
+    if args.cmd == "run":
+        launch(cfg)
+
+
+if __name__ == "__main__":
+    # SDK warnings can contain token identifiers. Keep provider diagnostics
+    # away from the terminal, including nested warnings during authentication.
+    with warnings.catch_warnings(), open(os.devnull, "w") as sink, contextlib.redirect_stderr(sink):
+        warnings.simplefilter("ignore", UserWarning)
+        try:
+            main()
+        except Blocked as exc:
+            print(exc)
+            sys.exit(1)
+        except Exception as exc:
+            print(f"Stopped ({type(exc).__name__}). Check private settings, authentication and ledger.")
+            sys.exit(1)

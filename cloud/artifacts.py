@@ -1,0 +1,264 @@
+"""Reference bundles on a private volume and their reviewed public JSONL index."""
+
+import argparse
+import hashlib
+import json
+import re
+import secrets
+import stat
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+
+
+MANIFEST = Path("artifacts/manifest.jsonl")
+_REQUIRED = {"summary.json", "trajectory.csv", "report.html"}
+_ALLOWED = _REQUIRED | {"ctest.log"}
+_METADATA_LIMIT = 256 * 1024
+_BUNDLE_LIMIT = 16 * 1024 * 1024
+_FIXED = {
+    "name": "MuJoCo reference run",
+    "description": "Headless free fall and settling test with trajectory and report.",
+    "type": "simulation_bundle",
+    "version": "1",
+    "availability": "available",
+    "access": "private",
+}
+_ID = re.compile(r"art_[0-9a-f]{32}")
+
+
+def new_id() -> str:
+    return "art_" + secrets.token_hex(16)
+
+
+def validate_public(record: dict) -> dict:
+    """Reject unknown fields, free text, paths and provider identifiers."""
+    fields = _FIXED.keys() | {"artifact_id", "experiment_id", "git_commit", "created_at", "size_bytes"}
+    if not isinstance(record, dict) or record.keys() != fields:
+        raise ValueError("Invalid public artifact fields")
+    if any(type(record[k]) is not str for k in fields - {"size_bytes"}):
+        raise ValueError("Expected string metadata")
+    stamp = record["created_at"]
+    if (
+        any(record[k] != v for k, v in _FIXED.items())
+        or not _ID.fullmatch(record["artifact_id"])
+        or not re.fullmatch(r"exp_[0-9a-f]{32}", record["experiment_id"])
+        or not re.fullmatch(r"[0-9a-f]{40}", record["git_commit"])
+        or type(record["size_bytes"]) is not int
+        or record["size_bytes"] <= 0
+        or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", stamp)
+    ):
+        raise ValueError("Invalid public artifact metadata")
+    datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
+    return record
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate JSON field")
+    return result
+
+
+def _plain(path: Path, *, directory=False):
+    info = path.lstat()
+    check = stat.S_ISDIR if directory else stat.S_ISREG
+    flags = getattr(info, "st_file_attributes", None)
+    reparse = flags and flags & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    if not check(info.st_mode) or reparse or (not directory and info.st_nlink > 1):
+        raise ValueError("Unexpected file type, link or junction")
+    return info
+
+
+def _run(root, artifact_id: str) -> Path:
+    if not isinstance(artifact_id, str) or not _ID.fullmatch(artifact_id):
+        raise ValueError("Invalid artifact ID")
+    root = Path(root)
+    _plain(root, directory=True)
+    run = root / artifact_id
+    _plain(run, directory=True)
+    return run
+
+
+def _inventory(run: Path, *, registered: bool) -> dict:
+    names = {p.name for p in run.iterdir()}
+    if registered:
+        names.discard("private.json")
+    if not _REQUIRED <= names <= _ALLOWED:
+        raise ValueError("Unexpected or missing bundle files")
+    files = {}
+    for name in sorted(names):
+        path = run / name
+        size = _plain(path).st_size
+        if not size and name in _REQUIRED:
+            raise ValueError("Empty required file")
+        with path.open("rb") as src:
+            digest = hashlib.file_digest(src, "sha256").hexdigest()
+        files[name] = {"size_bytes": size, "sha256": digest}
+    return files
+
+
+def register(root, artifact_id: str, git_commit: str, config: dict) -> dict:
+    """Seal one completed run. The caller commits the volume before sharing the record."""
+    if not isinstance(config, dict):
+        raise ValueError("Expected a configuration object")
+    run = _run(root, artifact_id)
+    files = _inventory(run, registered=False)
+    public = validate_public({
+        **_FIXED,
+        "artifact_id": artifact_id,
+        "experiment_id": "exp_" + secrets.token_hex(16),
+        "git_commit": git_commit,
+        "created_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "size_bytes": sum(f["size_bytes"] for f in files.values()),
+    })
+    private = {"public": public, "files": files, "config": config}
+    encoded = json.dumps(private, sort_keys=True, indent=2, allow_nan=False)
+    with (run / "private.json").open("x", encoding="utf-8") as out:
+        out.write(encoded + "\n")
+    return public
+
+
+def _parse_private(raw: bytes, artifact_id: str) -> tuple[dict, dict]:
+    private = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+    if not isinstance(private, dict) or private.keys() != {"public", "files", "config"}:
+        raise ValueError("Invalid private manifest")
+    public = validate_public(private["public"])
+    files = private["files"]
+    if not isinstance(files, dict) or not _REQUIRED <= files.keys() <= _ALLOWED:
+        raise ValueError("Unexpected or missing inventory members")
+    for name, entry in files.items():
+        if (
+            not isinstance(entry, dict)
+            or entry.keys() != {"size_bytes", "sha256"}
+            or type(entry["size_bytes"]) is not int
+            or entry["size_bytes"] < (1 if name in _REQUIRED else 0)
+            or not isinstance(entry["sha256"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
+        ):
+            raise ValueError("Invalid artifact inventory")
+    total = sum(f["size_bytes"] for f in files.values())
+    if public["artifact_id"] != artifact_id or public["size_bytes"] != total:
+        raise ValueError("Mismatched artifact metadata")
+    return public, files
+
+
+def verify(root, artifact_id: str) -> dict:
+    """Recompute the entire inventory against the trusted private manifest."""
+    run = _run(root, artifact_id)
+    path = run / "private.json"
+    _plain(path)
+    public, files = _parse_private(path.read_bytes(), artifact_id)
+    if files != _inventory(run, registered=True):
+        raise ValueError("Artifact integrity check failed")
+    return public
+
+
+def resolve(root, artifact_id: str, filename: str) -> Path:
+    """Return one verified member to an authenticated worker. Never expose private.json."""
+    if filename not in _ALLOWED:
+        raise ValueError("Invalid bundle member")
+    verify(root, artifact_id)
+    path = Path(root) / artifact_id / filename
+    _plain(path)
+    return path
+
+
+def read_remote(
+    volume_name: str, artifact_id: str, filename: str | None = None
+) -> tuple[dict, bytes | None]:
+    """Read one verified member or check the entire reference bundle without starting a worker."""
+    if not isinstance(volume_name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", volume_name):
+        raise ValueError("Invalid volume name")
+    if not isinstance(artifact_id, str) or not _ID.fullmatch(artifact_id):
+        raise ValueError("Invalid artifact ID")
+    if filename is not None and (not isinstance(filename, str) or filename not in _ALLOWED):
+        raise ValueError("Invalid bundle member")
+
+    import modal
+
+    try:
+        volume = modal.Volume.from_name(volume_name, create_if_missing=False)
+    except Exception:
+        raise OSError("Unable to open private volume") from None
+
+    def read(name: str, limit: int) -> bytes:
+        data = bytearray()
+        try:
+            for chunk in volume.read_file(f"{artifact_id}/{name}"):
+                if len(data) + len(chunk) > limit:
+                    raise OverflowError
+                data.extend(chunk)
+        except Exception:
+            # Provider diagnostics may include the private volume name or object path.
+            raise OSError("Private volume read failed or exceeded the byte limit") from None
+        return bytes(data)
+
+    public, files = _parse_private(read("private.json", _METADATA_LIMIT), artifact_id)
+    if public["size_bytes"] > _BUNDLE_LIMIT or (filename is not None and filename not in files):
+        raise ValueError("Bundle too large or requested member absent")
+    for name in (files if filename is None else [filename]):
+        entry = files[name]
+        member = read(name, entry["size_bytes"])
+        if len(member) != entry["size_bytes"] or hashlib.sha256(member).hexdigest() != entry["sha256"]:
+            raise ValueError("Artifact integrity check failed")
+        if filename is not None:
+            return public, member
+    return public, None
+
+
+def read_manifest(path=MANIFEST) -> dict[str, dict]:
+    path = Path(path)
+    _plain(path)
+    records = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        record = validate_public(json.loads(line, object_pairs_hook=_unique))
+        key = record["artifact_id"]
+        if key in records:
+            raise ValueError("Duplicate artifact ID")
+        records[key] = record
+    return records
+
+
+def merge(record: dict, manifest=MANIFEST) -> None:
+    """Update a local review copy only. Never commit or push."""
+    key = validate_public(record)["artifact_id"]
+    manifest = Path(manifest)
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    _plain(manifest.parent, directory=True)
+    records = read_manifest(manifest) if manifest.exists() or manifest.is_symlink() else {}
+    if key in records:
+        if records[key] != record:
+            raise ValueError("Conflicting metadata for an existing ID")
+        return
+    records[key] = record
+    data = "".join(json.dumps(r, sort_keys=True) + "\n" for r in records.values())
+    # Only replace the reviewed index after writing the complete new copy.
+    with tempfile.TemporaryDirectory(dir=manifest.parent) as work:
+        staged = Path(work) / "index"
+        staged.write_text(data, encoding="utf-8", newline="\n")
+        staged.replace(manifest)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(required=True, dest="command")
+    commands.add_parser("list")
+    commands.add_parser("inspect").add_argument("artifact_id")
+    commands.add_parser("merge").add_argument("record", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "merge":
+            _plain(args.record)
+            merge(json.loads(args.record.read_text(encoding="utf-8"), object_pairs_hook=_unique))
+        elif args.command == "inspect":
+            print(json.dumps(read_manifest()[args.artifact_id], indent=2))
+        else:
+            for record in read_manifest().values():
+                print(json.dumps(record, sort_keys=True))
+    except (KeyError, ValueError, OSError):
+        parser.error("Missing, conflicting or invalid artifact metadata")
+
+
+if __name__ == "__main__":
+    main()
