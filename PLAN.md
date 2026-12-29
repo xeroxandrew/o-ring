@@ -42,13 +42,15 @@ Each pair has four controls at 96 nodes and 50 µs. Leave 150 µm clearance, rem
 
 ### How the tip crosses a vertex
 
-The collision surface is a chain of overlapping capsules. Two neighboring capsules can touch the same rounded tip. Giving each a full spring and damper makes one patch twice as stiff at a shared vertex.
+The collision surface is a chain of overlapping capsules. Two neighboring capsules can touch the same rounded probe. A 2 mm hook can span several. Giving each contact a full spring and damper makes the response depend on how many segments touch the tool.
 
 Use [elliptic friction](https://mujoco.readthedocs.io/en/stable/modeling.html#solver-parameters) on the assembled station and on the isolated fixtures. The tool uses a nominal 4 kN/m patch stiffness, equivalent to 2 µm of elastic overlap at 8 mN. This is a numerical assumption. The ring mass, section, bending model, friction coefficients and requested load stay fixed.
 
 For a localized load the mass per vertex halves each time the node count doubles. The [MuJoCo solver](https://github.com/google-deepmind/mujoco/blob/4.2.0/src/engine/engine_core_constraint.c#L2494-L2545) uses inverse mass to regularize contact. The [C++ test](src/simulation/contact.cpp) sets the tip impedance to `1 − m / (k τ²)` with node mass `m`, stiffness `k` and `τ` equal to the time constant times damping ratio. Floor contact is spread over the loop, so it keeps its original impedance.
 
-Between collision detection and the constraint solve, the test shares the nominal spring and damper across adjacent contacts. For depths `a` and `b`, scale both spring constants by `max(a,b)/(a+b)`. Allocate damping in proportion to depth, with a minimum relative depth of one part per million to avoid division by zero. This keeps the elastic force estimate proportional to the deeper overlap and the total nominal damping constant. Both contacts retain their normals, velocities and friction cones. The test rejects multiple separate patches. This approximation covers a single tip on an unfolded loop.
+Between collision detection and the constraint solve, scale each spring constant by `max(depth) / sum(depth)` over the working end. Allocate damping in proportion to depth, with a minimum relative depth of one part per million to avoid division by zero. The total nominal elastic force then depends on the deepest overlap, and the total nominal damping stays constant apart from the depth floor. Each contact retains its own normal, velocity and friction cone.
+
+The [test](src/simulation/contact.cpp) rejects tool contact beyond one cap diameter from the probe tip or beyond 2 mm plus one cap diameter from the hook tip. It also requires an absolute vertical normal component of at least 0.9. Treating all contacts in that region as one patch assumes an unfolded ring pressed from above. The test cannot distinguish separate heel and tip loads. Revisit that assumption before applying the model to side contact or capture.
 
 The report counts missed steps during hold and slide separately. It also records the last loaded step, residual contact after withdrawal and the number of changes in which element carried the most normal load. Each measured force comes from the solver.
 
