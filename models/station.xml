@@ -1,0 +1,57 @@
+<mujoco model="YAM seal bench">
+  <compiler angle="radian"/>
+  <option timestep="0.0001" integrator="discrete" solver="Newton"/>
+  <statistic center="0 0 0.16" extent="1.4"/>
+  <visual>
+    <global offwidth="1280" offheight="720"/>
+    <quality offsamples="2" shadowsize="1024"/>
+    <map znear="0.0015" zfar="3" shadowclip="0.6"/>
+    <headlight ambient=".30 .31 .34" diffuse=".24 .24 .25" specular=".12 .12 .12"/>
+  </visual>
+  <asset>
+    <!-- scene.py supplies both YAM submodels and the fixture meshes. -->
+    <model name="picker" file="picker.xml"/>
+    <model name="receiver" file="receiver.xml"/>
+    <material name="worktop" rgba=".29 .37 .42 1" specular=".12"/>
+    <material name="alloy" rgba=".64 .71 .74 1" specular=".55" shininess=".55"/>
+    <material name="slot" rgba=".12 .18 .22 1" specular=".05"/>
+    <material name="tray" rgba=".075 .46 .51 1" specular=".25"/>
+    <material name="rim" rgba=".13 .59 .62 1" specular=".32"/>
+  </asset>
+  <worldbody>
+    <light type="directional" pos="-.5 -.6 1.2" dir=".4 .5 -1"
+           diffuse=".60 .57 .51" specular=".32 .31 .3"/>
+    <light type="directional" pos=".6 .3 1" dir="-.7 -.4 -.8" castshadow="false"
+           diffuse=".22 .25 .29" specular=".15 .18 .22"/>
+    <camera name="overhead" pos="0 0 1.30" fovy="43"/>
+    <camera name="overview" pos=".27 -1.26 .86" xyaxes="1.26 .27 0 -.1863 .8694 1.6605" fovy="34"/>
+    <camera name="closeup" pos="0 -.092 .086" xyaxes="1 0 0 0 .0795 .092" fovy="24"/>
+
+    <geom name="ground" type="plane" pos="0 0 -.08" size="2 2 .1" material="slot"/>
+    <body name="bench">
+      <geom name="table" type="box" pos="0 0 -.030" size=".630 .330 .030" material="worktop"/>
+      <geom type="box" pos="0 0 -.066" size=".634 .334 .006" material="alloy"/>
+      <geom type="box" pos="0 0 -.076" size=".620 .320 .004" material="slot"/>
+      <!-- Flush inlays have no contact geometry. -->
+      <replicate count="2" offset="0 .55 0">
+        <geom type="box" pos="0 -.275 0" size=".630 .004 .00001"
+              material="slot" contype="0" conaffinity="0"/>
+      </replicate>
+    </body>
+    <body name="collection" pos=".105 .174 0">
+      <geom name="tray_base" type="box" pos="0 0 .0015" size=".085 .055 .0015" material="tray"/>
+      <replicate count="2" offset=".166 0 0">
+        <geom type="box" pos="-.083 0 .010" size=".002 .055 .007" material="rim"/>
+      </replicate>
+      <replicate count="2" offset="0 .106 0">
+        <geom type="box" pos="0 -.053 .010" size=".081 .002 .007" material="rim"/>
+      </replicate>
+    </body>
+    <frame pos="-.34 0 0">
+      <attach model="picker" body="arm" prefix="left_"/>
+    </frame>
+    <frame pos=".34 0 0" quat="0 0 0 1">
+      <attach model="receiver" body="arm" prefix="right_"/>
+    </frame>
+  </worldbody>
+</mujoco>
