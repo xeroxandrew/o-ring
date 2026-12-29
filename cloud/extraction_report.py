@@ -129,6 +129,8 @@ def render_report(run: Path, tag: str) -> Path:
 
 
 _HOLD_NOTE = """<p>The tool rises from 180 to 300 ms, then holds until 400 ms.
+Peak lift counts only loaded samples from 180 ms onward. Held lift is the minimum rise
+throughout the hold. Retained time requires at least 0.5 mm of lift and continuous contact.
 Slip measures the largest loss in ring height relative to the tool since the start of the hold.</p>"""
 
 

@@ -53,7 +53,7 @@ struct Stroke {
     if (run.clear() || time<.065 || time>=.18) { rate=0; return; }
     // Integrate measured force error into a bounded tip displacement. Use
     // only the combined reading, never the mesh or individual pad balance.
-    const double speed=std::clamp(.14*(press*ramp(time,.065,.095)-force),-.0009,.0009);
+    const double speed=std::clamp(.36*(press*ramp(time,.065,.095)-force),-.0009,.0009);
     rate+=(speed-rate)*run.dt/.003;
     stamp=time+run.dt;
     correction=std::clamp(correction+run.dt*rate,-.00005,.00009);
