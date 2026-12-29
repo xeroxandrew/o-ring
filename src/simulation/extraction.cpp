@@ -43,7 +43,7 @@ struct Stroke {
     const double offset=run.mode=="inward" ? -50e-6 : run.mode=="outward" ? 50e-6 : 0.;
     if (run.clip()) {
       // Move only the wrist. Both opposing pads slide on passive springs.
-      const double depth=run.mode=="shallow"?.00106:.00116;
+      const double depth=run.mode=="shallow"?.00106:.00124;
       const double insertion=run.clear()?0:depth*ramp(t,.005,.15);
       const double travel=run.lift()?.0015*ramp(t,.18,.30):0.;
       return {-radius-offset,0,center+.00106-.00007-insertion+travel};
