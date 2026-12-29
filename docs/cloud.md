@@ -1,0 +1,55 @@
+# Run on Modal
+
+Use Git and Python 3.12 from the checkout root in PowerShell. The worker builds the C++ executable on Linux.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r cloud/requirements.txt
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
+```
+
+Those tests use local fixtures. To launch a worker or fetch [private results](../ARTIFACTS.md), sign in through the Modal browser flow with `.\.venv\Scripts\modal.exe token new`. Keep its output private.
+
+## Launch a reference run
+
+Start from a clean commit with [private limits](#private-limits) in place. Only `run` starts compute.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch estimate
+.\.venv\Scripts\python.exe -B -m cloud.launch run
+.\.venv\Scripts\python.exe -B -m cloud.launch reconcile
+```
+
+The first launch records a private volume name in `.private/volume.txt`. Keep that file and the same Modal workspace and environment. A verified run updates [the public index](../artifacts/manifest.jsonl) locally. Review the diff before committing.
+
+The reference uses one worker, two CPU cores, 8 GiB RAM, no GPU and no configured retries. Startup allows 120 s, execution 300 s and scale-down 2 s. Image builds, platform restarts and storage can add usage.
+
+## Private limits
+
+Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
+
+| Fields | Values |
+|---|---|
+| `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
+| `overage_checks_passed` | Boolean set after checking provider safeguards |
+| `allocation`, `lifetime_limit`, `verified_credit` | Approved amount, lifetime ceiling and eligible credit at baseline |
+| `workspace_limit`, `cycle_baseline` | Gross workspace limit and initial metered total |
+| `cpu_second`, `gib_second` | Rates per physical core-second and GiB-second |
+| `overhead_reserve`, `per_run_reserve` | Allowance for builds, restarts, transfer and storage, then full reservation including worker time |
+| `max_runs` | Number of authorized launches |
+
+Use nonnegative amounts in one currency. The launcher uses the larger of reported usage and its itemized sum. Both can lag or include unrelated work. Reconcile again after metering settles. Failed runs retain their reservations in `.private/ledger.jsonl`. Preserve the ledger across cycles. If a launch stops unexpectedly, check the worker and its lock before resuming.
+
+## Reproduce the native test
+
+The [worker](../cloud/worker.py) checks the SHA-256 of [MuJoCo 4.2.0](https://github.com/google-deepmind/mujoco/releases/tag/4.2.0). The base image and Debian packages can change. The [first verified revision](https://github.com/xeroxandrew/o-ring/commit/50e51bf078a02d248680975e7846da1634e49ed3) used Modal SDK 1.7.1.
+
+On a prepared Linux worker, point `MUJOCO_ROOT` to the extracted distribution and choose a fresh output directory.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMUJOCO_ROOT="$MUJOCO_ROOT"
+cmake --build build --parallel 2
+ctest --test-dir build --no-tests=error --output-on-failure
+build/oring_reference --output-dir runs/reference
+python -m cloud.report runs/reference
+```

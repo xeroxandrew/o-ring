@@ -1,14 +1,12 @@
 # Roadmap
 
-The [research plan](PLAN.md) explains the mechanics, AI interface and evaluation design. [Status](STATUS.md) records what has actually been tested.
+[Results](STATUS.md) · [Experiment design](PLAN.md)
 
-| Phase | Work | Evidence needed to advance |
-|---|---|---|
-| 1 · Reference | Secure Git publication, remote C++20 build, headless MuJoCo and artifact retrieval | Launch from Windows, pass CTest, verify a retrieved report and reconcile the run privately |
-| 2 · Workstation | Verify YAM variant and licenses, build dual-arm MJCF, cameras, IK, control, flexible ring and tools | Replayable motion, measured contact behavior and convergence on A and B |
-| 3 · Mechanics | Sweep tool geometry, offsets, retention holds, coordinated capture and peeling | Credible retained lift and extraction evidence, with failure classifications and contact analysis |
-| 4 · Pretrained policy | Validate mock, replay and π0.5 on simple tasks, then measure untouched weights | Reproducible closed-loop baseline with a verified observation and action mapping |
-| 5 · Data | Record successes, failures and corrections, randomize conditions, separate privileged data | One full training loader round-trip followed by a private, verified dataset and frozen splits |
-| 6 · Adaptation | Test LoRA and progressively larger demonstration sets, compare recovery and hybrid strategies | Paired evaluation with uncertainty and an honest assessment of transfer limitations |
+1. **Reference.** Drop a sphere through 50 mm on a remote worker. Check impact time, reject a missing floor and retrieve the replay.
+2. **Workstation.** Calibrate both arms, grippers and cameras. Test joint tracking, replay and ring contact on plates A and B. Check convergence under load.
+3. **Extraction.** Compare tools and offsets. Measure slip during a hold, then try a second-arm capture, peel and deposit. Stop here if the tool cannot retain the seal.
+4. **Pretrained policy.** Check the camera and joint mappings on simple tasks, then evaluate π0.5 on extraction before training.
+5. **Demonstrations.** Round-trip one episode through the training loader. Freeze the splits and collect successes, corrections and recoveries.
+6. **Adaptation.** Test LoRA on increasing subsets. Compare controllers on the same held-out cases, with and without recovery examples.
 
-Hold plate C out until numerical validation and protocol freeze. Keep all work in simulation. Do not proceed to expensive training when retention, integration or physical validity remains unresolved.
+Keep plate C out of tuning. Open it only after the numerical checks pass and the evaluation protocol is fixed.

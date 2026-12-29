@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 314" role="img" aria-labelledby="label">
+  <title id="label">The same 3.53 mm seal protrudes 0.83 mm on A and 0.33 mm on B. Both sections use the same scale.</title>
+  <defs>
+    <pattern id="hatch" width="12" height="12" patternUnits="userSpaceOnUse">
+      <path d="M0 12L12 0" stroke="#bbced6" stroke-width="1"/>
+    </pattern>
+    <g id="section">
+      <circle r="88.25" fill="#183845"/>
+      <circle r="87" fill="none" stroke="#f4af52" stroke-width="2"/>
+      <path d="M-10 0H10M0 -10V10" stroke="#cee2ea" stroke-width="1.3"/>
+    </g>
+  </defs>
+  <rect width="1000" height="314" rx="9" fill="#edf3f6"/>
+  <path fill="url(#hatch)" stroke="#51717e" stroke-width="2" d="M34 105H150V240H350V105H466V266H34Z M534 105H650V265H850V105H966V291H534Z"/>
+  <use href="#section" x="250.5" y="151.75"/>
+  <use href="#section" x="750.5" y="176.75"/>
+  <g fill="none" stroke="#4b7488" stroke-dasharray="6 4" stroke-width="1.5">
+    <path d="M34 105H466M534 105H966"/>
+    <path d="M250.5 63.5H412M750.5 88.5H912"/>
+  </g>
+  <path stroke="#b25312" stroke-width="2" d="M401 63.5V105M395 63.5H407M395 105H407M901 88.5V105M895 88.5H907M895 105H907"/>
+  <g font-family="ui-monospace,monospace" font-size="19" fill="#183845">
+    <text x="34" y="38">A · 2.70 mm deep</text>
+    <text x="534" y="38">B · 3.20 mm deep</text>
+    <g text-anchor="end" fill="#98420c" font-weight="bold">
+      <text x="445" y="52">0.83 mm</text><text x="945" y="77">0.33 mm</text>
+    </g>
+    <path stroke="#183845" stroke-width="3" d="M35 290H85M35 284V296M85 284V296"/>
+    <text x="96" y="296" font-size="16">1 mm</text>
+  </g>
+</svg>
