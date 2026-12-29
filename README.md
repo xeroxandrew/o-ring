@@ -6,6 +6,8 @@
 
 Can one YAM arm lift a recessed O-ring and hold it long enough for a second arm to grip it? This repo tests the mechanics in MuJoCo before comparing scripted control with π0.5.
 
+Start with the [C++20 simulation loop](src/simulation/station.cpp). It drives the [two arms](src/robotics/arms.h) and renders five views. The [ring test](src/physics/validation.cpp) runs separately. Python assembles the scene, launches the build on Modal and writes the report.
+
 ![Cross sections of the two development grooves, drawn to scale](docs/groove.svg)
 
 Both grooves are 4 mm wide. Cut the second groove half a millimeter deeper and the hook has 60% less rubber above the surface.
@@ -22,6 +24,6 @@ python -m cloud.launch run station --plate A --tool hook --video-draft station-e
 
 The arms move above the plate, hold for half a second and repeat after a reset. The [replay](ARTIFACTS.md) shows the bench, overhead camera, both wrists and the groove. The tool stops short of the rubber. A separate test measures how far the ring moves under a known load.
 
-[See the measurements](STATUS.md) or read the [controller](src/robotics/arms.h) and [ring test](src/physics/validation.cpp). To inspect the run index offline, use `python -m cloud.artifacts list`.
+[See the measurements](STATUS.md) or inspect the run index offline with `python -m cloud.artifacts list`.
 
 For a small native build without robot meshes or rendering, [run the sphere drop](docs/cloud.md#native-build).
