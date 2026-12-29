@@ -1,6 +1,17 @@
 # Results
 
-## Dual YAM inspection · 2026-12-29
+## Holding the inspection pose · 2026-12-29
+
+[The controller](src/robotics/arms.h) adds up to 0.004 rad of position and velocity feedback to each joint target during the hold. Both arms keep the original travel and actuator limits. The [test](src/simulation/station.cpp) checks 1,001 positions over the last 100 ms, including both endpoints.
+
+| Plate | Source | Peak grasp error | Peak tool-tip error | Final grasp error | Recording |
+|---|---|---:|---:|---:|---|
+| A | [cebc363](https://github.com/xeroxandrew/o-ring/commit/cebc36352b4c8ba4170617d039ef73643963fb1e) | 0.460 µm | 0.515 µm | 0.047 µm | [Hook](https://github.com/xeroxandrew/o-ring/releases/download/station-v2/art_444addc127443e92c38381c538c8f7bc.mp4) |
+| B | [358e78f](https://github.com/xeroxandrew/o-ring/commit/358e78fd2773e1e867e0ea3664d8b174af7d5a6d) | 0.459 µm | 0.515 µm | 0.047 µm | [Probe](https://github.com/xeroxandrew/o-ring/releases/download/station-v2/art_c002febc441f5fab085a85001413f1a3.mp4) |
+
+Both runs passed the 50 µm limit in [#4](https://github.com/xeroxandrew/o-ring/issues/4), repeated their sampled traces after reset and recorded zero arm contacts. These errors measure tracking relative to a pose in the same model. They exclude tool deflection, calibration error, sensor noise and contact loads.
+
+## Original approach · 2026-12-29
 
 | Plate | Tool | Source | Video | Worst final grasp error | Arm contacts |
 |---|---|---|---|---:|---:|
@@ -9,7 +20,7 @@
 
 Both arms moved at least 108.68 mm in a one-second approach, then held for 0.5 s. Peak joint speed was 0.959 rad/s. Both grippers finished 45.08% open. All 151 samples of the joint states, commands and ring height matched after reset in each run. Both builds passed four CTests.
 
-The 0.568 mm error is at the grasp sites, above the workpiece. The outer radial clearance is 0.225 mm. Measure tool-tip accuracy before attempting engagement. Neither tool touched the ring.
+The 0.568 mm error is at the grasp sites, above the workpiece. The outer radial clearance is 0.225 mm. The original controller passed its 8 mm inspection tolerance. Neither tool touched the ring.
 
 ### Ring recovery
 

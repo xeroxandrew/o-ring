@@ -1,13 +1,13 @@
 # Artifacts
 
-[Plate A with hook](https://github.com/xeroxandrew/o-ring/releases/download/station-v1/art_515ebbdd54ce3ba27ddfb5e441b042f1.mp4) · [Plate B with probe](https://github.com/xeroxandrew/o-ring/releases/download/station-v1/art_b4697521f1e350c7f02fff68346e26a6.mp4) · [All releases](https://github.com/xeroxandrew/o-ring/releases)
+[Plate A with hook](https://github.com/xeroxandrew/o-ring/releases/download/station-v2/art_444addc127443e92c38381c538c8f7bc.mp4) · [Plate B with probe](https://github.com/xeroxandrew/o-ring/releases/download/station-v2/art_c002febc441f5fab085a85001413f1a3.mp4) · [All releases](https://github.com/xeroxandrew/o-ring/releases)
 
 Station recordings live on GitHub Releases. Each MP4 is named for its artifact ID. The `video` field records its release tag, SHA-256 and byte count. The top-level size and access fields refer to the private measurements and report.
 
 The [index](artifacts/manifest.jsonl) maps each verified run to a source commit and two opaque IDs, one for the experiment and one for its files. Anyone can inspect it offline.
 
 ```powershell
-$id = 'art_b4697521f1e350c7f02fff68346e26a6'
+$id = 'art_c002febc441f5fab085a85001413f1a3'
 .\.venv\Scripts\python.exe -B -m cloud.artifacts list
 .\.venv\Scripts\python.exe -B -m cloud.artifacts inspect $id
 ```

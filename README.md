@@ -12,7 +12,7 @@ Start with the [C++20 simulation loop](src/simulation/station.cpp). It drives th
 
 Both grooves are 4 mm wide. Cut the second groove half a millimeter deeper and the hook has 60% less rubber above the surface.
 
-[Plate A · hook (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-v1/art_515ebbdd54ce3ba27ddfb5e441b042f1.mp4) · [Plate B · probe (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-v1/art_b4697521f1e350c7f02fff68346e26a6.mp4)
+[Plate A · hook (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-v2/art_444addc127443e92c38381c538c8f7bc.mp4) · [Plate B · probe (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-v2/art_c002febc441f5fab085a85001413f1a3.mp4)
 
 ## Run the station
 
