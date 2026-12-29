@@ -6,19 +6,19 @@
 
 Can one YAM arm lift a recessed O-ring and hold it long enough for a second arm to grip it? This repo tests the mechanics in MuJoCo before comparing scripted control with π0.5.
 
-Start with the [C++20 contact test](src/simulation/contact.cpp). It drives a [mounted tool](src/robotics/contact.h) against a [closed elastic ring](src/physics/fixture.cpp), measures the load and [renders four views](src/rendering/contact.h). The [free-space test](src/simulation/station.cpp) checks both arms. Python assembles the XML, launches the build on Modal and writes the report.
+Start with the [C++20 lift trial](src/simulation/extraction.cpp). It drives a [mounted tool](src/robotics/contact.h) against a [closed elastic ring](src/physics/fixture.cpp), measures the [tip and heel forces](src/physics/extraction.h) separately and [renders four views](src/rendering/contact.h). Python assembles the XML, launches the build on Modal and writes the report.
 
 ![Cross sections of the two development grooves, drawn to scale](docs/groove.svg)
 
 Both grooves are 4 mm wide. Cut the second groove half a millimeter deeper and the hook has 60% less rubber above the surface.
 
-[A · hook (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-convergence/hook-a-7c748ff942de.mp4) · [B · hook (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-convergence/hook-b-a7a507e2aa5f.mp4) · [A · probe (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-convergence/probe-a-6593662d78ba.mp4) · [B · probe (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-convergence/probe-b-879fc6c73d3b.mp4)
+[A · hook (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-retention/hook-a-2777ab6833cb.mp4) · [B · hook (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-retention/hook-b-b2e1cbf004f6.mp4) · [A · probe (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-retention/probe-a-d22eb6f4a219.mp4) · [B · probe (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-retention/probe-b-ce7a2929fe36.mp4)
 
-Doubling the ring mesh changed the measured forces and diameter by at most 0.45% across both tools and both plates. The stroke tests pressing, sliding and withdrawal. Retention is still untested. [Measurements and limits](STATUS.md#mesh-convergence).
+The rounded hook and straight probe both engaged the ring, then slipped as the arm rose. Neither held the ring on A or B. One outward probe trial on B triggered unintended contact. [Measurements and recordings](STATUS.md#scripted-lift-and-retention).
 
 ## Run the station
 
-With [Modal and a draft release](docs/cloud.md) set up, use the draft tag for the recording.
+Follow the [side contact and lift instructions](docs/cloud.md#side-contact-and-lift) to reproduce the full comparison. For the earlier press and slide test, use a draft release and run the following command.
 
 ```sh
 python -m cloud.launch run contact --plate A --tool hook --video-draft station-example

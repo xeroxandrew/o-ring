@@ -1,5 +1,37 @@
 # Results
 
+## Scripted lift and retention
+
+**Neither tool retained the ring on A or B.** Both tools engaged the outer flank, then lost contact within the first 11 ms of a 120 ms lift. The ring stayed in the groove. We stopped before second-arm capture.
+
+| Video | Source | Tool rise | Last load | Retention | Outcome | Valid trials |
+|---|---|---:|---:|---:|---|---:|
+| [A · hook](https://github.com/xeroxandrew/o-ring/releases/download/station-retention/hook-a-2777ab6833cb.mp4) | [a0a98c1](https://github.com/xeroxandrew/o-ring/commit/a0a98c19c827060df19a232c62080bcdcdcafebb) | 1.510 mm | 188 ms | 0 ms | slip | 8 / 8 |
+| [B · hook](https://github.com/xeroxandrew/o-ring/releases/download/station-retention/hook-b-b2e1cbf004f6.mp4) | [7456b9f](https://github.com/xeroxandrew/o-ring/commit/7456b9f85a96b73120ec3ab802aa5a741d028cde) | 1.510 mm | 189 ms | 0 ms | slip | 8 / 8 |
+| [A · probe](https://github.com/xeroxandrew/o-ring/releases/download/station-retention/probe-a-d22eb6f4a219.mp4) | [f323ef3](https://github.com/xeroxandrew/o-ring/commit/f323ef3a32830b1f0e2fb30d601f1976942e7200) | 1.512 mm | 190 ms | 0 ms | slip | 8 / 8 |
+| [B · probe](https://github.com/xeroxandrew/o-ring/releases/download/station-retention/probe-b-ce7a2929fe36.mp4) | [7f2486e](https://github.com/xeroxandrew/o-ring/commit/7f2486edefb6c94138539d438fe1ca1ce44d525a) | 1.512 mm | 190 ms | 0 ms | slip | 7 / 8 |
+
+Tool rise is the change in tip height between 180 and 400 ms. Last load is the last 1 ms sample above 0.1 µN. The [C++ trial](src/simulation/extraction.cpp) checks retention every physics step. The ring must stay at least 0.5 mm above its starting height while loaded for the full 100 ms hold and lose at most 0.1 mm relative to the tip. A valid trial can end in a slip.
+
+The four nominal strokes reproduced after reset. All used the same [C++ sources](https://github.com/xeroxandrew/o-ring/commit/0af3ad48d5a319682b39b1e63ce2832b9bc48ead) and passed all 13 CTests. The upward reaction reached about 0.33 mN in the sampled traces and quickly disappeared. Across the lift sweeps the largest loaded rise was below 0.021 µm. The 5 µm contact tolerance precludes resolving a lift that small. The [refinement check](PLAN.md#scripted-lift-and-retention) compares forces and outcomes in this regime.
+
+**One of 32 lift cases failed the contact checks.** Moving the probe contact radius 50 µm outward on B triggered two unintended rigid-contact steps. Peak normal load on the ring reached 14.0 mN and overlap reached 3.45 µm. The `plate_steps` column counts all rigid contacts, so the pair of surfaces is unknown. The B probe sweep failed even though its nominal run was valid. The video shows the nominal stroke. The offset failure is in the [private report](ARTIFACTS.md#open-a-private-report).
+
+### Side contact
+
+The [rounded hook](models/tools/pads.xml) has two bearing surfaces 2 mm apart. Orange marks the tip, teal the heel. Both flank sweeps passed before the first lift. During the 150–180 ms preload, the four force columns show mean loads in mN. Positive radial force points inward. Negative vertical force pushes down.
+
+| Video | Source | Tip | Heel | Radial | Vertical | Mesh | Step | Rotation |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| [A · hook](https://github.com/xeroxandrew/o-ring/releases/download/station-retention/hook-a-22cd8df30414.mp4) | [0af3ad4](https://github.com/xeroxandrew/o-ring/commit/0af3ad48d5a319682b39b1e63ce2832b9bc48ead) | 2.866 | 2.848 | 4.835 | -3.059 | 0.020% | 0.120% | 0.646% |
+| [B · hook](https://github.com/xeroxandrew/o-ring/releases/download/station-retention/hook-b-d0eae1667327.mp4) | [dc77fd3](https://github.com/xeroxandrew/o-ring/commit/dc77fd376264b3e14115c41c9fbb6e4ad281eded) | 2.866 | 2.847 | 4.835 | -3.059 | 0.020% | 0.120% | 0.645% |
+
+Each percentage is the largest change in those four forces. The [tests](PLAN.md#side-contact) compare 96 and 192 nodes, 50 and 25 µs timesteps and a half-edge rotation separately. Both pads stayed loaded. Peak overlap stayed below 0.76 µm, the frictionless controls had zero tangential load and the clearance passes never touched the ring. Neither plate saw an unintended strike.
+
+The first build stopped in CTest. The single-contact path skipped initialization. After fixing it, [the heel carried the entire load](https://github.com/xeroxandrew/o-ring/releases/download/station-retention/hook-a-16a194b96b4d.mp4) on the reference mesh at [f713b21](https://github.com/xeroxandrew/o-ring/commit/f713b217b2cfdd79b292871a3851c546671fcc41). A vertical wrist hit a motion limit. At 79° pitch, [wrist roll and velocity feedforward](https://github.com/xeroxandrew/o-ring/releases/download/station-retention/hook-a-0a929e7c8b18.mp4) at [0b3bd74](https://github.com/xeroxandrew/o-ring/commit/0b3bd7404ab1970d154cb2a47b6e7e794b45f029) loaded both pads, but the combined 5.29 mN missed the 5.4 mN minimum. Increasing the response to total force error brought both plates to 5.71 mN against a 6 mN request.
+
+The 61° approach tests a vertical retreat from a loaded outer flank. This hook cannot close around the ring, and the fixed-radius rod cannot flatten locally. The test leaves undercut engagement and a closing finger open. Next, identify the colliding surfaces on B and compare the same vertical stroke with an inward roll under bounded radial load. Plate C stays held out.
+
 ## Mesh convergence
 
 **Both tools passed on A and B.** In [#9](https://github.com/xeroxandrew/o-ring/issues/9), refining the ring from 96 to 192 nodes changed hook hold force by 16.3%. It now changes by less than 0.002% on either plate. The largest mesh effect was a 0.45% change in peak diameter deflection with the hook on B.
