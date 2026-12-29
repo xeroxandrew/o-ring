@@ -10,6 +10,41 @@ namespace fs = std::filesystem;
 namespace {
 constexpr double load_threshold = 1e-7;  // N
 
+// A round tip can overlap two neighboring capsules near their common vertex.
+// They describe a single surface. Share its compliance so the elastic sum
+// is k * max(depth), continuous when either candidate leaves the patch.
+// Preserve each contact, its velocity, friction cone and reaction on the rod.
+void share_tip(const mjModel* m, mjData* d, int tool) {
+  mjContact* first = nullptr;
+  mjContact* second = nullptr;
+  int previous = -1;
+  for (int i=0; i<d->ncon; ++i) {
+    auto& c = d->contact[i];
+    const int side = c.flex[0]==0 ? 0 : (c.flex[1]==0 ? 1 : -1);
+    if (side<0 || c.dist>=0 || c.efc_address<0) continue;
+    const int geom = c.geom[1-side];
+    if (geom<0 || m->geom_bodyid[geom]!=tool) continue;
+    if (!first) {
+      first = &c;
+      previous = c.elem[side];
+    } else {
+      const int delta = std::abs(previous-c.elem[side]);
+      if (second || previous<0 || c.elem[side]<0 ||
+          (delta!=1 && delta!=m->flex_edgenum[0]-1) ||
+          mju_dist3(first->pos,c.pos) > 2*m->geom_size[3*geom])
+        throw std::runtime_error("Expected one local contact patch");
+      second = &c;
+    }
+  }
+  if (!second) return;
+  const double ratio = (first->dist+second->dist)/std::min(first->dist,second->dist);
+  for (auto* c : {first,second}) {
+    const double impedance = 1 - (1-c->solimp[0])*ratio;
+    if (!(impedance > 0 && impedance < 1)) throw std::runtime_error("Invalid shared stiffness");
+    c->solimp[0] = c->solimp[1] = impedance;
+  }
+}
+
 struct Load {
   double normal = 0, tangent = 0, overlap = 0;
   double strongest = 0;
@@ -96,7 +131,10 @@ Sample simulate(const mjModel* m, mjData* d, const Trial& run, const fs::path& f
     if (std::abs(d->time-t)>1e-9) throw std::runtime_error("Unexpected reset");
     if (k < steps) {
       arm.command(d);
-      mj_step(m,d);
+      // The discrete solver regularizes the detected contacts in step 2.
+      mj_step1(m,d);
+      share_tip(m,d,run.mount);
+      mj_step2(m,d);
       arm.check(d);
     } else {
       mj_forward(m,d);
@@ -215,7 +253,7 @@ int main(int argc,char** argv) try {
   // Limit the nominal elastic overlap to 2 um under 8 mN. In the
   // elliptic cone the damping term also acts on slip velocity.
   constexpr double stiffness = .008 / 2e-6;
-  constexpr double time_constant = .0004, damping_ratio = .5;
+  constexpr double time_constant = .0003125, damping_ratio = .8;
   constexpr double tau = time_constant*damping_ratio;
   const double mass = m->body_mass[m->flex_vertbodyid[0]];
   const double impedance = 1 - mass/(stiffness*tau*tau);
