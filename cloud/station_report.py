@@ -4,9 +4,12 @@ import base64
 import csv
 import json
 import math
+from itertools import product
 from pathlib import Path
 import re
 from string import Template
+
+from cloud.fixture import DEVELOPMENT, MESHES, TIMESTEPS
 
 
 TRACE = ["time_s", *(f"{c}{i}" for c in "qu" for i in range(14)), "ring_height_m"]
@@ -34,18 +37,38 @@ def _numbers(values):
 
 def _ring_table(path):
     rows = []
+    peaks = {}
+    invalid = False
     for plate, nodes, *measurements, contacts, valid in _rows(path, CHECKS):
         if plate not in ("A", "B") or valid not in ("1", "0", "true", "false"):
             raise ValueError("Unexpected ring test")
         dt, settled, lift, residual, strain, depth, speed = _numbers(measurements)
-        status = "Valid" if valid in ("1", "true") else "Invalid"
+        key = plate, int(nodes), dt
+        if key in peaks:
+            raise ValueError("Duplicate ring test")
+        peaks[key] = lift
+        status = "Valid" if valid in ("1", "true") and lift > 0 else "Invalid"
+        invalid |= status == "Invalid"
         values = (plate, int(nodes), f"{dt*1e6:g}", f"{settled*1e3:.4f}", f"{lift*1e6:.2f}",
                   f"{residual*1e6:.2f}", f"{strain*100:.3g}", f"{depth*1e6:.2f}",
                   f"{speed*1e3:.3g}", int(contacts), status)
         rows.append(f'<tr class="{status}">' + "".join(f"<td>{v}</td>" for v in values) + "</tr>")
-    if not rows:
-        raise ValueError("Missing ring tests")
-    return "".join(rows)
+    if peaks.keys() != set(product(DEVELOPMENT, MESHES, TIMESTEPS)):
+        raise ValueError("Incomplete ring sweep")
+
+    def change(coarse, fine):
+        return abs(coarse / fine - 1)
+
+    if invalid:
+        result = "Invalid sweep. Inspect individual tests before using these results."
+    else:
+        mesh = max(change(peaks[p, MESHES[-2], t], peaks[p, MESHES[-1], t])
+                   for p, t in product(DEVELOPMENT, TIMESTEPS))
+        time = max(change(peaks[p, n, TIMESTEPS[-2]], peaks[p, n, TIMESTEPS[-1]])
+                   for p, n in product(DEVELOPMENT, MESHES))
+        result = (f"Peak lift changed by up to {mesh:.2%} from 96 to 192 nodes "
+                  f"and {time:.2%} from 50 to 25 µs, relative to the finer result.")
+    return "".join(rows), result
 
 
 def _elbows(path, duration):
@@ -56,17 +79,17 @@ def _elbows(path, duration):
         if trace and t <= trace[-1][0]:
             raise ValueError("Trace time must increase")
         trace.append((t, q[2], q[16], q[9], q[23], q[-1]))
-    if len(trace) < 2 or trace[0][0] != 0 or not math.isclose(trace[-1][0], duration, abs_tol=1e-7):
+    if len(trace) != 151 or any(not math.isclose(row[0], i*duration/150, abs_tol=1e-7)
+                                for i, row in enumerate(trace)):
         raise ValueError("Incomplete trajectory")
     low = min(min(row[1:5]) for row in trace) - 0.02
     high = max(max(row[1:5]) for row in trace) + 0.02
-    samples = trace[:-1:max(1, math.ceil(len(trace) / 500))] + trace[-1:]
     plots = []
     for side, index in (("Left", 1), ("Right", 3)):
         paths = []
         for label, i in (("actual", index), ("target", index + 1)):
             points = " ".join(f"{46+398*r[0]/duration:.2f},{14+112*(high-r[i])/(high-low):.2f}"
-                              for r in samples)
+                              for r in trace)
             paths.append(f'<polyline class="{label}" points="{points}"/>')
         plots.append(f"""<figure><figcaption>{side} elbow · radians</figcaption>
 <svg viewBox="0 0 460 155" role="img" aria-label="{side} joint three over time">
@@ -89,6 +112,7 @@ def render_report(run: Path) -> Path:
     if not 0 < dt <= duration:
         raise ValueError("Invalid simulation clock")
     plots, height = _elbows(run / "trajectory.csv", duration)
+    checks, sensitivity = _ring_table(run / "validation.csv")
     clip = (run / "views.mp4").read_bytes()
     if clip[4:8] != b"ftyp":
         raise ValueError("Expected an MP4 file")
@@ -102,7 +126,7 @@ def render_report(run: Path) -> Path:
         error=f"{error*1e3:.3f}", travel=f"{travel*1e3:.2f}", rate=f"{rate:.3f}",
         contacts=f"{contacts:g}", force=f"{force:.3g}", left=f"{left:.1%}", right=f"{right:.1%}",
         mismatch=f"{mismatch*1e3:.3f}", height=f"{height*1e3:.4f}", plots=plots,
-        checks=_ring_table(run / "validation.csv"), movie=base64.b64encode(clip).decode("ascii"))
+        checks=checks, sensitivity=sensitivity, movie=base64.b64encode(clip).decode("ascii"))
     output = run / "report.html"
     output.write_text(page, encoding="utf-8")
     return output
@@ -149,7 +173,7 @@ src="data:video/mp4;base64,$movie"></video>
 <label>Playback speed <select><option value=".25">0.25×</option><option selected value=".5">0.5×</option>
 <option value="1">1×</option></select></label></div>
 <section><div class="row"><h2>Arm checks · <span class="$status">$status</span></h2>
-<span>Replay · $replay</span></div>
+<span>Sampled trace after reset · $replay</span></div>
 <dl><div><dt>Worst final grasp error</dt><dd>$error mm</dd></div>
 <div><dt>Shorter arm displacement</dt><dd>$travel mm</dd></div>
 <div><dt>Peak joint speed</dt><dd>$rate rad/s</dd></div>
@@ -162,11 +186,12 @@ $height mm above the table.</p>
 <section><h2>Ring sensitivity</h2>
 <p>Separate tests apply a 3 mN upward pulse over a 60° arc for 10 ms after settling,
 then let the ring recover for 50 ms. Compare rows on the same plate while changing one setting.</p>
+<p><strong>$sensitivity</strong></p>
 <div class="scroll" tabindex="0"><table aria-label="Results by plate, node count and timestep">
 <thead><tr><th>Plate</th><th>Nodes</th><th>Step<br>µs</th><th>Settled<br>mm</th><th>Peak lift<br>µm</th>
 <th>Residual<br>µm</th><th>Strain<br>%</th><th>Penetration<br>µm</th><th>End speed<br>mm/s</th>
 <th>Contacts</th><th>Run</th></tr></thead><tbody>$checks</tbody></table></div>
-<aside>Lift and residual displacement are relative to the settled mean centerline height.
+<aside>Lift and residual displacement are relative to each node’s height before loading.
 “Valid” indicates a numerical check only. The fixed-radius model omits local rubber flattening and
 self-contact. Material accuracy, seal extraction and surface damage remain untested.</aside></section>
 <script>

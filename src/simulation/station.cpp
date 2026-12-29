@@ -80,6 +80,9 @@ std::string approach(const mjModel* m, mjData* d, const fs::path& frames, Views*
     for (int i = 0; i < 14; ++i) log << ',' << prefix << i;
   log << ",ring_height_m\n";
   const double dt = m->opt.timestep;
+  const int floor = mj_name2id(m, mjOBJ_GEOM, "groove_floor");
+  if (floor < 0) throw std::runtime_error("Missing groove floor");
+  const double seat = m->geom_pos[3*floor+2] + m->geom_size[3*floor+2] + m->flex_radius[0];
   const int steps = std::lround(1.5 / dt);
   if (steps < 15000 || steps > 60000 || steps % 150 || std::abs(steps*dt-1.5) > 1e-12)
     throw std::runtime_error("Unsupported timestep");
@@ -90,10 +93,12 @@ std::string approach(const mjModel* m, mjData* d, const fs::path& frames, Views*
     if (tick % (steps / 150) == 0) {
       mj_forward(m, d);
       double height = 0;
-      for (int i = 0; i < m->flex_vertnum[0]; ++i)
-        height += d->flexvert_xpos[3*i+2] / m->flex_vertnum[0];
-      if (!std::isfinite(height) || height < .006 || height > .008)
-        throw std::runtime_error("Ring left the seated height range");
+      for (int i = 0; i < m->flex_vertnum[0]; ++i) {
+        const double z = d->flexvert_xpos[3*i+2];
+        if (!std::isfinite(z) || std::abs(z - seat) > 5e-6)
+          throw std::runtime_error("Ring left the seated height range");
+        height += z / m->flex_vertnum[0];
+      }
       log << d->time;
       for (double value : arms.state(d)) log << ',' << value;
       for (double value : arms.targets(d)) log << ',' << value;

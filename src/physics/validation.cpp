@@ -57,6 +57,7 @@ int main(int argc, char** argv) try {
 
   const int settle = std::lround(0.020 / dt), pulse = std::lround(0.010 / dt);
   const int steps = settle + pulse + std::lround(0.050 / dt);
+  std::vector<double> baseline(n);
   double settled = 0, peak = 0, residual = 0, strain = 0, penetration = 0, speed = 0;
   for (int step = 0; step <= steps; ++step) {
     if (step == steps) {
@@ -87,20 +88,24 @@ int main(int argc, char** argv) try {
       if (!std::isfinite(z) || !std::isfinite(ratio) || !std::isfinite(vnorm)) {
         throw std::runtime_error("Nonfinite ring state");
       }
-      if (step == settle) settled += z / n;
-      if (step > settle) peak = std::max(peak, z - settled);
+      if (step == settle) {
+        if (std::abs(z - seat - m->flex_radius[0]) > 1e-6)
+          throw std::runtime_error("Uneven seating before pulse");
+        baseline[i] = z;
+        settled += z / n;
+      }
+      if (step > settle) peak = std::max(peak, z - baseline[i]);
       strain = std::max(strain, std::abs(ratio - 1));
       if (step == steps) {
-        residual = std::max(residual, std::abs(z - settled));
+        residual = std::max(residual, std::abs(z - baseline[i]));
         speed = std::max(speed, vnorm);
       }
     }
   }
 
   // Smoke limits only. Check convergence across rows before interpreting a measurement.
-  const bool valid = std::abs(settled - seat - m->flex_radius[0]) < 5e-5 &&
-                     peak > 1e-8 && peak < 0.002 && residual < 0.0001 &&
-                     strain < 0.05 && penetration < 5e-5 && speed < 0.01 && d->ncon > 0;
+  const bool valid = peak > 1e-6 && peak < 0.002 && residual < peak * 0.10 &&
+                     strain < 0.05 && penetration < 5e-6 && speed < 0.01 && d->ncon > 0;
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open(argv[3], std::ios::app);

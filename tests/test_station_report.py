@@ -21,14 +21,16 @@ class StationReportTests(unittest.TestCase):
                                       peak_joint_speed_rad_s=.5, arm_contact_steps=0,
                                       peak_arm_contact_n=0, left_open=.45, right_open=.45,
                                       max_finger_mismatch_m=.0001))
-        self.trace = [[t, *([.5] * 14), *([.4] * 14), .007] for t in (0, 1, 1.5)]
-        self.check = ["B", 48, .00005, .0065, .00012, .00001, .0001, .000001, .0001, 12, 1]
+        self.trace = [[t/100, *([.5] * 14), *([.4] * 14), .007] for t in range(151)]
+        self.checks = [[p, n, dt, .0065, .00012, .00001, .0001, .000001, .0001, 12, 1]
+                       for p in "AB" for n in (48, 96, 192) for dt in (.0001, .00005, .000025)]
+        self.check = self.checks[0]
         self.movie = b"\x00\x00\x00\x18ftypisom"
 
     def render(self):
         (self.run / "summary.json").write_text(json.dumps(self.summary), encoding="utf-8")
         (self.run / "views.mp4").write_bytes(self.movie)
-        for name, rows in (("trajectory", [TRACE, *self.trace]), ("validation", [CHECKS, self.check])):
+        for name, rows in (("trajectory", [TRACE, *self.trace]), ("validation", [CHECKS, *self.checks])):
             with (self.run / f"{name}.csv").open("w", newline="", encoding="utf-8") as f:
                 csv.writer(f).writerows(rows)
         return render_report(self.run).read_text(encoding="utf-8")
@@ -48,8 +50,23 @@ class StationReportTests(unittest.TestCase):
         self.summary["replay_identical"] = self.summary["arms"]["passed"] = False
         self.check[-1] = 0
         page = self.render()
-        for value in (">Failed<", ">Invalid<", "Replay · mismatch"):
+        for value in (">Failed<", ">Invalid<", "after reset · mismatch", "Invalid sweep"):
             self.assertIn(value, page)
+
+    def test_compare_one_variable_at_a_time(self):
+        for row in self.checks:
+            row[4] *= (1.02 if row[1] == 96 else 1) * (1.03 if row[2] == .00005 else 1)
+        page = self.render()
+        self.assertIn("2.00% from 96 to 192", page)
+        self.assertIn("3.00% from 50 to 25", page)
+
+    def test_missing_and_duplicate_cases(self):
+        self.checks.pop()
+        with self.assertRaises(ValueError):
+            self.render()
+        self.checks.append(self.check)
+        with self.assertRaises(ValueError):
+            self.render()
 
     def test_malformed_inputs(self):
         for obj, key, bad in ((self.summary, "tool", "<script>"), (self.summary, "plate", "C"),

@@ -43,19 +43,21 @@ def make_job(volume_name: str, experiment: str):
             " && test -f /opt/mujoco/include/mujoco/mujoco.h && rm /tmp/mujoco.tar.gz",
         )
     )
-    project = Path(__file__).resolve().parents[1]
+    def source_path(source):
+        path = Path(__file__).resolve().parents[1] / source
+        if not path.is_file() or path.resolve() != path or path.stat().st_nlink != 1:
+            raise ValueError("Missing or linked worker source")
+        return path
+
     if station:
         image = (
             image.apt_install("libosmesa6-dev", "ffmpeg")
-            .add_local_file(project / "cloud/yam.py", "/opt/yam.py", copy=True)
+            .add_local_file(source_path("cloud/yam.py"), "/opt/yam.py", copy=True)
             .run_commands("python /opt/yam.py")
             .env({"LP_NUM_THREADS": "2", "OMP_NUM_THREADS": "1"})
         )
     for source in SOURCES + (STATION if station else ()):
-        path = project / source
-        if not path.is_file() or path.resolve() != path or path.stat().st_nlink != 1:
-            raise ValueError("Missing or linked worker source")
-        image = image.add_local_file(path, f"/root/{source}")
+        image = image.add_local_file(source_path(source), f"/root/{source}")
 
     app = modal.App("oring-" + experiment, include_source=False)
     volume = modal.Volume.from_name(volume_name, create_if_missing=True)
@@ -97,13 +99,13 @@ def make_job(volume_name: str, experiment: str):
 
             def inspect_station(build, run):
                 nonlocal stage
-                from cloud.fixture import validation_xml
+                from cloud.fixture import DEVELOPMENT, MESHES, TIMESTEPS, validation_xml
                 from cloud.scene import make_station
 
                 stage = "ring"
-                for label in ("A", "B"):
-                    for nodes in (48, 96):
-                        for dt in (0.0001, 0.00005):
+                for label in DEVELOPMENT:
+                    for nodes in MESHES:
+                        for dt in TIMESTEPS:
                             scene = build / "ring.xml"
                             scene.write_text(validation_xml(label, nodes, dt))
                             execute(build / "oring_validation", label, scene, run / "validation.csv")
@@ -141,6 +143,9 @@ def make_job(volume_name: str, experiment: str):
                 summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
                 passed = summary["arms"]["passed"] if station else summary["passed"]
                 if summary["mujoco_version"] != version or passed is not True:
+                    raise ValueError
+                if station and (summary["replay_identical"] is not True or
+                                (summary["plate"], summary["tool"]) != (plate, tool)):
                     raise ValueError
                 render_report(run)
                 stage = "verification"

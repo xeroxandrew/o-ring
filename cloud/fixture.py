@@ -7,6 +7,9 @@ INNER, OUTER = 0.01225, 0.01625
 DEPTH = {"A": 0.00270, "B": 0.00320, "C": 0.00350}
 RADIUS, SECTION = 0.01426, 0.001765
 MASS, YOUNG = 0.001, 3e6
+MESHES = (48, 96, 192)
+TIMESTEPS = (0.0001, 0.00005, 0.000025)
+DEVELOPMENT = ("A", "B")
 CONTACT = 'friction="0.45 0.0001 0.00001" solref="0.0003 1" solimp="0.95 0.95 0.001"'
 
 
@@ -59,9 +62,9 @@ def ring(z, nodes):
 
 def fixture(plate="A", nodes=48):
     """Return MJCF asset and worldbody fragments for a development fixture."""
-    if plate not in ("A", "B"):
+    if plate not in DEVELOPMENT:
         raise ValueError("Only development plates A and B are enabled")
-    if type(nodes) is not int or nodes not in (48, 96, 192):
+    if type(nodes) is not int or nodes not in MESHES:
         raise ValueError("Expected 48, 96 or 192 ring nodes")
     depth = DEPTH[plate]
     floor = TOP - depth
@@ -81,7 +84,7 @@ def fixture(plate="A", nodes=48):
 
 
 def validation_xml(plate, nodes, timestep):
-    if timestep not in (0.0001, 0.00005, 0.000025):
+    if timestep not in TIMESTEPS:
         raise ValueError("Expected a validation timestep in seconds")
     assets, bodies = fixture(plate, nodes)
     return f"""<mujoco model="seal_{plate}">
