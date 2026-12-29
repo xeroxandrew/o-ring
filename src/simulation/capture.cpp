@@ -132,8 +132,8 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
 using Key=std::tuple<std::string,int,double>;
 std::set<Key> cases(const std::string& experiment) {
   std::set<Key> keys;
-  for (auto name:{"nominal","limit","edge","smooth"}) keys.emplace(name,96,50e-6);
-  for (auto name:{"open","supported"}) {
+  for (auto name:{"nominal","limit","edge"}) keys.emplace(name,96,50e-6);
+  for (auto name:{"open","smooth","supported"}) {
     keys.emplace(name,96,12.5e-6);
     if (experiment=="handoff") keys.emplace(name,96,6.25e-6);
   }
@@ -260,7 +260,7 @@ int main(int argc,char** argv) try {
   // The free drop reaches the floor too quickly for the quasi-static
   // contact setting. Pair each falling trial with the same supported
   // motion and floor response. Keep the original fixture for all others.
-  if (c.mode=="open" || c.mode=="supported") {
+  if (c.mode=="open" || c.mode=="smooth" || c.mode=="supported") {
     if (c.dt>12.5e-6 || m->geom_priority[floor]!=0)
       throw std::runtime_error("Unexpected impact settings");
     m->geom_priority[floor]=1;

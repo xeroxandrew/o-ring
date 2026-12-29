@@ -27,13 +27,13 @@ def _shallow_cases(experiment):
 def extraction_cases(experiment, tool):
     if experiment == "capture":
         return ([(96, 50, name) for name in
-                 ("nominal", "limit", "edge", "smooth", "lower", "higher", "inward")]
-                + [(96, 12.5, name) for name in ("open", "supported")])
+                 ("nominal", "limit", "edge", "lower", "higher", "inward")]
+                + [(96, 12.5, name) for name in ("open", "smooth", "supported")])
     if experiment == "handoff":
         return ([(n, dt, name) for name in ("nominal", "limit", "edge")
                  for n, dt in ((96, 50), (192, 50), (96, 25), (96, 12.5), (96, 6.25))]
-                + [(96, 50, name) for name in ("half", "limit_half", "edge_half", "smooth")]
-                + [(96, dt, name) for dt in (12.5, 6.25) for name in ("open", "supported")])
+                + [(96, 50, name) for name in ("half", "limit_half", "edge_half")]
+                + [(96, dt, name) for dt in (12.5, 6.25) for name in ("open", "smooth", "supported")])
     if experiment in SHALLOW:
         return _shallow_cases(experiment)
     # The first row is the recorded stroke. Change one variable per comparison.

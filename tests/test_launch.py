@@ -128,11 +128,11 @@ class LaunchTests(unittest.TestCase):
                 cases = extraction_cases(experiment, "hook")
                 self.assertEqual(cases[0], (96, 50, "nominal"))
                 self.assertEqual(len(cases), len(set(cases)))
-                for mode in ("open", "supported"):
+                for mode in ("open", "smooth", "supported"):
                     self.assertIn((96, 12.5, mode), cases)
                     if experiment == "handoff":
                         self.assertIn((96, 6.25, mode), cases)
-                for mode in ("limit", "edge", "smooth"):
+                for mode in ("limit", "edge"):
                     self.assertIn((96, 50, mode), cases)
         handoff = extraction_cases("handoff", "hook")
         for mode in ("nominal", "limit", "edge"):

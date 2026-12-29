@@ -80,7 +80,7 @@ class CaptureReportTests(unittest.TestCase):
         self.assertIn("13.50%", html)
         self.assertIn("slide stop, plate or tool strike, premature receiver load", html)
         self.assertEqual(html.count('<tr class="Failed">'), 4)
-        self.assertEqual(html.count('<tr class="Valid">'), 4 * 22)
+        self.assertEqual(html.count('<tr class="Valid">'), 4 * 23)
         self.assertIn("<td>6.25</td>", html)
 
     def test_valid_miss(self):
