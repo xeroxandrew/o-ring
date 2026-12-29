@@ -117,6 +117,19 @@ def history(head):
     print(f"Checked all {len(commits)} reachable commits.")
 
 
+def review_push(line):
+    ref, sha, remote, base = line.split()
+    if ref != remote or not re.fullmatch(
+        r"refs/heads/(?:main|(?:fix|feat|docs|test|refactor|perf|chore)/[a-z0-9]+(?:-[a-z0-9]+)*)", ref
+    ):
+        raise ValueError("expected a same-name branch")
+    if sha == "0" * 40 or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError("expected a commit")
+    if base != "0" * 40:
+        git("merge-base", "--is-ancestor", base, sha)
+    history(sha)
+
+
 def main():
     mode = sys.argv[1]
     staged()
@@ -125,12 +138,7 @@ def main():
     elif mode == "outgoing":
         if sys.argv[2] != "origin" or sys.argv[3] != git("remote", "get-url", "origin").decode().strip():
             raise ValueError("unexpected destination")
-        ref, sha, remote, base = sys.stdin.read().strip().split()
-        if ref != "refs/heads/main" or remote != ref or sha == "0" * 40:
-            raise ValueError("only main may be published")
-        if base != "0" * 40:
-            git("merge-base", "--is-ancestor", base, sha)
-        history(sha)
+        review_push(sys.stdin.read())
     elif mode != "staged":
         raise ValueError("unknown mode")
     print("Publication checks passed.")
