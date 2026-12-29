@@ -77,7 +77,7 @@ std::string fixture(std::string_view plate, int n, double dt, bool half = false)
   const double floor = top - depth;
   std::ostringstream out;
   out << std::setprecision(13) << "<mujoco model=\"seal_" << plate << "\">\n"
-      << "  <option integrator=\"discrete\" solver=\"Newton\" timestep=\"" << dt << "\"/>\n"
+      << "  <option integrator=\"discrete\" solver=\"Newton\" cone=\"elliptic\" timestep=\"" << dt << "\"/>\n"
       << "  <asset>\n"
       << R"(    <material name="aluminum" rgba=".64 .68 .72 1" specular=".42" shininess=".32"/>)" << '\n';
   rim(out, depth);

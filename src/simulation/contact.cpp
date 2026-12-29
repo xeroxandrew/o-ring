@@ -12,6 +12,8 @@ constexpr double load_threshold = 1e-7;  // N
 
 struct Load {
   double normal = 0, tangent = 0, overlap = 0;
+  double strongest = 0;
+  int element = -1;
   int patches = 0;
   bool strike = false;
 };
@@ -46,6 +48,10 @@ Load measure(const mjModel* m, const mjData* d, int tool, int plate, bool smooth
     load.normal += f[0];
     load.tangent += drag;
     load.patches += f[0] > load_threshold;
+    if (f[0] > load.strongest) {
+      load.strongest = f[0];
+      load.element = c.elem[1-rigid];
+    }
   }
   return load;
 }
@@ -59,6 +65,7 @@ struct Trial {
 struct Sample {
   std::string row, trace;
   bool valid;
+  int transfers, shared;
 };
 
 Sample simulate(const mjModel* m, mjData* d, const Trial& run, const fs::path& frames,
@@ -78,6 +85,7 @@ Sample simulate(const mjModel* m, mjData* d, const Trial& run, const fs::path& f
   double hold = 0, slide = 0, drag = 0, slip = 0;
   int hits = 0, contact = 0, after = 0, max_patches = 0;
   int hold_missed = 0, slide_missed = 0;
+  int previous = -1, transfers = 0, shared = 0;
   double first_gap_ms = -1, last_load_ms = -1;
   std::ostringstream trace;
   trace << std::setprecision(17)
@@ -134,6 +142,11 @@ Sample simulate(const mjModel* m, mjData* d, const Trial& run, const fs::path& f
       hold += load.normal;
     }
     if (k >= ticks(.14) && k < ticks(.20)) {
+      // Track which adjacent segment carries the largest normal load.
+      // Recontact after a gap is a separate event, not a transfer.
+      if (active && previous >= 0 && previous != load.element) ++transfers;
+      previous = active ? load.element : -1;
+      shared += load.patches > 1;
       slide_missed += missed;
       slide += load.normal;
       drag += load.tangent;
@@ -159,7 +172,7 @@ Sample simulate(const mjModel* m, mjData* d, const Trial& run, const fs::path& f
       << deflection << ',' << overlap << ',' << strain << ',' << tracking << ','
       << first_gap_ms << ',' << hold_missed << ',' << slide_missed << ',' << last_load_ms << ','
       << after << ',' << max_patches << ',' << valid << '\n';
-  return {row.str(),trace.str(),valid};
+  return {row.str(),trace.str(),valid,transfers,shared};
 }
 
 void write(const fs::path& path, const std::string& data, bool append=false) {
@@ -195,8 +208,11 @@ int main(int argc,char** argv) try {
   if (std::abs(top-(plate=="A"?.00883:.00833))>1e-9 ||
       m->body_geomnum[mount]!=(tool=="hook"?5:3))
     throw std::runtime_error("Mismatched plate or tool");
-  // Use the same normal contact parameters as the ring. Otherwise the
-  // tool's default time constant would soften the interface by mixing.
+  // A point tool sees a node mass proportional to edge length. For constant
+  // impedance, keep m_node / ((1-d) tau^2) fixed as the grid changes.
+  // The supporting floor is distributed across the loop and stays unchanged.
+  if (m->opt.cone != mjCONE_ELLIPTIC) throw std::runtime_error("Expected elliptic contact");
+  const double impedance = 1 - .01*96/m->flex_vertnum[0];
   for (int i=0; i<m->ngeom; ++i) {
     if (m->geom_bodyid[i]!=mount) continue;
     m->geom_priority[i]=1;
@@ -204,6 +220,7 @@ int main(int argc,char** argv) try {
     m->geom_friction[3*i]=.70;
     mju_copy(m->geom_solref+mjNREF*i,m->flex_solref,mjNREF);
     mju_copy(m->geom_solimp+mjNIMP*i,m->flex_solimp,mjNIMP);
+    m->geom_solimp[mjNIMP*i] = m->geom_solimp[mjNIMP*i+1] = impedance;
   }
   const Trial trial{plate,tool,mode,mount,base,top,mode=="angle"?50.:45.};
   std::unique_ptr<mjData,decltype(&mj_deleteData)> data(mj_makeData(m),mj_deleteData);
@@ -217,13 +234,15 @@ int main(int argc,char** argv) try {
   const auto result=simulate(m,data.get(),trial,frames,views.get());
   if (record) {
     const auto replay=simulate(m,data.get(),trial,frames,nullptr);
-    if (replay.trace!=result.trace || replay.row!=result.row)
+    if (replay.trace!=result.trace || replay.row!=result.row ||
+        replay.transfers!=result.transfers || replay.shared!=result.shared)
       throw std::runtime_error("Stroke changed after reset");
     write(root/"trajectory.csv",result.trace);
     std::ostringstream summary;
     summary << "{\"plate\":\"" << plate << "\",\"tool\":\"" << tool
             << "\",\"mujoco_version\":\"" << mj_versionString() << "\",\"duration_s\":0.32"
             << ",\"timestep_s\":" << m->opt.timestep << ",\"replay_identical\":true"
+            << ",\"slide_transfers\":" << result.transfers << ",\"slide_shared_steps\":" << result.shared
             << ",\"screen_passed\":" << (result.valid?"true":"false") << "}\n";
     write(root/"summary.json",summary.str());
   }
