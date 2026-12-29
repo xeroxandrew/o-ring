@@ -293,7 +293,7 @@ def make_job(volume_name: str, experiment: str):
             # Neither the SDK nor the networked image builder feeds this stream.
             detail = exc.stdout.decode("utf-8", errors="replace")[-1600:]
             detail = re.sub(r"/tmp/[^/ ]+/", "build/", detail)
-            return {"failure": stage, "detail": " ".join(detail.split())[:1200]}
+            return {"failure": stage, "detail": " ".join(detail.split())[-1200:]}
         except Exception as exc:
             return {"failure": stage, "detail": type(exc).__name__}
 

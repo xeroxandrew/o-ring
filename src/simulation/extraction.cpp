@@ -37,15 +37,16 @@ struct Stroke {
     const double half=run.hook() ? .001 : 0.;
     const double yaw=std::asin(-half/.34);
     const double offset=run.mode=="inward" ? -50e-6 : run.mode=="outward" ? 50e-6 : 0.;
-    const double sine=std::sin(47*std::numbers::pi/180)+offset/(section+pad);
+    const double sine=std::sin(61*std::numbers::pi/180)+offset/(section+pad);
     const double rise=run.lift() ? ramp(t,.18,.30) : 0.;
     const double release=run.lift() ? rise : ramp(t,.18,.245);
-    const double gap=std::lerp(.00025,run.clear() ? .00015 : .000001,ramp(t,.005,.065));
-    const double distance=section+pad+gap-correction*(1-release)+(run.lift()?0:.00025*release);
+    // Approach vertically so the shaft stays in the annulus on plate B.
+    const double gap=std::lerp(.00035,run.clear() ? .00015 : .000002,ramp(t,.005,.065));
+    const double distance=section+pad-correction*(1-release);
     const double r=radius+distance*sine;
     const double x=-std::sqrt(r*r-half*half);
     return {x*std::cos(yaw)+half*std::sin(yaw),x*std::sin(yaw)-half*std::cos(yaw),
-            center+distance*std::sqrt(1-sine*sine)-pad+.0015*rise};
+            center+distance*std::sqrt(1-sine*sine)-pad+gap+(run.lift()?.0015:.00035)*release};
   }
 
   void update(double time,double force) {
@@ -74,9 +75,9 @@ struct Result {
   }
   std::string outcome() const {
     if (strikes) return "strike";
+    if (run.lift() && peak<=loaded) return "miss";
     if (!valid) return "invalid";
     if (!run.lift()) return "validated";
-    if (peak<=loaded) return "miss";
     if (retained>=100-1e-8 && held>=retention && slip<=.0001) return "retained";
     return lift>=.00005 ? "temporary" : "slip";
   }
@@ -93,7 +94,7 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Trial& run,double ce
                 oring::ContactViews* views,const fs::path& frames) {
   mj_resetData(m,d);
   Stroke path{run,center};
-  oring::ContactDrive arm(m,d,center+section,50,run.clear(),std::ref(path));
+  oring::ContactDrive arm(m,d,center+section,79,run.clear(),std::ref(path));
   if (run.hook()) {
     const int heel=mj_name2id(m,mjOBJ_GEOM,"left_heel");
     const auto* p=d->geom_xpos+3*heel;
@@ -146,10 +147,10 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Trial& run,double ce
       const double stretch=d->flexedge_length[i]/m->flexedge_length0[i]-1;
       if (!std::isfinite(stretch+h)) throw std::runtime_error("Invalid rod state");
       strain=std::max(strain,std::abs(stretch));
-      // Follow the original material within a 30 degree arc at -X.
+      // Follow the original material within 30 degrees of -X.
       if (std::abs(i-anchor)*12<=run.nodes) height=std::max(height,h);
     }
-    if (run.lift() && k>=ticks(.18)) r.lift=std::max(r.lift,height);
+    if (run.lift() && k>=ticks(.18) && f.normal()>loaded) r.lift=std::max(r.lift,height);
     if (run.lift() && k>=ticks(.30)) {
       if (k==ticks(.30)) { r.held=height; at_hold=height-z; }
       r.held=std::min(r.held,height);

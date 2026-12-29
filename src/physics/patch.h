@@ -18,7 +18,7 @@ inline double tip_impedance(double mass) {
 }
 
 inline void split_compliance(std::span<mjContact*> contacts) {
-  if (contacts.size() < 2) return;
+  if (contacts.empty()) return;
   double deepest = 0, sum = 0;
   for (auto* c : contacts) {
     deepest = std::min(deepest,c->dist);
