@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from cloud import artifacts, launch
 
@@ -48,6 +48,38 @@ class LaunchTests(unittest.TestCase):
             launch.check(cfg, prior * 3, 0, 0)
         with self.assertRaises(launch.Blocked):
             launch.check(cfg, [dict(prior[0], phase="station")], 0, 0)
+
+    def test_extraction_refines_one_variable_at_a_time(self):
+        from cloud.worker import extraction_cases
+        baseline = [(96, 50, "nominal"), (192, 50, "nominal"), (96, 25, "nominal"),
+                    (96, 50, "half"), (96, 50, "clear"), (96, 50, "smooth")]
+        self.assertEqual(extraction_cases("flank"), baseline)
+        self.assertEqual(extraction_cases("lift"), baseline + [(96, 50, "inward"), (96, 50, "outward")])
+
+    @patch("cloud.launch.draft_id")
+    def test_extraction_requires_separate_allocation_and_supported_geometry(self, draft):
+        for phase, experiment, plate, tool in (
+            ("station", "flank", "A", "hook"), ("station", "lift", "B", "probe"),
+            ("extraction", "contact", "A", "hook"), ("extraction", "flank", "B", "probe"),
+            ("extraction", "flank", "C", "hook"), ("extraction", "lift", "C", "probe"),
+        ):
+            with self.subTest(experiment=experiment, phase=phase, plate=plate), self.assertRaises(launch.Blocked):
+                launch.launch(dict(self.cfg, phase=phase), experiment, plate, tool, "station-example")
+        draft.assert_not_called()
+
+    @patch("cloud.launch.usage")
+    @patch("cloud.launch.current_source", return_value="a"*40)
+    @patch("cloud.launch.draft_id", return_value=42)
+    def test_lift_checks_flanks_before_reserving(self, draft, source, usage):
+        gate = Mock()
+        gate.check_flanks.side_effect = launch.Blocked("Missing flank validation")
+        with patch.dict("sys.modules", {"cloud.gate": gate}):
+            for tool in ("hook", "probe"):
+                with self.assertRaisesRegex(launch.Blocked, "Missing flank validation"):
+                    launch.launch(dict(self.cfg, phase="extraction"), "lift", "A", tool, "station-example")
+                gate.check_flanks.assert_called_once_with(source.return_value)
+                gate.reset_mock()
+        usage.assert_not_called()
 
     def test_no_unindexed_download(self):
         with patch.object(launch.artifacts, "read_manifest", return_value={}), \

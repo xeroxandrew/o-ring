@@ -100,6 +100,37 @@ class ArtifactTests(unittest.TestCase):
         self.assertNotIn(self.key, public)
         self.assertNotIn(bundle["experiment_id"], public)
 
+    def test_extraction_uses_linked_private_measurements(self):
+        video = dict(tag="station-extraction", sha256="a"*64, size_bytes=100)
+        for experiment, kind in (("flank", artifacts._FLANK), ("lift", artifacts._LIFT)):
+            with self.subTest(experiment=experiment):
+                key = artifacts.new_id()
+                run = self.root / key
+                run.mkdir()
+                cfg = dict(experiment=experiment, video=video)
+                for filename in ("summary.json", "report.html", "trajectory.csv", "preview.jpg", "ctest.log"):
+                    (run / filename).write_bytes(b"test")
+                with self.assertRaises(ValueError):
+                    artifacts.register(self.root, key, "b"*40, cfg)
+                (run / "validation.csv").write_bytes(b"test")
+                (run / "views.mp4").write_bytes(b"test")
+                for settings in (cfg, dict(experiment=experiment)):
+                    with self.assertRaises(ValueError):
+                        artifacts.register(self.root, key, "b"*40, settings)
+                (run / "views.mp4").unlink()
+                row = artifacts.register(self.root, key, "b"*40, cfg)
+                self.assertEqual(row["name"], kind["name"])
+                self.assertEqual(artifacts.verify(self.root, key), row)
+                with self.assertRaises(ValueError):
+                    artifacts.merge(row, self.manifest)
+                alias = "hook-a-" + ("0" if experiment == "flank" else "1")*12
+                artifacts.merge(artifacts.recording(row, alias), self.manifest)
+                self.assertNotIn(key, self.manifest.read_text(encoding="utf-8"))
+                self.mock_volume()
+                self.assertEqual(artifacts.read_remote("example", key, "validation.csv"), (row, b"test"))
+                with self.assertRaises(ValueError):
+                    artifacts.read_remote("example", key, "views.mp4")
+
     def test_verified_lookup_and_projection(self):
         (self.run / "ctest.log").write_bytes(b"OK")
         public = self.register()

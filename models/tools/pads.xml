@@ -1,0 +1,11 @@
+<!-- Rounded hook. The thinner bridge leaves two distinct bearing surfaces. -->
+<body name="tool">
+  <geom type="cylinder" size=".004 .015" pos="0 0 .0785" density="2700" rgba=".94 .52 .12 1"/>
+  <geom type="capsule" fromto="0 0 .0935 0 0 .175" size=".00125" density="7800" rgba=".78 .82 .83 1"/>
+  <geom type="capsule" fromto="0 0 .175 .002 0 .184" size=".00045" density="7800" rgba=".78 .82 .83 1"/>
+  <geom type="capsule" fromto=".002 0 .184 .002 0 .192" size=".00010" density="7800" rgba=".78 .82 .83 1"/>
+  <geom type="capsule" fromto=".002 0 .192 0 0 .192" size=".00009" density="7800" rgba=".78 .82 .83 1"/>
+  <geom name="heel" type="sphere" pos=".002 0 .192" size=".00016" density="7800" rgba=".1 .7 .77 1"/>
+  <geom name="terminal" type="sphere" pos="0 0 .192" size=".00016" density="7800" rgba="1 .63 .1 1"/>
+  <site name="tool_tip" pos="0 0 .192" size=".00016" group="4"/>
+</body>

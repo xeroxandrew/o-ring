@@ -55,14 +55,18 @@ class ContactViews {
               .04f, .09f, .12f, 1, 1, 1, 1, &context);
   }
 
-  void metric(int column, const char* title, double value, const char* units) {
+  void metric(int column, const char* title, const char* text) {
     const int x = 16 + 314 * column;
-    std::ostringstream number;
-    number << std::setprecision(4) << value << ' ' << units;
     mjr_label({x, 62, 306, 32}, mjFONT_NORMAL, title, .08f, .14f, .18f, 1,
               .65f, .8f, .85f, &context);
-    mjr_label({x, 14, 306, 48}, mjFONT_NORMAL, number.str().c_str(), .08f, .14f, .18f, 1,
+    mjr_label({x, 14, 306, 48}, mjFONT_NORMAL, text, .08f, .14f, .18f, 1,
               1, 1, 1, &context);
+  }
+
+  void metric(int column, const char* title, double value, const char* units) {
+    std::ostringstream number;
+    number << std::setprecision(4) << value << ' ' << units;
+    metric(column, title, number.str().c_str());
   }
 
  public:
@@ -100,6 +104,35 @@ class ContactViews {
   void save(const mjModel* m, mjData* d, const std::filesystem::path& outputPPM,
             const std::string& plate, const std::string& tool, double time_s,
             double normal_N, double tangential_N, double deflection_m, double penetration_m) {
+    const bool loaded = normal_N > 1e-7;
+    frame(m, d, plate, "Seal contact  /  Plate " + plate + "  /  " + tool, time_s,
+          loaded ? "LOADED" : "UNLOADED", loaded);
+    metric(0, "Normal force", normal_N * 1000, "mN");
+    metric(1, "Tangential force", tangential_N * 1000, "mN");
+    metric(2, "Diameter change", deflection_m * 1e6, "um");
+    metric(3, "Max overlap (all)", penetration_m * 1e6, "um");
+    write(outputPPM);
+  }
+
+  void save_extraction(const mjModel* m, mjData* d, const std::filesystem::path& outputPPM,
+                       const std::string& plate, const std::string& tool,
+                       const std::string& experiment, const char* phase, double time_s,
+                       double tip_N, double heel_N, double lift_m, double overlap_m) {
+    const auto title = (experiment == "flank" ? "Side load" : "Lift test") +
+                       std::string("  /  Plate ") + plate + "  /  " + tool;
+    const bool loaded = tip_N + heel_N > 1e-7;
+    frame(m, d, plate, title, time_s, std::string(phase) + (loaded ? " / LOADED" : " / FREE"), loaded);
+    metric(0, "Tip normal", tip_N * 1000, "mN");
+    if (tool == "hook") metric(1, "Heel normal", heel_N * 1000, "mN");
+    else metric(1, "Heel normal", "No heel");
+    metric(2, "Ring lift", lift_m * 1e6, "um");
+    metric(3, "Max overlap (all)", overlap_m * 1e6, "um");
+    write(outputPPM);
+  }
+
+ private:
+  void frame(const mjModel* m, mjData* d, const std::string& plate, const std::string& title,
+             double time_s, const std::string& status, bool loaded) {
     mjr_rectangle({0, 0, width, height}, .04f, .09f, .12f, 1);
     view(m, d, macro, "contact", "Tool tip");
     scale(m, d, plate == "A" ? .00883 : .00833);
@@ -107,21 +140,17 @@ class ContactViews {
     view(m, d, {864, 343, 400, 225}, "left_wrist_cam", "Left wrist");
     view(m, d, {864, 108, 400, 225}, "overview", "Station");
 
-    const auto title = "Seal contact  /  Plate " + plate + "  /  " + tool;
     mjr_label({16, 820, 650, 60}, mjFONT_BIG, title.c_str(), .04f, .09f, .12f, 1,
               1, 1, 1, &context);
     std::ostringstream time;
     time << std::fixed << std::setprecision(1) << time_s * 1000 << " ms";
     mjr_label({666, 820, 302, 60}, mjFONT_BIG, time.str().c_str(), .04f, .09f, .12f, 1,
               .65f, .8f, .85f, &context);
-    const bool loaded = normal_N > 1e-7;
-    mjr_label({988, 826, 276, 48}, mjFONT_NORMAL, loaded ? "LOADED" : "UNLOADED",
+    mjr_label({988, 826, 276, 48}, mjFONT_NORMAL, status.c_str(),
               loaded ? .99f : .60f, .76f, loaded ? .33f : .82f, 1, .04f, .09f, .12f, &context);
-    metric(0, "Normal force", normal_N * 1000, "mN");
-    metric(1, "Tangential force", tangential_N * 1000, "mN");
-    metric(2, "Diameter change", deflection_m * 1e6, "um");
-    metric(3, "Max overlap (all)", penetration_m * 1e6, "um");
+  }
 
+  void write(const std::filesystem::path& outputPPM) {
     mjr_readPixels(rgb.data(), nullptr, {0, 0, width, height}, &context);
     if (mjr_getError()) throw std::runtime_error("OpenGL error");
     std::ofstream file(outputPPM, std::ios::binary);

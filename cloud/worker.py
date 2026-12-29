@@ -22,14 +22,27 @@ STATION = (
     "src/physics/friction.cpp", "src/physics/squeeze.cpp", "src/physics/seams.cpp",
     "src/physics/review.cpp",
     "src/simulation/contact.cpp", "src/robotics/contact.h", "src/rendering/contact.h",
+    "src/simulation/extraction.cpp", "src/physics/patch.h", "src/physics/extraction.h",
+    "cloud/extraction_report.py", "models/tools/pads.xml",
 )
 
 
+def extraction_cases(experiment):
+    # The first row is the recorded stroke. Change one variable per comparison.
+    cases = [(96, 50, "nominal"), (192, 50, "nominal"), (96, 25, "nominal"),
+             (96, 50, "half"), (96, 50, "clear"), (96, 50, "smooth")]
+    if experiment == "lift":
+        cases.extend([(96, 50, "inward"), (96, 50, "outward")])
+    return cases
+
+
 def make_job(volume_name: str, experiment: str):
-    if experiment not in {"reference", "station", "contact"}:
+    if experiment not in {"reference", "station", "contact", "flank", "lift"}:
         raise ValueError("Unknown experiment")
     contact = experiment == "contact"
-    station = contact or experiment == "station"
+    extraction = experiment in {"flank", "lift"}
+    cases = extraction_cases(experiment) if extraction else ()
+    station = experiment != "reference"
     version = "4.2.0"
     digest = "dcee29be206ff8a6505e976c92276943eefc5b7dc74a5ff3cd2522ef03df3152"
     url = (
@@ -98,6 +111,9 @@ def make_job(volume_name: str, experiment: str):
                 raise ValueError
             if station and not VIDEO_TAG.fullmatch(video_draft or ""):
                 raise ValueError
+            if extraction and (plate not in ("A", "B") or tool not in ("hook", "probe")
+                               or (experiment == "flank" and tool != "hook")):
+                raise ValueError
 
             def execute(*args):
                 return subprocess.run(
@@ -132,6 +148,23 @@ def make_job(volume_name: str, experiment: str):
                         make_station(Path("/opt/yam"), scene, ring, tool=tool)
                         execute(*stroke, "half")
 
+            def test_extraction(build, run):
+                nonlocal stage
+                from cloud.scene import make_station
+
+                ring, scene = build / "ring.xml", build / "station.xml"
+                program = build / "oring_extraction"
+                for i, (nodes, dt, mode) in enumerate(cases):
+                    stage = "fixture"
+                    execute(build / "oring_fixture", plate, str(nodes), f"{dt}e-6", ring,
+                            *(["half"] if mode == "half" else []))
+                    make_station(Path("/opt/yam"), scene, ring, tool=tool, pads=(tool == "hook"))
+                    stage = f"{experiment}-{mode}-{nodes}-{dt}"
+                    execute(program, scene, run, plate, tool, experiment, mode,
+                            *([build / "frames"] if i == 0 else []))
+                stage = "review"
+                execute(program, "--review", run)
+
             def inspect_station(build, run):
                 nonlocal stage
                 from cloud.fixture import DEVELOPMENT, MESHES, TIMESTEPS
@@ -158,7 +191,7 @@ def make_job(volume_name: str, experiment: str):
                 execute(*encode, "-framerate", "20", "-i", frames / "%d.ppm", "-an", "-c:v",
                         "libx264", "-threads", "2", "-crf", "17", "-pix_fmt", "yuv420p",
                         "-movflags", "+faststart", build / "views.mp4")
-                execute(*encode, "-i", frames / ("17.ppm" if contact else "29.ppm"),
+                execute(*encode, "-i", frames / ("29.ppm" if experiment == "station" else "17.ppm"),
                         "-q:v", "2", run / "preview.jpg")
 
             def prepare(root):
@@ -177,6 +210,9 @@ def make_job(volume_name: str, experiment: str):
                 if contact:
                     from cloud.contact_report import render_report
                     test_contact(build, run)
+                elif extraction:
+                    from cloud.extraction_report import render_report
+                    test_extraction(build, run)
                 elif station:
                     from cloud.station_report import render_report
                     inspect_station(build, run)
@@ -193,7 +229,11 @@ def make_job(volume_name: str, experiment: str):
                 # Invalid simulations exit nonzero before reaching this point.
                 if summary["mujoco_version"] != version:
                     raise ValueError
-                if not contact and (summary["arms"] if station else summary)["passed"] is not True:
+                if extraction and (summary["experiment"] != experiment or type(summary["passed"]) is not bool):
+                    raise ValueError
+                if experiment == "reference" and summary["passed"] is not True:
+                    raise ValueError
+                if experiment == "station" and summary["arms"]["passed"] is not True:
                     raise ValueError
                 if station and (summary["replay_identical"] is not True or
                                 (summary["plate"], summary["tool"]) != (plate, tool)):
@@ -225,8 +265,11 @@ def make_job(volume_name: str, experiment: str):
                         raise ValueError
                     config["video"] = {"tag": video_draft, "sha256": hashlib.sha256(clip).hexdigest(),
                                        "size_bytes": len(clip)}
-                    config.update(plate=plate, tool=tool, nodes=96 if contact else 48,
+                    config.update(plate=plate, tool=tool, nodes=48 if experiment == "station" else 96,
                                   upstream=json.loads(Path("/opt/yam/source.json").read_text()))
+                    if extraction:
+                        config["tool_model"] = "models/tools/pads.xml" if tool == "hook" else "models/tools/probe.xml"
+                        config["cases"] = [dict(nodes=n, timestep_us=dt, mode=mode) for n, dt, mode in cases]
                 public_record = register(root, artifact_id, commit, config)
                 if verify(root, artifact_id) != public_record:
                     raise ValueError

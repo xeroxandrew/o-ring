@@ -23,6 +23,8 @@ SETTINGS = PRIVATE / "limits.json"
 VOLUME = PRIVATE / "volume.txt"
 RECORDINGS = PRIVATE / "recordings.jsonl"
 REPO = "xeroxandrew/o-ring"
+PHASE = {"reference": "reference", "station": "station", "contact": "station",
+         "flank": "extraction", "lift": "extraction"}
 
 
 class Blocked(Exception):
@@ -166,15 +168,24 @@ def reconcile():
 def launch(cfg, experiment, plate, tool, video_draft=None):
     from cloud.worker import make_job
 
-    phase = "station" if experiment == "contact" else experiment
-    if cfg.get("phase", "reference") != phase:
+    phase = PHASE.get(experiment)
+    if not phase or cfg.get("phase", "reference") != phase:
         raise Blocked("Experiment differs from the approved allocation.")
-    station = phase == "station"
+    if phase == "extraction" and (plate not in ("A", "B") or tool not in ("hook", "probe")
+                                  or (experiment == "flank" and tool != "hook")):
+        raise Blocked("Use plates A and B and the hook for flank validation.")
+    station = phase != "reference"
     if station:
         draft = draft_id(video_draft)
     elif video_draft is not None:
         raise Blocked("Only station runs produce release videos.")
     commit = current_source()
+    if experiment == "lift":
+        from cloud.gate import check_flanks
+        try:
+            check_flanks(commit)
+        except ValueError:
+            raise Blocked("Verify passing flank runs on A and B with the current physics before lift.") from None
     # Exclusive creation prevents two launches reserving the same headroom.
     lock = PRIVATE / "launch.lock"
     lock.touch(exist_ok=False)
@@ -271,7 +282,7 @@ def main():
     for name in ("estimate", "reconcile"):
         cmds.add_parser(name)
     run = cmds.add_parser("run")
-    run.add_argument("experiment", choices=("reference", "station", "contact"), nargs="?", default="reference")
+    run.add_argument("experiment", choices=tuple(PHASE), nargs="?", default="reference")
     run.add_argument("--plate", choices=("A", "B"), default="A")
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")

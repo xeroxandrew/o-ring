@@ -7,9 +7,9 @@ import xml.etree.ElementTree as ET
 MODELS = Path(__file__).resolve().parents[1] / "models"
 
 
-def make_station(yam_dir: Path, output: Path, fixture: Path, *, tool="hook"):
+def make_station(yam_dir: Path, output: Path, fixture: Path, *, tool="hook", pads=False):
     """Merge the native fixture and static tool with the pinned robot assets."""
-    if tool not in ("probe", "hook"):
+    if tool not in ("probe", "hook") or (pads and tool != "hook"):
         raise ValueError("Unknown tool")
     yam_dir, output = Path(yam_dir), Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -22,7 +22,8 @@ def make_station(yam_dir: Path, output: Path, fixture: Path, *, tool="hook"):
     meshes = Path(relpath(yam_dir / "assets", output.parent)).as_posix()
     arm.find("compiler").set("meshdir", meshes)
     arm.write(output.with_name("receiver.xml"), encoding="utf-8")
-    arm.find(".//body[@name='link_6']").append(ET.parse(MODELS / "tools" / f"{tool}.xml").getroot())
+    model = "pads" if pads else tool
+    arm.find(".//body[@name='link_6']").append(ET.parse(MODELS / "tools" / f"{model}.xml").getroot())
     arm.write(output.with_name("picker.xml"), encoding="utf-8")
 
     scene = ET.parse(MODELS / "station.xml")

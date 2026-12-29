@@ -40,6 +40,17 @@ _CONTACT = {
     "name": "Loaded YAM contact",
     "description": "Press and slide trials, free-ring friction and opposing load tests.",
 }
+_FLANK = {
+    **_LINKED,
+    "name": "YAM hook flank",
+    "description": "Side contact and separate hook tip and heel loads.",
+}
+_LIFT = {
+    **_LINKED,
+    "name": "YAM lift and retention",
+    "description": "Scripted lift and hold trials with offset controls.",
+}
+_RECORDINGS = {"contact": _CONTACT, "flank": _FLANK, "lift": _LIFT}
 MEMBERS = sorted(_STATION_FILES | _CONTACT_FILES | {"views.mp4"})
 
 
@@ -81,8 +92,8 @@ def recording(bundle, alias):
 def _index_row(record, private=False):
     if private or not isinstance(record, dict) or record.get("type") != "recording":
         validate_public(record)
-        if not private and record["name"] == _CONTACT["name"]:
-            raise ValueError("Keep contact bundle identifiers in the private lookup")
+        if not private and any(record["name"] == kind["name"] for kind in _RECORDINGS.values()):
+            raise ValueError("Keep recording bundle identifiers in the private lookup")
         return record
     fields = {"type", "access", "measurements", "artifact_id", "created_at", "git_commit", "video"}
     if (record.keys() != fields or any(type(record[k]) is not str for k in fields - {"video"})
@@ -110,7 +121,8 @@ def validate_public(record: dict) -> dict:
         raise ValueError("Expected string metadata")
     stamp = record["created_at"]
     if (
-        not any(all(record[k] == v for k, v in kind.items()) for kind in (_FIXED, _STATION, _LINKED, _CONTACT))
+        not any(all(record[k] == v for k, v in kind.items())
+                for kind in (_FIXED, _STATION, _LINKED, *_RECORDINGS.values()))
         or not _ID.fullmatch(record["artifact_id"])
         or not re.fullmatch(r"exp_[0-9a-f]{32}", record["experiment_id"])
         or not re.fullmatch(r"[0-9a-f]{40}", record["git_commit"])
@@ -172,11 +184,14 @@ def register(root, artifact_id: str, git_commit: str, config: dict) -> dict:
     if not isinstance(config, dict):
         raise ValueError("Expected a configuration object")
     run = _run(root, artifact_id)
-    contact = config.get("experiment") == "contact"
-    station = contact or config.get("experiment") == "station"
+    experiment = config.get("experiment")
+    recording = _RECORDINGS.get(experiment)
+    station = recording is not None or experiment == "station"
     linked = station and "video" in config
-    files = _inventory(run, registered=False, station=station, linked=linked, contact=contact)
-    kind = _CONTACT if contact else _LINKED if linked else _STATION if station else _FIXED
+    if recording and not linked:
+        raise ValueError("Missing release video metadata")
+    files = _inventory(run, registered=False, station=station, linked=linked, contact=experiment == "contact")
+    kind = recording or (_LINKED if linked else _STATION if station else _FIXED)
     public = validate_public({
         **kind,
         **({"video": config["video"]} if linked else {}),
