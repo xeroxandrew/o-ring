@@ -78,7 +78,11 @@ def record(event, **fields):
 def usage():
     import modal
     summary = modal.Workspace.from_context().billing.summary()
-    return amount(summary.metered_cost), amount(summary.billed_cost)
+    # Resource line items can update before the cycle total. Never add the
+    # same usage twice or free a reservation based on the smaller reading.
+    total = amount(summary.metered_cost)
+    line_items = sum(amount(x) for x in summary.metered_cost_breakdown.values())
+    return max(total, line_items), amount(summary.billed_cost), total, line_items
 
 
 def current_source():
@@ -98,9 +102,10 @@ def volume_name(create=False):
 
 
 def reconcile():
-    metered, billed = usage()
-    record("meter", workspace_metered=str(metered), workspace_billed=str(billed))
-    print(f"Workspace metered {metered:.8f}, billed {billed:.8f}. Provider readings may lag.")
+    gross, billed, total, items = usage()
+    record("meter", workspace_metered=str(total), workspace_billed=str(billed),
+           resource_sum=str(items), conservative_gross=str(gross))
+    print(f"Workspace metered {total:.8f}, items {items:.8f}, billed {billed:.8f}. Provider readings may lag.")
 
 
 def launch(cfg):
@@ -112,7 +117,7 @@ def launch(cfg):
     lock.touch(exist_ok=False)
     try:
         rows = [json.loads(line) for line in LEDGER.read_text().splitlines()] if LEDGER.exists() else []
-        metered, billed = usage()
+        metered, billed, _, _ = usage()
         reserved = check(cfg, rows, metered, billed)
         key = artifacts.new_id()
         volume = volume_name(create=True)

@@ -41,3 +41,12 @@ class LaunchTests(unittest.TestCase):
             with self.assertRaises(launch.Blocked):
                 launch.retrieve("unknown", "report.html")
             remote.assert_not_called()
+
+    def test_accounting_handles_delayed_totals(self):
+        with patch("modal.Workspace.from_context") as workspace:
+            summary = workspace.return_value.billing.summary.return_value
+            summary.billed_cost = 0
+            summary.metered_cost_breakdown = {"compute": 4, "storage": 2}
+            for metered, expected in ((3, 6), (6, 6), (7, 7)):
+                summary.metered_cost = metered
+                self.assertEqual(launch.usage(), (expected, 0, metered, 6))

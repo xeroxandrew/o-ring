@@ -12,3 +12,4 @@ if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne $sha256) {
 Expand-Archive -LiteralPath $archive -DestinationPath $tools -Force
 & "$tools/gitleaks.exe" version
 if ($LASTEXITCODE -ne 0) { throw 'Scanner verification failed.' }
+Remove-Item -LiteralPath $archive
