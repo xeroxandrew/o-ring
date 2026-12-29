@@ -10,19 +10,30 @@ python -m venv .venv
 
 Those tests use local fixtures. To launch a worker or fetch [private results](../ARTIFACTS.md), sign in through the Modal browser flow with `.\.venv\Scripts\modal.exe token new`. Keep its output private.
 
-## Launch a reference run
+## Run an experiment
 
-Start from a clean commit with [private limits](#private-limits) in place. Only `run` starts compute.
+Start from a clean commit with [private limits](#private-limits) in place. Only `run` starts compute. Station maintainers need GitHub CLI and a fresh draft release on the project origin. The sphere test needs no release.
 
 ```powershell
 .\.venv\Scripts\python.exe -B -m cloud.launch estimate
-.\.venv\Scripts\python.exe -B -m cloud.launch run
+$tag = 'station-example'  # choose an unused tag
+gh release create $tag --draft --title 'Dual YAM inspection' --notes 'Approach and hold'
+.\.venv\Scripts\python.exe -B -m cloud.launch run station --plate A --tool hook --video-draft $tag
+```
+
+Choose one plate (`A` or `B`) and one tool (`hook` or `probe`). Both arms approach the fixture and hold for half a second. The worker repeats the motion from reset, compares the traces and runs separate ring tests on both plates. For the smaller sphere drop, set `phase` to `reference` and run `python -m cloud.launch run reference`.
+
+The worker returns the MP4 to the launcher for a temporary upload. The launcher verifies the draft and video digest. Inspect the recording and release notes before publishing the draft. GitHub links work for other readers once the release is public.
+
+After each run, check usage as it settles.
+
+```powershell
 .\.venv\Scripts\python.exe -B -m cloud.launch reconcile
 ```
 
 The first launch records a private volume name in `.private/volume.txt`. Keep that file and the same Modal workspace and environment. A verified run updates [the public index](../artifacts/manifest.jsonl) locally. Review the diff before committing.
 
-The reference uses one worker, two CPU cores, 8 GiB RAM, no GPU and no configured retries. Startup allows 120 s, execution 300 s and scale-down 2 s. Image builds, platform restarts and storage can add usage.
+Each experiment uses one worker, two CPU cores, 8 GiB RAM, no GPU and no configured retries. Startup allows 120 s, execution 300 s and scale-down 2 s. Image builds, platform restarts and storage can add usage.
 
 ## Private limits
 
@@ -30,6 +41,7 @@ Check [rates](https://modal.com/pricing), eligible credits, storage and [workspa
 
 | Fields | Values |
 |---|---|
+| `phase` | `station` for the two arms or `reference` for the sphere drop |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |
 | `allocation`, `lifetime_limit`, `verified_credit` | Approved amount, lifetime ceiling and eligible credit at baseline |
@@ -40,11 +52,13 @@ Check [rates](https://modal.com/pricing), eligible credits, storage and [workspa
 
 Use nonnegative amounts in one currency. The launcher uses the larger of reported usage and its itemized sum. Both can lag or include unrelated work. Reconcile again after metering settles. Failed runs retain their reservations in `.private/ledger.jsonl`. Preserve the ledger across cycles. If a launch stops unexpectedly, check the worker and its lock before resuming.
 
-## Reproduce the native test
+## Native build
 
 The [worker](../cloud/worker.py) checks the SHA-256 of [MuJoCo 4.2.0](https://github.com/google-deepmind/mujoco/releases/tag/4.2.0). The base image and Debian packages can change. The [first verified revision](https://github.com/xeroxandrew/o-ring/commit/50e51bf078a02d248680975e7846da1634e49ed3) used Modal SDK 1.7.1.
 
-On a prepared Linux worker, point `MUJOCO_ROOT` to the extracted distribution and choose a fresh output directory.
+For the workstation, the image also installs OSMesa and FFmpeg. [The asset script](../cloud/yam.py) fetches the [linear 4310 and its MIT license](https://github.com/google-deepmind/mujoco_menagerie/tree/0b8773ab17a2472e819ac366cd9f73d4df352435/i2rt_yam) into the worker image, verifies the 15 meshes, license and MJCF against the pinned tree and records SHA-256 hashes. The build adds `-DORING_STATION=ON`. [Scene assembly](../cloud/scene.py) creates the picker, receiver and station XML alongside one another.
+
+To run only the sphere on a prepared Linux worker, point `MUJOCO_ROOT` to the extracted distribution and choose a fresh output directory.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMUJOCO_ROOT="$MUJOCO_ROOT"

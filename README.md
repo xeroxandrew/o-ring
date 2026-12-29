@@ -10,18 +10,18 @@ Can one YAM arm lift a recessed O-ring and hold it long enough for a second arm 
 
 Both grooves are 4 mm wide. Cut the second groove half a millimeter deeper and the hook has 60% less rubber above the surface.
 
-## Run the reference
+[Plate A · hook (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-v1/art_515ebbdd54ce3ba27ddfb5e441b042f1.mp4) · [Plate B · probe (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-v1/art_b4697521f1e350c7f02fff68346e26a6.mp4)
 
-On Linux with [MuJoCo 4.2.0](https://github.com/google-deepmind/mujoco/releases/tag/4.2.0) unpacked at `MUJOCO_ROOT`, CMake 3.20+, a C++20 compiler and Python 3.12:
+## Run the station
+
+With [Modal and a draft release](docs/cloud.md) set up, use the draft tag for the recording.
 
 ```sh
-cmake -S . -B build -DMUJOCO_ROOT="$MUJOCO_ROOT"
-cmake --build build
-ctest --test-dir build --output-on-failure
-build/oring_reference --output-dir runs/drop
-python -m cloud.report runs/drop
+python -m cloud.launch run station --plate A --tool hook --video-draft station-example
 ```
 
-Open `runs/drop/report.html`. A sphere falling 50 mm should hit the floor at 100.964 ms. The test also removes the floor and checks that the run fails. Use a fresh output directory to repeat it.
+The arms move above the plate, hold for half a second and repeat after a reset. The [replay](ARTIFACTS.md) shows the bench, overhead camera, both wrists and the groove. The tool stops short of the rubber. A separate test measures how far the ring moves under a known load.
 
-On Windows, [run the same test remotely](docs/cloud.md) without installing a compiler. [Inspect recorded runs](ARTIFACTS.md) with `python -m cloud.artifacts list`. Only the index is public.
+[See the measurements](STATUS.md) or read the [controller](src/robotics/arms.h) and [ring test](src/physics/validation.cpp). To inspect the run index offline, use `python -m cloud.artifacts list`.
+
+For a small native build without robot meshes or rendering, [run the sphere drop](docs/cloud.md#native-build).

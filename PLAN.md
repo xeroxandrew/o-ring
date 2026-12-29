@@ -24,7 +24,7 @@ The [fixture generator](cloud/fixture.py) uses meters (1 mm = 0.001 m). A cylind
 
 ## What the physics can tell us
 
-Start with a free, closed [MuJoCo rod](https://mujoco.readthedocs.io/en/stable/XMLreference.html#flex-elasticity) at rest in its circular shape. Rod elasticity handles bending and torsion. Edge constraints approximate axial compliance. Use a compatible integrator since the [YAM model](https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/main/i2rt_yam/README.md) defaults to `implicitfast`.
+The [fixture](cloud/fixture.py) uses a free, closed [MuJoCo rod](https://mujoco.readthedocs.io/en/stable/XMLreference.html#flex-elasticity). The discrete integrator supports rod bending and torsion. Edge constraints approximate axial compliance. The radius stays fixed. We disable self-contact for the unfolded ring because nearby capsules overlap at rest.
 
 Assume 1 g of nitrile, Young’s modulus 3 MPa, damping 0.0002 s and friction coefficients 0.45 against the plate and 0.70 against the tool. Measure slip and recovery before trusting these values. A fixed-radius rod misses local flattening. Adhesion, aging, permanent set and tearing need separate validation.
 
@@ -50,7 +50,9 @@ Windows → Modal worker
 
 C++ handles physics, inverse kinematics, controls, collision checks, rendering and scoring. Python runs Modal, OpenPI, dataset conversion and reports. Keep inference beside the simulator. At 100 µs per step, a 20 s trial takes 200,000 physics steps. Only exchange observations and actions at control boundaries.
 
-Pin the [MIT-licensed YAM assets](https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/main/i2rt_yam/LICENSE). The linear 4310 includes a D405 wrist camera. Check its gains, travel and geometry against the training setup and the 3507 alternative. Resolve joints by name, calibrate both finger slides to one opening, limit speed and measure tracking under load.
+The [pinned Menagerie model](cloud/yam.py) is the MIT-licensed linear 4310. Each arm has six position servos and two coupled finger slides. [The controller](src/robotics/arms.h) solves planar inverse kinematics at a fixed 45° pitch, checks both grasp sites against the model and feeds desired joint rates and uncompensated load into the position targets. Targets slew by at most 1.5 rad/s. The normalized gripper value is the mean of both slides divided by 47.5 mm, clipped to [0, 1]. Peak force is the largest resultant at any one active arm contact.
+
+The state and command traces each contain 14 values. The camera tiles in the replay are 320 × 180 inspection views. The checkpoint's gripper variant, calibration and camera preprocessing still need checks against the training setup.
 
 ## Test π0.5
 
@@ -68,4 +70,4 @@ Group related trials by scenario and seed before splitting. Vary geometry, frict
 
 Check one LoRA training step, save, reload and run inference. Try nested sets of 10, 25, 50 and 100 demonstrations as results warrant. Compare scripted, untouched, adapted, recovery-trained and hybrid controllers on identical held-out cases. In the hybrid, the policy selects the approach and a precision controller handles contact.
 
-Report each stage from engagement to deposit, interventions, recovery rate, false clears, time, peak force, plate contact, inference latency and compute per success. Include sample counts, uncertainty, invalid runs and exclusions. Use synchronized replay to inspect failures. Keep traces in Modal and selected model and dataset revisions in private Hugging Face repositories. Only reviewed summaries and [artifact records](ARTIFACTS.md) belong in Git.
+Report each stage from engagement to deposit, interventions, recovery rate, false clears, time, peak force, plate contact, inference latency and compute per success. Include sample counts, uncertainty, invalid runs and exclusions. Use synchronized replay to inspect failures. Keep reviewed station recordings on GitHub Releases, traces in Modal and selected model and dataset revisions in private Hugging Face repositories. Only reviewed summaries and [artifact records](ARTIFACTS.md) belong in Git.
