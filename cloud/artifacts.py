@@ -130,12 +130,28 @@ _SLIPOUT = {
     "name": "YAM receiver slip",
     "description": "Measure how the ring slips as the picker releases.",
 }
+_PEEL = {
+    **_LINKED,
+    "name": "YAM coordinated peel",
+    "description": "Measure how much of the ring clears the plate as both arms lift.",
+}
+_PEELMESH = {
+    **_LINKED,
+    "name": "YAM peel mesh refinement",
+    "description": "Repeat the peel with a denser ring and a half-edge shift.",
+}
+_PEELTIME = {
+    **_LINKED,
+    "name": "YAM peel timestep refinement",
+    "description": "Compare the coordinated peel at finer timesteps.",
+}
 _RECORDINGS = {"contact": _CONTACT, "flank": _FLANK, "lift": _LIFT, "replay": _REPLAY,
                "seat": _SEAT, "clasp": _CLASP, "bend": _BEND,
                "tolerance": _TOLERANCE, "margin": _MARGIN,
                "depth": _DEPTH, "refine": _REFINE, "damping": _DAMPING, "threshold": _THRESHOLD,
                "capture": _CAPTURE, "handoff": _HANDOFF, "timing": _TIMING,
-               "finest": _FINEST, "slipout": _SLIPOUT}
+               "finest": _FINEST, "slipout": _SLIPOUT,
+               "peel": _PEEL, "peelmesh": _PEELMESH, "peeltime": _PEELTIME}
 MEMBERS = sorted(_STATION_FILES | _CONTACT_FILES | {"views.mp4", "release.csv"})
 
 

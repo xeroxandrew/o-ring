@@ -2,6 +2,7 @@
 
 #include <mujoco/mujoco.h>
 #include <GL/osmesa.h>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <filesystem>
@@ -31,10 +32,27 @@ class ContactViews {
     OSMesaDestroyContext(gl);
   }
 
-  void view(const mjModel* m, mjData* d, mjrRect rect, const char* name, const char* title) {
+  void view(const mjModel* m, mjData* d, mjrRect rect, const char* name, const char* title,
+            double lift=0) {
     camera.fixedcamid = mj_name2id(m, mjOBJ_CAMERA, name);
     if (camera.fixedcamid < 0) throw std::runtime_error(std::string("Missing camera ") + name);
     mjv_updateScene(m, d, &option, nullptr, &camera, mjCAT_ALL, &scene);
+    // Translate only the rendered view. The model camera stays fixed.
+    if (lift>0) for (auto& eye : scene.camera) eye.pos[2] += static_cast<float>(lift);
+    mjr_render(rect, &scene, &context);
+    mjr_overlay(mjFONT_NORMAL, mjGRID_TOPLEFT, rect, title, nullptr, &context);
+  }
+
+  void fixture(const mjModel* m, mjData* d, mjrRect rect, const char* title,
+               double z, double span, double azimuth, double elevation) {
+    mjvCamera lens{};
+    mjv_defaultCamera(&lens);
+    lens.type = mjCAMERA_FREE;
+    lens.lookat[2] = z;
+    lens.azimuth = azimuth;
+    lens.elevation = elevation;
+    lens.distance = span / (2 * std::tan(m->vis.global.fovy * std::numbers::pi / 360));
+    mjv_updateScene(m, d, &option, nullptr, &lens, mjCAT_ALL, &scene);
     mjr_render(rect, &scene, &context);
     mjr_overlay(mjFONT_NORMAL, mjGRID_TOPLEFT, rect, title, nullptr, &context);
   }
@@ -154,6 +172,38 @@ class ContactViews {
     write(output);
   }
 
+  void save_peel(const mjModel* m, mjData* d, const std::filesystem::path& output,
+                 const std::string& plate, double t, double left, double right,
+                 double clear_fraction, double minimum_gap, bool valid) {
+    const char* phase=t<.45?"INSERT":t<.48?"SEAT":t<.60?"LIFT":t<.70?"PICKER HOLD":
+                      t<.80?"APPROACH":t<.85?"CLOSE":t<1.25?"PEEL":"HOLD";
+    // Widen the view as the tools rise so the groove stays in frame.
+    auto tip=[&](const char* name) {
+      const int site=mj_name2id(m,mjOBJ_SITE,name);
+      if (site<0) throw std::runtime_error("Missing peel tool");
+      return d->site_xpos[3*site+2];
+    };
+    const double lift=std::max(0., (tip("left_tool_tip")+tip("right_tool_tip"))*.5-.008);
+    mjr_rectangle({0, 0, width, height}, .04f, .09f, .12f, 1);
+    fixture(m,d,macro,"Ring and groove",.011+.4*lift,.042+.56*lift,125,-20);
+    view(m,d,{864,578,400,225},"contact","Clips",lift);
+    fixture(m,d,{864,343,400,225},"Overhead",.008+.5*lift,.049+.45*lift,90,-89);
+    view(m,d,{864,108,400,225},"overview","Station");
+    header("Coordinated peel  /  Plate "+plate,t,valid?phase:"INVALID",!valid);
+
+    if (!(clear_fraction>=-1e-12 && clear_fraction<=1+1e-12))
+      throw std::runtime_error("Invalid peel fraction");
+    clear_fraction=std::clamp(clear_fraction,0.,1.);
+    const int progress=static_cast<int>(clear_fraction*macro.width);
+    mjr_rectangle({macro.left,macro.bottom,macro.width,6}, .08f, .14f, .18f, 1);
+    if (progress>0) mjr_rectangle({macro.left,macro.bottom,progress,6}, .14f, .78f, .72f, 1);
+    metric(0, "Picker normal", left*1000, "mN");
+    metric(1, "Receiver normal", right*1000, "mN");
+    metric(2, "Ring above plate", std::floor(clear_fraction*1000)/10, "%");
+    metric(3, "Lowest point vs plate", minimum_gap*1000, "mm");
+    write(output);
+  }
+
   void save_release(const mjModel* m, mjData* d, const std::filesystem::path& output,
                     const std::string& plate, double t, double outer, double inner,
                     double depth, double height) {
@@ -175,7 +225,10 @@ class ContactViews {
     view(m, d, {864, 578, 400, 225}, "closeup", "Fixture");
     view(m, d, {864, 343, 400, 225}, "left_wrist_cam", "Left wrist");
     view(m, d, {864, 108, 400, 225}, "overview", "Station");
+    header(title,time_s,status,loaded);
+  }
 
+  void header(const std::string& title, double time_s, const std::string& status, bool loaded) {
     mjr_label({16, 820, 650, 60}, mjFONT_BIG, title.c_str(), .04f, .09f, .12f, 1,
               1, 1, 1, &context);
     std::ostringstream time;

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from cloud.trials import CAPTURE, SHALLOW, extraction_cases
+from cloud.trials import DUAL_ARM, PEEL, SHALLOW, extraction_cases
 
 
 SOURCES = (
@@ -27,22 +27,24 @@ STATION = (
     "src/physics/blade.h", "src/physics/shallow.h", "cloud/trials.py", "models/tools/blade.xml",
     "cloud/extraction_report.py", "models/tools/pads.xml", "models/tools/clip.xml",
     "src/simulation/capture.cpp", "src/physics/capture.h", "cloud/capture_report.py",
+    "src/physics/peel.h", "cloud/peel_report.py",
 )
 
 
 def worker_cores(experiment):
-    return 8 if experiment in ("bend", *SHALLOW, *CAPTURE) else 2
+    return 8 if experiment in ("bend", *SHALLOW, *DUAL_ARM) else 2
 
 
 def worker_timeout(experiment):
-    return 600 if experiment in CAPTURE else 300
+    return 600 if experiment in DUAL_ARM else 300
 
 
 def make_job(volume_name: str, experiment: str):
     import modal
 
     cores = worker_cores(experiment)
-    capture = experiment in CAPTURE
+    capture = experiment in DUAL_ARM
+    peel = experiment in PEEL
     blades = capture or experiment in ("bend", "tolerance", "margin", *SHALLOW)
     extraction = blades or experiment in {"flank", "lift", "replay", "seat", "clasp"}
     if not extraction and experiment not in {"reference", "station", "contact"}:
@@ -238,7 +240,7 @@ def make_job(volume_name: str, experiment: str):
                         stage = "validation"
                         with (run / "validation.csv").open("ab") as stream:
                             stream.writelines(rows)
-                        if capture:
+                        if capture and not peel:
                             stage = "release"
                             merge_release()
                     else:
@@ -277,7 +279,8 @@ def make_job(volume_name: str, experiment: str):
                         "libx264", "-threads", "2", "-crf", "17", "-pix_fmt", "yuv420p",
                         *(["-vf", "tpad=stop_mode=clone:stop=19"] if capture or experiment in SHALLOW else []),
                         "-movflags", "+faststart", build / "views.mp4")
-                execute(*encode, "-i", frames / ("29.ppm" if experiment == "station" else "17.ppm"),
+                preview = "115.ppm" if peel else "29.ppm" if experiment == "station" else "17.ppm"
+                execute(*encode, "-i", frames / preview,
                         "-q:v", "2", run / "preview.jpg")
 
             def prepare(root):
@@ -297,7 +300,9 @@ def make_job(volume_name: str, experiment: str):
                     from cloud.contact_report import render_report
                     test_contact(build, run)
                 elif extraction:
-                    if capture:
+                    if peel:
+                        from cloud.peel_report import render_report
+                    elif capture:
                         from cloud.capture_report import render_report
                     else:
                         from cloud.extraction_report import render_report

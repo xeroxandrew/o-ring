@@ -14,6 +14,13 @@ struct Trial {
   std::string plate, experiment, mode;
   int nodes;
   double dt;
+  bool peel() const {
+    return experiment=="peel" || experiment=="peelmesh" || experiment=="peeltime";
+  }
+  double stroke() const {
+    if (!peel() || mode=="still") return 0;
+    return mode=="short"?.006:mode=="mid"?.018:.034;
+  }
   bool half() const { return mode=="half" || mode.ends_with("_half"); }
   int shallow() const {
     return mode=="limit" || mode=="limit_half" || radial()!=0 ? 35 : 0;
@@ -57,20 +64,24 @@ inline double ramp(double t,double begin,double finish) {
 struct Script {
   Trial run;
   double center;
+  // Keep both clips closed at the shared grip. A common vertical stroke
+  // peels the loop from one side while the opposite arc is still seated.
+  double rise(double t) const { return run.stroke()*ramp(t,.85,1.25); }
   // ContactDrive tracks the bottom of the left pad and the right midpoint.
   std::array<double,3> picker(double t) const {
     const double depth=.00134*insertion_fraction(t,.45);
-    const double lift=.0015*ramp(t,.48,.60)+.0017*ramp(t,.90,1.);
-    const double x=-radius-run.radial()*1e-6*(1-ramp(t,.85,.89));
+    const double lift=.0015*ramp(t,.48,.60)+(run.peel()?rise(t):.0017*ramp(t,.90,1.));
+    const double x=-radius-run.radial()*1e-6*(run.peel()?1:1-ramp(t,.85,.89));
     return {x,0,center+.00116-.000070-depth+lift+run.shallow()*1e-6};
   }
   std::array<double,3> receiver(double t) const {
     const double z=std::lerp(.0031,run.target()*1e-6,ramp(t,.70,.80));
-    return {-radius*std::cos(angle),radius*std::sin(angle),center+z+.00035*ramp(t,.88,.99)};
+    return {-radius*std::cos(angle),radius*std::sin(angle),
+            center+z+(run.peel()?rise(t):.00035*ramp(t,.88,.99))};
   }
   // External opening forces in N. Zero drive leaves passive spring closure.
   double opening(double t,bool right) const {
-    if (!right) return 51*.000310*ramp(t,.85,.85+run.release_ms()*.001);
+    if (!right) return run.peel()?0:51*.000310*ramp(t,.85,.85+run.release_ms()*.001);
     return receiver_spring*.000304*ramp(t,.04,.10)*(run.mode=="open"?1:1-ramp(t,.80,.83));
   }
 };
@@ -160,10 +171,12 @@ struct Transfer {
     }
   }
   void finish() {
-    if (samples!=1+std::lround(.1/r.run.dt)) throw std::runtime_error("Incomplete receiving hold");
-    r.outer/=samples;
-    r.inner/=samples;
-    r.up/=samples;
+    if (!r.run.peel()) {
+      if (samples!=1+std::lround(.1/r.run.dt)) throw std::runtime_error("Incomplete receiving hold");
+      r.outer/=samples;
+      r.inner/=samples;
+      r.up/=samples;
+    }
     if (r.strikes || r.pair!="none") r.faults|=4;
     if (!(std::min(r.left_gap,r.right_gap)>0)) r.faults|=8;
     if (r.overlap>=5e-6) r.faults|=16;

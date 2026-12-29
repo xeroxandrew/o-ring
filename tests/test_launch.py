@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from cloud import artifacts, launch
-from cloud.trials import CAPTURE, SHALLOW
+from cloud.trials import DUAL_ARM, SHALLOW
 
 
 class LaunchTests(unittest.TestCase):
@@ -40,7 +40,7 @@ class LaunchTests(unittest.TestCase):
                 with self.assertRaisesRegex(launch.Blocked, "Reservation below"):
                     launch.check(cfg, [], 0, 0, experiment)
                 self.assertEqual(launch.check(dict(cfg, per_run_reserve=6802), [], 0, 0, experiment), 6802)
-        for experiment in (None, "capture", "handoff", "timing", "finest", "slipout"):
+        for experiment in (None, *DUAL_ARM):
             with self.subTest(experiment=experiment):
                 self.assertEqual(launch.estimate(cfg, experiment), (3840, 11602))
                 with self.assertRaisesRegex(launch.Blocked, "Reservation below"):
@@ -61,7 +61,7 @@ class LaunchTests(unittest.TestCase):
         from cloud.worker import make_job
         sdk = self.mock_modal()
         with patch.dict("sys.modules", {"modal": sdk}):
-            for name in ("bend", "margin", *SHALLOW, *CAPTURE):
+            for name in ("bend", "margin", *SHALLOW, *DUAL_ARM):
                 with self.subTest(experiment=name):
                     app, _ = make_job("example", name)
                     limits = app.function.call_args.kwargs
@@ -69,7 +69,7 @@ class LaunchTests(unittest.TestCase):
                     self.assertEqual(limits["memory"], (8192, 8192))
                     self.assertEqual(limits["max_containers"], 1)
                     self.assertEqual(limits["retries"], 0)
-                    self.assertEqual(limits["timeout"], 600 if name in CAPTURE else 300)
+                    self.assertEqual(limits["timeout"], 600 if name in DUAL_ARM else 300)
                     self.assertEqual(limits["startup_timeout"], 120)
                     self.assertEqual(limits["scaledown_window"], 2)
 
@@ -151,6 +151,17 @@ class LaunchTests(unittest.TestCase):
                          [(96, 12.5, mode) for mode in ("smooth", "legacy", "stiff", "fast", "slow", "quick",
                                                       "slow_new", "firm", "supported", "open", "nominal")])
 
+    def test_peel_replay_and_refinements(self):
+        from cloud.trials import extraction_cases
+        poses = ("nominal", "limit", "edge")
+        self.assertEqual(extraction_cases("peel", "hook"),
+                         [(96, 25, mode) for mode in (*poses, "still", "short", "mid", "inward")])
+        self.assertEqual(extraction_cases("peelmesh", "hook"),
+                         [(n, 25, mode) for mode in poses for n in (96, 192)]
+                         + [(96, 25, mode) for mode in ("half", "limit_half", "edge_half")])
+        self.assertEqual(extraction_cases("peeltime", "hook"),
+                         [(96, dt, mode) for mode in poses for dt in (25, 12.5, 6.25)])
+
     @patch("cloud.scene.make_station")
     def test_capture_replay_overlaps_isolated_trials(self, station):
         from cloud.worker import extraction_cases, make_job
@@ -158,6 +169,10 @@ class LaunchTests(unittest.TestCase):
         def command(args, cwd, **kwargs):
             if args[:2] == ("cmake", "--build"):
                 args[2].mkdir()
+            elif Path(args[0]).name == "oring_fixture":
+                nodes, step, mode = cases[int(cwd.name.removeprefix("case-"))]
+                self.assertEqual(args[1:4], ("B", str(nodes), f"{step}e-6"))
+                self.assertEqual(args[5:], ("half",) if mode.endswith("half") else ())
             elif Path(args[0]).name == "oring_capture":
                 if args[1] == "--review":
                     reviewed.extend((args[2] / "validation.csv").read_text().splitlines())
@@ -166,6 +181,7 @@ class LaunchTests(unittest.TestCase):
                         merged.extend(release.read_text().splitlines())
                     raise StopIteration  # Stop before report generation and persistence.
                 i = int(cwd.name.removeprefix("case-"))
+                self.assertEqual(args[3:7], ("B", "hook", experiment, cases[i][2]))
                 csv = args[2] / "validation.csv"
                 if i == 0:
                     self.assertEqual(args[7:], (cwd.parent / "frames",))
@@ -188,13 +204,14 @@ class LaunchTests(unittest.TestCase):
             return Mock(stdout=b"log")
 
         with patch.dict("sys.modules", {"modal": self.mock_modal()}), patch("subprocess.run", side_effect=command):
-            for experiment in CAPTURE:
+            for experiment in DUAL_ARM:
                 _, run = make_job("example", experiment)
                 cases = extraction_cases(experiment, "hook")
                 traces = {"capture": range(6, 9), "handoff": range(9, 12), "slipout": range(11)}.get(experiment, ())
                 for fail in (None, "replay", "missing", "header") if traces else (None, "replay"):
                     with self.subTest(experiment=experiment, failure=fail):
                         other, reviewed, merged = Event(), [], []
+                        station.reset_mock()
                         result = run(artifacts.new_id(), "a"*40, "B", "hook", "station-unit")
                         n, dt, mode = cases[0]
                         if fail == "replay":
@@ -203,6 +220,10 @@ class LaunchTests(unittest.TestCase):
                             self.assertEqual(result["failure"], "release")
                         else:
                             self.assertEqual(result, {"failure": "review", "detail": "StopIteration"})
+                            self.assertEqual(station.call_count, len(cases))
+                            for call in station.call_args_list:
+                                self.assertEqual(call.kwargs, dict(tool="hook", pads=False, clip=True,
+                                                                   flexible=True, capture=True))
                         self.assertEqual(reviewed, [] if fail else list(map(str, range(len(cases)))))
                         rows = [f"{i},{t}" for i in traces for t in (0.85, 0.94)]
                         self.assertEqual(merged, ["case,time_s", *rows] if traces and not fail else [])
@@ -223,7 +244,7 @@ class LaunchTests(unittest.TestCase):
         ):
             with self.subTest(experiment=experiment, phase=phase, plate=plate), self.assertRaises(launch.Blocked):
                 launch.launch(dict(self.cfg, phase=phase), experiment, plate, tool, "station-example")
-        for experiment in (*SHALLOW, *CAPTURE):
+        for experiment in (*SHALLOW, *DUAL_ARM):
             for phase, plate, tool in (("station", "A", "hook"), ("extraction", "C", "hook"),
                                        ("extraction", "B", "probe")):
                 with self.subTest(experiment=experiment, phase=phase, plate=plate), self.assertRaises(launch.Blocked):
@@ -235,7 +256,7 @@ class LaunchTests(unittest.TestCase):
     @patch("cloud.launch.draft_id", return_value=42)
     @patch("cloud.gate.check_flanks", side_effect=ValueError("private detail"))
     def test_positioning_and_capture_require_bend_before_reservation(self, gate, draft, source, usage):
-        for experiment in ("tolerance", "margin", *SHALLOW, *CAPTURE):
+        for experiment in ("tolerance", "margin", *SHALLOW, *DUAL_ARM):
             for plate in ("A", "B"):
                 with self.subTest(experiment=experiment, plate=plate), self.assertRaisesRegex(
                         launch.Blocked, "qualified bend"):
@@ -247,7 +268,7 @@ class LaunchTests(unittest.TestCase):
     def test_blade_trials_require_linked_recordings(self):
         with tempfile.TemporaryDirectory() as root:
             video = dict(tag="station-blades", sha256="a"*64, size_bytes=321)
-            for experiment in ("bend", "tolerance", "margin", *SHALLOW, *CAPTURE):
+            for experiment in ("bend", "tolerance", "margin", *SHALLOW, *DUAL_ARM):
                 with self.subTest(experiment=experiment):
                     key = artifacts.new_id()
                     path = Path(root) / key

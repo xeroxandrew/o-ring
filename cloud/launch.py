@@ -16,7 +16,7 @@ import tempfile
 import warnings
 
 from cloud import artifacts
-from cloud.trials import CAPTURE, SHALLOW
+from cloud.trials import DUAL_ARM, SHALLOW
 from cloud.worker import worker_cores, worker_timeout
 
 PRIVATE = Path(".private")
@@ -25,7 +25,7 @@ SETTINGS = PRIVATE / "limits.json"
 VOLUME = PRIVATE / "volume.txt"
 RECORDINGS = PRIVATE / "recordings.jsonl"
 REPO = "xeroxandrew/o-ring"
-REQUIRES_BEND = ("tolerance", "margin", *SHALLOW, *CAPTURE)
+REQUIRES_BEND = ("tolerance", "margin", *SHALLOW, *DUAL_ARM)
 EXTRACTION = ("flank", "lift", "replay", "seat", "clasp", "bend", *REQUIRES_BEND)
 PHASE = {"reference": "reference", "station": "station", "contact": "station",
          **dict.fromkeys(EXTRACTION, "extraction")}

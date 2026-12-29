@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 from cloud import artifacts
+from cloud.trials import DUAL_ARM
 
 
 class ArtifactTests(unittest.TestCase):
@@ -82,7 +83,7 @@ class ArtifactTests(unittest.TestCase):
     def test_release_traces_are_private_and_required_only_for_release_runs(self):
         video = dict(tag="station-extraction", sha256="a"*64, size_bytes=100)
         self.mock_volume()
-        for name in ("capture", "handoff", "slipout", "timing", "finest", "bend"):
+        for name in (*DUAL_ARM, "bend"):
             with self.subTest(experiment=name):
                 key = artifacts.new_id()
                 run = self.root / key

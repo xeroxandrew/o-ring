@@ -2,6 +2,8 @@
 
 SHALLOW = ("depth", "refine", "damping", "threshold")
 CAPTURE = ("capture", "handoff", "timing", "finest", "slipout")
+PEEL = ("peel", "peelmesh", "peeltime")
+DUAL_ARM = CAPTURE + PEEL
 
 
 def _shallow_cases(experiment):
@@ -25,17 +27,22 @@ def _shallow_cases(experiment):
 
 
 def extraction_cases(experiment, tool):
+    poses = ("nominal", "limit", "edge")
     if experiment == "capture":
-        return ([(96, 25, name) for name in
-                 ("nominal", "limit", "edge", "lower", "higher", "inward")]
+        return ([(96, 25, name) for name in (*poses, "lower", "higher", "inward")]
                 + [(96, 12.5, name) for name in ("open", "smooth", "supported", "nominal")])
-    if experiment == "handoff":
-        return ([(n, 25, name) for name in ("nominal", "limit", "edge") for n in (96, 192)]
-                + [(96, 25, name) for name in ("half", "limit_half", "edge_half")]
-                + [(96, 6.25, name) for name in ("open", "smooth", "supported", "nominal")])
-    if experiment in ("timing", "finest"):
-        steps = (25, 50, 12.5, 6.25) if experiment == "timing" else (25, 6.25, 3.125)
-        return [(96, dt, name) for name in ("nominal", "limit", "edge") for dt in steps]
+    if experiment == "peel":
+        return [(96, 25, name) for name in (*poses, "still", "short", "mid", "inward")]
+    if experiment in ("handoff", "peelmesh"):
+        mesh = [(n, 25, name) for name in poses for n in (96, 192)]
+        mesh.extend((96, 25, name) for name in ("half", "limit_half", "edge_half"))
+        if experiment == "handoff":
+            mesh.extend((96, 6.25, name) for name in ("open", "smooth", "supported", "nominal"))
+        return mesh
+    timesteps = {"timing": (25, 50, 12.5, 6.25), "finest": (25, 6.25, 3.125),
+                 "peeltime": (25, 12.5, 6.25)}
+    if experiment in timesteps:
+        return [(96, dt, name) for name in poses for dt in timesteps[experiment]]
     if experiment == "slipout":
         return [(96, 12.5, name) for name in ("smooth", "legacy", "stiff", "fast", "slow", "quick",
                                              "slow_new", "firm", "supported", "open", "nominal")]

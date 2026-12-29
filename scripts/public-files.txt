@@ -18,6 +18,7 @@ cloud/extraction_report.py
 cloud/fixture.py
 cloud/gate.py
 cloud/launch.py
+cloud/peel_report.py
 cloud/report.py
 cloud/requirements.txt
 cloud/scene.py
@@ -44,6 +45,7 @@ src/physics/extraction.h
 src/physics/fixture.cpp
 src/physics/friction.cpp
 src/physics/patch.h
+src/physics/peel.h
 src/physics/review.cpp
 src/physics/seams.cpp
 src/physics/shallow.h
@@ -66,6 +68,7 @@ tests/test_extraction_report.py
 tests/test_fixture.py
 tests/test_gate.py
 tests/test_launch.py
+tests/test_peel_report.py
 tests/test_publication.py
 tests/test_report.py
 tests/test_station_report.py
