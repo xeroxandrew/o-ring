@@ -7,7 +7,7 @@ import re
 from string import Template
 
 from cloud.station_report import _numbers, _policy, _rows, player
-from cloud.trials import extraction_cases
+from cloud.trials import SHALLOW, extraction_cases
 
 
 TRACE = "time_s,tip_n,heel_n,radial_n,vertical_n,tip_z_m,lift_m,overlap_m".split(",")
@@ -15,17 +15,22 @@ CHECKS = ("plate,tool,experiment,case,nodes,dt_s,tip_n,heel_n,radial_n,vertical_
           "overlap_m,tracking_m,plate_steps,missed_steps,peak_lift_m,held_lift_m,retained_ms,"
           "slip_m,tip_gap_m,shaft_gap_m,rigid_time_s,rigid_pair,reaction_n,first_loss_ms,"
           "last_load_ms,peak_up_n,mean_up_n,peak_radial_n,faults,valid").split(",")
-_BLADE = ("bend", "tolerance", "margin")
+_BLADE = ("bend", "tolerance", "margin", *SHALLOW)
 _NO_LIFT = ("flank", "seat", "bend")
 _TITLES = {
     "flank": "Hook side contact", "lift": "Scripted lift and retention",
     "replay": "Probe replay at the previous pitch", "seat": "Passive hook seating",
     "clasp": "Passive hook lift and retention", "bend": "Blade compliance during seating",
     "tolerance": "Lift under positioning errors", "margin": "Lift at the clearance limits",
+    "depth": "Shallow seating across meshes and timesteps",
+    "refine": "Shallow seating at 12.5 µs", "threshold": "Shallow seating at 6.25 µs",
+    "damping": "Sensitivity to blade damping",
 }
 _SETUP = ("radial_um", "tangent_um", "depth_um", "pitch_deg", "young_gpa")
 _BENDING = ("outer_bend_m", "inner_bend_m", "outer_hold_m", "inner_hold_m", "stress_pa")
-BLADE_CHECKS = [*CHECKS[:-2], *_SETUP, *_BENDING, "shape_gap_m", "retained_ok", *CHECKS[-2:]]
+_BLADE_RESULTS = (*_BENDING, "shape_gap_m", "retained_ok", *CHECKS[-2:])
+BLADE_CHECKS = [*CHECKS[:-2], *_SETUP, *_BLADE_RESULTS]
+LIMIT_CHECKS = [*CHECKS[:-2], *_SETUP, "damping_ratio", *_BLADE_RESULTS]
 _FAULTS = ("slide limit", "early lift", "unintended contact", "preload", "late contact state",
            "rigid contact", "clearance", "overlap", "strain", "tracking",
            "excessive bend", "shape margin")
@@ -45,7 +50,7 @@ _LABELS = {
     "last_load_ms": "Last load", "peak_up_n": "Peak vertical", "mean_up_n": "Mean vertical",
     "peak_radial_n": "Peak |radial|",
     "radial_um": "Radial", "tangent_um": "Tangent", "depth_um": "Depth",
-    "pitch_deg": "Pitch change", "young_gpa": "Young’s modulus",
+    "pitch_deg": "Pitch change", "young_gpa": "Young’s modulus", "damping_ratio": "Damping ratio",
     "outer_bend_m": "Outer peak", "inner_bend_m": "Inner peak",
     "outer_hold_m": "Outer mean", "inner_hold_m": "Inner mean",
     "stress_pa": "Peak stress", "shape_gap_m": "Corrected gap", "retained_ok": "Retained",
@@ -56,8 +61,11 @@ _UNITS = {"n": ("mN", 1e3), "m": ("µm", 1e6), "ms": ("ms", 1), "s": ("ms", 1e3)
 
 
 def _trials(path, plate, tool, experiment, duration):
-    expected = {(case, n, us / 1e6) for n, us, case in extraction_cases(experiment, tool)}
+    cases = extraction_cases(experiment, tool)
+    expected = {(case, n, us / 1e6) for n, us, case in cases}
     columns = BLADE_CHECKS if experiment in _BLADE else CHECKS
+    if experiment in SHALLOW:
+        columns = LIMIT_CHECKS
     trials = []
     for p, t, e, case, n, dt, *raw, valid in _rows(path, columns):
         key = case, int(n), float(dt)
@@ -70,6 +78,11 @@ def _trials(path, plate, tool, experiment, duration):
             raise ValueError("Invalid rigid surface names")
         values = dict(zip(fields, _numbers(fields.values()), strict=True))
         values["rigid_pair"] = pair
+        if experiment in SHALLOW:
+            if not trials and key != (cases[0][2], 96, 50e-6):
+                raise ValueError("Unexpected recorded trial")
+            if values["damping_ratio"] < 0:
+                raise ValueError("Negative damping ratio")
         for field in _EVENTS:
             limit = duration if field == "rigid_time_s" else duration * 1000
             if values[field] != -1 and not 0 <= values[field] <= limit + 1e-9:
@@ -93,7 +106,7 @@ def _trials(path, plate, tool, experiment, duration):
 
 def _table(trials, caption, fields):
     def column(name):
-        if name in ("rigid_pair", "retained_ok"):
+        if name in ("rigid_pair", "retained_ok", "damping_ratio"):
             return f'<th scope="col">{_LABELS[name]}</th>'
         unit, _ = _UNITS[name.rsplit("_", 1)[1]]
         return f'<th scope="col">{_LABELS[name]}<br>{unit}</th>'
@@ -103,11 +116,15 @@ def _table(trials, caption, fields):
             return value
         if name == "retained_ok":
             return "Yes" if value else "No"
+        if name == "damping_ratio":
+            return f"{value:g}"
         if name == "young_gpa" and value == 0:
             return "Rigid"
         _, scale = _UNITS[name.rsplit("_", 1)[1]]
         if name in _EVENTS:
             return "—" if value == -1 else f"{value * scale:.9g}"
+        if name == "slip_m":
+            return f"{value * scale:.8g}"
         return f"{value * scale:.5g}"
 
     header = "".join(column(name) for name in fields)
@@ -121,17 +138,23 @@ def _table(trials, caption, fields):
 <tbody>{''.join(rows)}</tbody></table></div>"""
 
 
-def _blade_tables(trials, lift, preload):
+def _blade_tables(trials, lift, preload, limit):
     fields = (*_SETUP, "shape_gap_m")
-    note = ""
-    if lift:
+    note = " The rigid reference disables blade bending."
+    if limit:
+        fields = (*_SETUP, "damping_ratio", "shape_gap_m", "slip_m", "retained_ok")
+        note = (" Negative depth means shallower seating. Damping ratios are assumptions for the "
+                "unloaded blade mode. A ratio of one means critical damping. Compare only "
+                "numerically valid rows. Sampled depths can bracket the slip limit, but the exact "
+                "cutoff depends on the mesh and timestep.")
+    elif lift:
         fields += ("retained_ok",)
-        note = (" Each row reports whether that trial retained the ring with uninterrupted load. "
-                "The core qualification above applies to the specified group of tests.")
+        note += (" Each row reports whether that trial retained the ring with uninterrupted load. "
+                 "The core qualification above applies to the specified group of tests.")
     return ("""<section><h2>Positioning and blade response</h2>
 <p>Positive radial offsets move outward, positive tangential offsets move along +Y and positive
-depth offsets move down. Pitch is relative to the nominal angle. The rigid reference disables
-blade bending. The corrected gap is the minimum clearance after the beam correction."""
+depth offsets move down. Pitch is relative to the nominal angle.
+The corrected gap is the minimum clearance after the beam correction."""
             + note + "</p>" + _table(trials, "Offsets and clearance", fields)
             + f"""<p>Peak values use the largest absolute bend of each blade. The means use absolute
 deflections during the {preload} preload. The beam model estimates peak bending stress.</p>"""
@@ -194,6 +217,7 @@ def render_report(run: Path, tag: str) -> Path:
     duration, dt = _numbers([summary["duration_s"], summary["timestep_s"]])
     lift_start = summary.get("lift_start_s", .18)
     blade = experiment in _BLADE
+    shallow = experiment in SHALLOW
     lift = experiment not in _NO_LIFT
     clip = blade or experiment in ("seat", "clasp")
     if (plate not in ("A", "B") or tool not in ("hook", "probe") or experiment not in _TITLES
@@ -212,6 +236,22 @@ def render_report(run: Path, tag: str) -> Path:
         raise ValueError("Incomplete trajectory")
     trace = trace[::round(.001/spacing)]
     trials = _trials(run / "validation.csv", plate, tool, experiment, duration)
+    if shallow:
+        (case, _, _), values, _ = trials[0]
+        if summary.get("recorded_case") != case:
+            raise ValueError("Recording disagrees with the first trial")
+        recording = (f'The video shows <strong>{case}</strong> with radial offset '
+                     f'{values["radial_um"]:g} µm, depth offset {values["depth_um"]:g} µm '
+                     f'and damping ratio {values["damping_ratio"]:g}.')
+        comparison = "<h2>Loads and retention</h2>"
+    else:
+        recording = "The video shows the nominal case."
+        comparison = f"""<h2>Refinement and controls</h2>
+<p>Maximum changes were <strong>{_change(summary["mesh_change"])}</strong> from 96 to 192 nodes,
+<strong>{_change(summary["time_change"])}</strong> from 50 to 25 µs and
+<strong>{_change(summary["phase_change"])}</strong> after rotating the mesh by half an edge.</p>"""
+        if blade:
+            comparison += _blade_refinement(summary)
     failed = []
     for (case, n, step), row, flag in trials:
         if flag == "Failed":
@@ -219,8 +259,9 @@ def render_report(run: Path, tag: str) -> Path:
             failed.append(f"{case} ({n} nodes, {step * 1e6:g} µs) {' / '.join(labels)}".strip())
     qualification = ""
     if blade:
-        qualification = ('<b class="Passed">Core qualification · Passed</b>' if summary["qualified"]
-                         else '<b class="Failed">Core qualification · Failed</b>')
+        label = "Sweep qualification" if shallow else "Core qualification"
+        result = "Passed" if summary["qualified"] else "Failed"
+        qualification = f'<b class="{result}">{label} · {result}</b>'
     lift_ms = lift_start * 1000
     preload = f"{lift_ms - 30:g}–{lift_ms:g} ms"
     hold = ""
@@ -229,6 +270,8 @@ def render_report(run: Path, tag: str) -> Path:
                    if tool == "hook" else "The outward offset is repeated at 192 nodes to check mesh sensitivity.")
         if clip:
             control = "Both pads must stay loaded to count the lift and the full hold."
+            if blade:
+                control += " Slip must stay at or below 100 µm."
             if experiment == "clasp":
                 control = "The shallow control stops at the equator. " + control
         hold = (_HOLD_NOTE.format(lift=lift_ms, start=duration * 1000 - 100, end=duration * 1000, control=control)
@@ -237,15 +280,14 @@ def render_report(run: Path, tag: str) -> Path:
     page = _PAGE.substitute(
         policy=_policy(tag), player=player(run.name, tag), version=version, plate=plate, tool=tool,
         title=_TITLES[experiment], qualification=qualification,
-        blades=_blade_tables(trials, lift, preload) if blade else "", preload=preload,
+        blades=_blade_tables(trials, lift, preload, shallow) if blade else "", preload=preload,
         geometry=("The orange outer pad is the tip. The teal inner finger is the heel. "
                   "Tip error follows the fixed midpoint of the two slides." if clip else ""),
         valid=len(trials) - len(failed), total=len(trials),
         failures=f'<p class="Failed">Failed cases include {", ".join(failed)}.</p>' if failed else "",
         duration=f"{duration*1e3:g}", replay="identical" if summary["replay_identical"] else "mismatch",
         status="Passed" if summary["passed"] else "Failed", outcome=outcome,
-        mesh=_change(summary["mesh_change"]), step=_change(summary["time_change"]),
-        rotation=_change(summary["phase_change"]), extra=_blade_refinement(summary) if blade else "",
+        recording=recording, comparison=comparison,
         normal=_plot(trace, "Normal load · mN", ("Tip", "Heel") if tool == "hook" else ("Tip",), 1, 1e3),
         force=_plot(trace, "Force on ring · mN", ("Radial", "Vertical"), 3, 1e3),
         motion=_plot(trace, "Ring lift · µm", ("Lift",), 6, 1e6),
@@ -303,13 +345,10 @@ caption{padding-bottom:6px;font-size:16px;font-weight:650}
 <div class="results"><b class="$status">Numerical screen · $status</b><span>Recorded trial · $outcome</span>
 <span>$valid of $total cases valid</span>$qualification</div>
 $failures
-<p>The video shows the nominal case. Tables use every physics step, including those between plotted samples.</p>
+<p>$recording Tables use every physics step, including those between plotted samples.</p>
 <main><div>$player</div><div>$normal$force$motion</div></main>
 $blades
-<section><h2>Refinement and controls</h2>
-<p>Maximum changes were <strong>$mesh</strong> from 96 to 192 nodes, <strong>$step</strong> from
-50 to 25 µs and <strong>$rotation</strong> after rotating the mesh by half an edge.</p>
-$extra
+<section>$comparison
 <p>Tip and heel are separate normal loads. Radial and vertical show the resultant force on the ring.
 Positive values point inward and upward, respectively. The first four force columns average the $preload preload.
 $geometry Peaks include the steps between plotted samples. Lift tracks the largest local rise of the ring

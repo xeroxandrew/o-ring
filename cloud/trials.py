@@ -1,7 +1,31 @@
 """Native extraction cases as (nodes, step in microseconds, case)."""
 
+SHALLOW = ("depth", "refine", "damping", "threshold")
+
+
+def _shallow_cases(experiment):
+    # C++ assigns pose and damping. The first row is filmed and replayed.
+    if experiment == "damping":
+        return [(96, step, prefix + mode)
+                for prefix, steps in (("", (50, 25, 12.5, 6.25)), ("out_", (50, 12.5)))
+                for mode in ("z50", "z03", "z25", "z100", "z150")
+                for step in steps]
+    prefixes = ("out_", "", "in_")
+    heights = ("raised", "up45", "up40", "up35", "up37p5", "up42p5", "up47p5")
+    offsets = [prefix + height for prefix in prefixes for height in heights]
+    if experiment == "depth":
+        return ([(nodes, 50, mode) for mode in offsets for nodes in (96, 192)]
+                + [(192, 25, prefix + "raised") for prefix in prefixes])
+    if experiment == "refine":
+        return [(96, 50, "raised")] + [(96, dt, mode) for mode in offsets for dt in (25, 12.5)]
+    fine = [p + h for p in prefixes for h in heights[:4]]
+    fine.extend(("out_up37p5", "up42p5", "in_up42p5"))
+    return [(96, 50, "in_raised")] + [(96, 6.25, mode) for mode in fine]
+
 
 def extraction_cases(experiment, tool):
+    if experiment in SHALLOW:
+        return _shallow_cases(experiment)
     # The first row is the recorded stroke. Change one variable per comparison.
     cases = [(96, 50, "nominal"), (192, 50, "nominal"), (96, 25, "nominal"),
              (96, 50, "half"), (96, 50, "clear"), (96, 50, "smooth")]

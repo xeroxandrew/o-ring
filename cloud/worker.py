@@ -2,9 +2,7 @@
 
 from pathlib import Path
 
-import modal
-
-from cloud.trials import extraction_cases
+from cloud.trials import SHALLOW, extraction_cases
 
 
 SOURCES = (
@@ -26,13 +24,20 @@ STATION = (
     "src/simulation/contact.cpp", "src/robotics/contact.h", "src/rendering/contact.h",
     "src/simulation/extraction.cpp", "src/physics/patch.h", "src/physics/extraction.h",
     "src/physics/clearance.h", "src/robotics/roll.h",
-    "src/physics/blade.h", "cloud/trials.py", "models/tools/blade.xml",
+    "src/physics/blade.h", "src/physics/shallow.h", "cloud/trials.py", "models/tools/blade.xml",
     "cloud/extraction_report.py", "models/tools/pads.xml", "models/tools/clip.xml",
 )
 
 
+def worker_cores(experiment):
+    return 8 if experiment in ("bend", *SHALLOW) else 2
+
+
 def make_job(volume_name: str, experiment: str):
-    blades = experiment in ("bend", "tolerance", "margin")
+    import modal
+
+    cores = worker_cores(experiment)
+    blades = experiment in ("bend", "tolerance", "margin", *SHALLOW)
     extraction = blades or experiment in {"flank", "lift", "replay", "seat", "clasp"}
     if not extraction and experiment not in {"reference", "station", "contact"}:
         raise ValueError("Unknown experiment")
@@ -81,7 +86,7 @@ def make_job(volume_name: str, experiment: str):
         serialized=True,
         include_source=False,
         name=experiment,
-        cpu=(2, 2),
+        cpu=(cores, cores),
         memory=(8192, 8192),
         max_containers=1,
         startup_timeout=120,
@@ -193,7 +198,7 @@ def make_job(volume_name: str, experiment: str):
                     if blades:
                         # Start the finest steps first. Preserve the review order.
                         order = sorted(remaining, key=lambda i: cases[i][1] / cases[i][0])
-                        with ThreadPoolExecutor(max_workers=2) as pool:
+                        with ThreadPoolExecutor(max_workers=cores) as pool:
                             results = {i: pool.submit(simulate, i) for i in order}
                             rows = [results[i].result() for i in remaining]
                         stage = "validation"
@@ -233,6 +238,7 @@ def make_job(volume_name: str, experiment: str):
                 encode = ("ffmpeg", "-v", "error", "-nostdin")
                 execute(*encode, "-framerate", "20", "-i", frames / "%d.ppm", "-an", "-c:v",
                         "libx264", "-threads", "2", "-crf", "17", "-pix_fmt", "yuv420p",
+                        *(["-vf", "tpad=stop_mode=clone:stop=19"] if experiment in SHALLOW else []),
                         "-movflags", "+faststart", build / "views.mp4")
                 execute(*encode, "-i", frames / ("29.ppm" if experiment == "station" else "17.ppm"),
                         "-q:v", "2", run / "preview.jpg")
@@ -244,7 +250,7 @@ def make_job(volume_name: str, experiment: str):
                 stage = "build"
                 execute("cmake", "-S", ".", "-B", build, "-DCMAKE_BUILD_TYPE=Release",
                         "-DMUJOCO_ROOT=/opt/mujoco", "-DORING_STATION=" + ("ON" if station else "OFF"))
-                execute("cmake", "--build", build, "--parallel", "2")
+                execute("cmake", "--build", build, "--parallel", str(min(cores, 4)))
                 stage = "ctest"
                 log = execute("ctest", "--test-dir", build, "--no-tests=error", "--verbose")
                 stage = "simulation"
@@ -313,7 +319,7 @@ def make_job(volume_name: str, experiment: str):
                     if extraction:
                         model = "blade" if blades else "clip" if passive else "pads" if tool == "hook" else "probe"
                         config["tool_model"] = f"models/tools/{model}.xml"
-                        if blades:
+                        if any(mode == "rigid" for _, _, mode in cases):
                             config["rigid_control"] = "models/tools/clip.xml"
                         config["cases"] = [dict(nodes=n, timestep_us=dt, mode=mode) for n, dt, mode in cases]
                 public_record = register(root, artifact_id, commit, config)

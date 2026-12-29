@@ -44,6 +44,7 @@ src/physics/friction.cpp
 src/physics/patch.h
 src/physics/review.cpp
 src/physics/seams.cpp
+src/physics/shallow.h
 src/physics/squeeze.cpp
 src/physics/validation.cpp
 src/rendering/contact.h

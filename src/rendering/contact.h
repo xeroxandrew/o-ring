@@ -117,19 +117,25 @@ class ContactViews {
   void save_extraction(const mjModel* m, mjData* d, const std::filesystem::path& outputPPM,
                        const std::string& plate, const std::string& tool,
                        const std::string& experiment, const char* phase, double time_s,
-                       double tip_N, double heel_N, double lift_m, double overlap_m,double bend_m) {
+                       double tip_N, double heel_N, double lift_m, double overlap_m,double bend_m,
+                       double slip_m) {
     const auto title = (experiment == "flank" ? "Side load" : experiment == "seat" ? "Seating" :
                         experiment=="bend" ? "Blade seating" : experiment=="tolerance" ? "Placement" :
-                        experiment=="margin" ? "Margin" : "Lift test") +
+                        experiment=="margin" ? "Margin" :
+                        experiment=="depth" ? "Out 50 um / Up 50 um" :
+                        experiment=="refine" ? "Center / Up 50 um" :
+                        experiment=="threshold" ? "In 50 um / Up 50 um" :
+                        experiment=="damping" ? "Damping 0.5 / Up 40 um" : "Lift test") +
                        std::string("  /  Plate ") + plate + "  /  " + tool;
-    const bool loaded = tip_N + heel_N > 1e-7;
+    const bool loaded = (tool=="clip"?std::min(tip_N,heel_N):tip_N+heel_N)>1e-7;
     frame(m, d, plate, title, time_s, std::string(phase) + (loaded ? " / LOADED" : " / FREE"), loaded);
     metric(0, tool == "clip" ? "Outer normal" : "Tip normal", tip_N * 1000, "mN");
     if (tool == "clip") metric(1, "Inner normal", heel_N * 1000, "mN");
     else if (tool == "hook") metric(1, "Heel normal", heel_N * 1000, "mN");
     else metric(1, "Heel normal", "No heel");
     metric(2, "Ring lift", lift_m * 1e6, "um");
-    if (bend_m>=0) metric(3, "Blade bend",bend_m*1e6,"um");
+    if (slip_m>=0) metric(3, slip_m>.0001?"Slip above 100 um":"Hold slip / 100 um limit",slip_m*1e6,"um");
+    else if (bend_m>=0) metric(3, "Blade bend",bend_m*1e6,"um");
     else metric(3, "Max overlap (all)", overlap_m * 1e6, "um");
     write(outputPPM);
   }

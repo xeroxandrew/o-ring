@@ -6,8 +6,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from cloud.extraction_report import BLADE_CHECKS, CHECKS, TRACE, render_report
-from cloud.trials import extraction_cases
+from cloud.extraction_report import BLADE_CHECKS, CHECKS, LIMIT_CHECKS, TRACE, render_report
+from cloud.trials import SHALLOW, extraction_cases
 
 
 class ExtractionReportTests(unittest.TestCase):
@@ -39,7 +39,7 @@ class ExtractionReportTests(unittest.TestCase):
 
     def blades(self, experiment, lift_ms=None):
         lift = experiment != "bend"
-        self.columns = BLADE_CHECKS
+        self.columns = LIMIT_CHECKS if experiment in SHALLOW else BLADE_CHECKS
         self.summary.update(experiment=experiment, qualified=True)
         if lift_ms is not None:
             self.summary["lift_start_s"] = lift_ms / 1000
@@ -48,16 +48,22 @@ class ExtractionReportTests(unittest.TestCase):
         frequency = 20 if lift else 1
         self.trace = [[i/(frequency*1000), 0, 0, 0, 0, .009, 19e-6, 0]
                       for i in range(duration_ms * frequency + 1)]
-        template = self.trials[0]
+        template = self.trials[0][6:len(CHECKS)-2]
         self.trials = []
         for nodes, us, case in extraction_cases(experiment, "hook"):
-            row = ["A", "hook", experiment, case, nodes, us / 1e6, *template[6:-2]]
-            retained = int(lift and case == "nominal")
+            row = ["A", "hook", experiment, case, nodes, us / 1e6, *template]
+            retained = int(lift and (case == "nominal" or experiment in SHALLOW))
             if retained:
                 row[15:19] = [.0014, .0013, 100, 8e-5]
             beam = ([0] * 6 if case == "rigid"
                     else [195, 1.2e-6, 2.3e-6, 1.1e-6, 2e-6, 12.5e6])
+            if experiment in SHALLOW:
+                beam.insert(1, .5)
             self.trials.append([*row, 0, 0, 0, 0, *beam, 8.5e-6, retained, 0, 1])
+        if experiment in SHALLOW:
+            self.summary["recorded_case"] = self.trials[0][3]
+            for key in ("mesh_change", "time_change", "phase_change"):
+                self.summary.pop(key, None)
 
     def lift(self, tool="probe", experiment="lift", duration_ms=400):
         self.summary.update(experiment=experiment, tool=tool, outcome="slip", duration_s=duration_ms/1000)
@@ -203,6 +209,49 @@ class ExtractionReportTests(unittest.TestCase):
         self.assertIn("excessive bend / shape margin", page)
         self.assertIn("<td>-0.35</td><td>No</td><td>Failed</td>", page)
         self.trials.pop()
+        with self.assertRaises(ValueError):
+            self.render()
+
+    def test_shallow_reports_show_recorded_offset_and_slip(self):
+        for experiment in SHALLOW:
+            with self.subTest(experiment=experiment):
+                self.blades(experiment, lift_ms=480)
+                self.summary.update(qualified=False, outcome="temporary")
+                first = self.trials[0]
+                first[LIMIT_CHECKS.index("depth_um")] = -50
+                first[LIMIT_CHECKS.index("slip_m")] = .000100419
+                first[LIMIT_CHECKS.index("retained_ok")] = 0
+                page = self.render("station-shallow")
+                for text in (f"The video shows <strong>{first[3]}</strong>", "depth offset -50 µm",
+                             "damping ratio 0.5", "Damping ratio</th>", "critical damping",
+                             "Numerical screen · Passed", "Sweep qualification · Failed",
+                             "Recorded trial · temporary", "100 µm", "<td>100.419</td><td>No</td>"):
+                    self.assertIn(text, page)
+                self.assertNotIn("nominal case", page)
+                self.assertNotIn("Maximum changes", page)
+                self.assertNotIn("half an edge", page)
+
+    def test_damping_sweep_keeps_failed_numerics_visible(self):
+        self.blades("damping", lift_ms=480)
+        self.summary.update(passed=False, qualified=False)
+        self.trials[-1][-3:] = [0, 128, 0]
+        page = self.render("station-shallow")
+        for text in ("Numerical screen · Failed", "Recorded trial · retained", "overlap",
+                     "Sweep qualification · Failed", "Sensitivity to blade damping"):
+            self.assertIn(text, page)
+
+    def test_shallow_requires_matching_recording_and_finite_damping(self):
+        self.blades("threshold", lift_ms=480)
+        for value in (-1, "inf", "nan"):
+            self.trials[0][LIMIT_CHECKS.index("damping_ratio")] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.render()
+        self.trials[0][LIMIT_CHECKS.index("damping_ratio")] = 1
+        self.summary["recorded_case"] = "<script>"
+        with self.assertRaises(ValueError):
+            self.render()
+        self.trials.reverse()
+        self.summary["recorded_case"] = self.trials[0][3]
         with self.assertRaises(ValueError):
             self.render()
 

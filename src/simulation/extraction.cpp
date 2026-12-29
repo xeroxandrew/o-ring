@@ -2,11 +2,13 @@
 // independently, then compare the roll and vertical retreat.
 #include "../physics/clearance.h"
 #include "../physics/extraction.h"
+#include "../physics/shallow.h"
 #include "../robotics/contact.h"
 #include "../robotics/roll.h"
 #include "../rendering/contact.h"
 #include <iostream>
 #include <memory>
+#include <set>
 #include <string_view>
 
 namespace fs = std::filesystem;
@@ -25,10 +27,11 @@ struct Trial {
   int nodes;
   double dt;
   bool hook() const { return tool=="hook"; }
-  bool blades() const { return experiment=="bend" || experiment=="tolerance" || experiment=="margin"; }
+  bool shallow() const { return shallow_sweep(experiment); }
+  bool blades() const { return experiment=="bend" || experiment=="tolerance" || experiment=="margin" || shallow(); }
   bool clip() const { return blades() || experiment=="seat" || experiment=="clasp"; }
   bool lift() const { return experiment=="clasp" || experiment=="lift" || experiment=="replay" ||
-                            experiment=="tolerance" || experiment=="margin"; }
+                            experiment=="tolerance" || experiment=="margin" || shallow(); }
   bool roll() const { return !clip() && lift() && hook() && mode!="vertical"; }
   double pitch() const { return blades()?79+setting(mode).pitch:!hook() && experiment=="lift"?83:79; }
   bool clear() const { return mode=="clear"; }
@@ -115,8 +118,9 @@ struct Result {
      <<','<<reaction<<','<<loss<<','<<last<<','<<peak_up<<','<<mean_up<<','<<peak_radial;
     if (run.blades()) {
       const auto p=setting(run.mode);
-      s<<','<<p.radial<<','<<p.tangent<<','<<p.depth<<','<<p.pitch<<','<<p.young
-       <<','<<bend.peak[0]<<','<<bend.peak[1]<<','<<bend.mean[0]<<','<<bend.mean[1]
+      s<<','<<p.radial<<','<<p.tangent<<','<<p.depth<<','<<p.pitch<<','<<p.young;
+      if (run.shallow()) s<<','<<p.ratio;
+      s<<','<<bend.peak[0]<<','<<bend.peak[1]<<','<<bend.mean[0]<<','<<bend.mean[1]
        <<','<<bend.stress<<','<<bend.gap<<','<<bend.retained;
     }
     s<<','<<faults<<','<<valid<<'\n';
@@ -132,13 +136,16 @@ struct Result {
     return lift>=.00005 ? "temporary" : "slip";
   }
 };
-std::string columns(bool blades) {
+std::string columns(bool blades,bool shallow=false) {
   std::string header="plate,tool,experiment,case,nodes,dt_s,tip_n,heel_n,radial_n,vertical_n,peak_n,"
     "overlap_m,tracking_m,plate_steps,missed_steps,peak_lift_m,held_lift_m,retained_ms,slip_m,"
     "tip_gap_m,shaft_gap_m,rigid_time_s,rigid_pair,reaction_n,first_loss_ms,last_load_ms,"
     "peak_up_n,mean_up_n,peak_radial_n,";
-  if (blades) header+="radial_um,tangent_um,depth_um,pitch_deg,young_gpa,outer_bend_m,inner_bend_m,"
-                      "outer_hold_m,inner_hold_m,stress_pa,shape_gap_m,retained_ok,";
+  if (blades) {
+    header+="radial_um,tangent_um,depth_um,pitch_deg,young_gpa,";
+    if (shallow) header+="damping_ratio,";
+    header+="outer_bend_m,inner_bend_m,outer_hold_m,inner_hold_m,stress_pa,shape_gap_m,retained_ok,";
+  }
   return header+"faults,valid";
 }
 
@@ -257,13 +264,13 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Blades& blades,const
     if (run.lift() || k%ticks(.001)==0)
       trace<<t<<','<<f.tip<<','<<f.heel<<','<<f.radial<<','<<f.vertical<<','<<z<<','<<height
            <<','<<f.overlap<<'\n';
-    if (views && k<steps && k%ticks(.01)==0) {
+    if (views && (k<steps || run.shallow()) && k%ticks(.01)==0) {
       const double local=t-run.delay();
       const char* phase=local<.065?"ALIGN":local<.18?"PRESS":!run.lift()?"RELEASE":local<.30?"LIFT":"HOLD";
       if (run.clip() && (!run.lift() || local<.18)) phase=local<.15?"INSERT":"SEAT";
       views->save_extraction(m,d,frames/(std::to_string(k/ticks(.01))+".ppm"),
           run.plate,run.clip()?"clip":run.tool,run.experiment,phase,t,f.tip,f.heel,height,f.overlap,
-          run.blades()?bend:-1.);
+          run.blades()?bend:-1.,run.shallow() && k>=ticks(.30+run.delay())?r.slip:-1.);
     }
     path.update(t,f);
   }
@@ -331,9 +338,11 @@ double comparison(const Result& a,const Result& b) {
 void review(const fs::path& dir) {
   std::ifstream in(dir/"validation.csv");
   std::string line;
-  if (!std::getline(in,line) || (line!=columns(true) && line!=columns(false)))
+  if (!std::getline(in,line) || (line!=columns(true) && line!=columns(false) && line!=columns(true,true)))
     throw std::runtime_error("Incorrect trial schema");
-  const bool blades=line==columns(true);
+  const bool shallow=line==columns(true,true);
+  const bool blades=shallow || line==columns(true);
+  std::set<std::tuple<std::string,int,double>> seen;
   const std::array<std::string,8> modes={"nominal","nominal","nominal","half","clear","smooth","inward","outward"};
   std::vector<Result> rows;
   bool passed=true;
@@ -352,10 +361,15 @@ void review(const fs::path& dir) {
     if (blades) {
       Setting p;
       auto& b=r.bend;
-      if (!(fields>>p.radial>>p.tangent>>p.depth>>p.pitch>>p.young>>b.peak[0]>>b.peak[1]
+      if (c.shallow()!=shallow || !(fields>>p.radial>>p.tangent>>p.depth>>p.pitch>>p.young) ||
+          (shallow && !(fields>>p.ratio)) || !(fields>>b.peak[0]>>b.peak[1]
             >>b.mean[0]>>b.mean[1]>>b.stress>>b.gap>>b.retained) || p!=setting(c.mode) ||
-          !blade_case(c.experiment,i,c.mode,c.nodes,c.dt))
+          !(shallow ? shallow_case(c.experiment,c.mode,c.nodes,c.dt) :
+                      blade_case(c.experiment,i,c.mode,c.nodes,c.dt)))
         throw std::runtime_error("Incorrect blade sweep");
+      if (shallow && (!seen.emplace(c.mode,c.nodes,c.dt).second ||
+          (!i && (c.mode!=recorded_case(c.experiment) || c.nodes!=96 || c.dt!=50e-6))))
+        throw std::runtime_error("Duplicate or incorrect shallow trial");
     } else if (i>modes.size() ||
                c.mode!=(i<modes.size()?modes[i]:c.clip()?"shallow":c.hook()?"vertical":"outward") ||
                c.nodes!=((i==1 || (i==8 && !c.hook()))?192:96) || c.dt!=(i==2?25e-6:50e-6))
@@ -369,7 +383,8 @@ void review(const fs::path& dir) {
     rows.push_back(r);
     passed=passed && r.valid==1 && r.cap>0 && r.shaft>0 && !r.strikes && r.hit<0;
   }
-  if (in.bad() || rows.empty() || rows.size()!=(blades?blade_count(rows[0].run.experiment):
+  if (in.bad() || rows.empty() || rows.size()!=(shallow?shallow_count(rows[0].run.experiment):
+                                                 blades?blade_count(rows[0].run.experiment):
                                                  rows[0].run.lift()?9:6))
     throw std::runtime_error("Incomplete side-contact sweep");
   const auto& base=rows[0];
@@ -388,11 +403,36 @@ void review(const fs::path& dir) {
     if (std::isfinite(delta)) out<<delta;
     else out<<"null";
   };
-  emit("mesh",base,rows[1]);
-  emit("time",base,rows[2]);
-  emit("phase",rows[3],base);
-  if (blades) {
-    out<<",\"damping_ratio\":"<<Beam::damping_ratio;
+  if (shallow) {
+    out<<",\"recorded_case\":\""<<c.mode<<'"';
+    std::map<Grid,DepthRange> ranges;
+    double worst=0;
+    int flips=0;
+    for (const auto& r:rows) {
+      const auto p=setting(r.run.mode);
+      if (c.experiment!="damping")
+        ranges[{p.radial,r.run.nodes,r.run.dt}].add(-p.depth,r.valid,r.bend.retained);
+      for (const auto& ref:rows) {
+        if (!r.valid || !ref.valid || ref.run.mode!=r.run.mode) continue;
+        const bool mesh=r.run.dt==ref.run.dt && r.run.nodes<ref.run.nodes;
+        const bool step=r.run.nodes==ref.run.nodes && r.run.dt>ref.run.dt;
+        if (!mesh && !step) continue;
+        worst=std::max(worst,comparison(r,ref));
+        flips+=r.bend.retained!=ref.bend.retained;
+      }
+    }
+    passed=passed && worst<.1;
+    out<<",\"classification_changes\":"<<flips<<",\"max_change\":";
+    if (std::isfinite(worst)) out<<worst;
+    else out<<"null";
+    if (!ranges.empty()) write_brackets(out,ranges);
+  } else {
+    emit("mesh",base,rows[1]);
+    emit("time",base,rows[2]);
+    emit("phase",rows[3],base);
+  }
+  if (blades && !shallow) {
+    out<<",\"damping_ratio\":"<<setting(c.mode).ratio;
     if (c.experiment!="margin") {
       emit("fine_time",base,rows[9]);
       emit("finest_time",base,rows[10]);
@@ -402,6 +442,8 @@ void review(const fs::path& dir) {
       emit("outer_mesh",rows[15],rows[16]);
       emit("outer_time",rows[15],rows[17]);
     }
+  }
+  if (blades) {
     bool qualified=passed;
     for (const auto& r:rows) {
       if (r.run.clear() || r.run.mode=="smooth") {
@@ -435,7 +477,7 @@ void bench(const fs::path& tool) {
   std::unique_ptr<mjModel,decltype(&mj_deleteModel)> model(mj_compile(spec.get(),nullptr),mj_deleteModel);
   auto* m=model.get();
   if (!m || m->nv!=4) throw std::runtime_error("Invalid clip fixture");
-  Blades blades(m,200,"");
+  Blades blades(m,Setting{},"");
   std::unique_ptr<mjData,decltype(&mj_deleteData)> state(mj_makeData(m),mj_deleteData);
   auto* d=state.get();
   if (!d) throw std::runtime_error("Missing fixture state");
@@ -472,6 +514,7 @@ void bench(const fs::path& tool) {
 void test() {
   test_clearance();
   test_blade();
+  test_shallow();
   if (insertion_fraction(0,.45)!=0 || insertion_fraction(.46,.45)!=1 ||
       std::abs(insertion_fraction(.2275,.45)-.5)>1e-10)
     throw std::runtime_error("Bad insertion profile");
@@ -546,7 +589,9 @@ int main(int argc,char** argv) try {
       (trial.dt!=50e-6 && trial.dt!=25e-6 &&
        !(trial.blades() && (trial.dt==12.5e-6 || trial.dt==6.25e-6))))
     throw std::runtime_error("Wrong fixture");
-  Blades blades(m,trial.blades()?setting(mode).young:0);
+  if (trial.shallow() && !shallow_case(trial.experiment,mode,trial.nodes,trial.dt))
+    throw std::runtime_error("Invalid shallow trial");
+  Blades blades(m,trial.blades()?setting(mode):Setting{.young=0});
   Pads pads(m,trial.hook(),mode=="smooth",trial.clip());
   std::unique_ptr<mjData,decltype(&mj_deleteData)> d(mj_makeData(m),mj_deleteData);
   if (!d) throw std::runtime_error("No state");
@@ -554,7 +599,8 @@ int main(int argc,char** argv) try {
   const fs::path frames=record?argv[7]:"";
   std::unique_ptr<oring::ContactViews> views;
   if (record) {
-    if (mode!="nominal" || trial.nodes!=96 || trial.dt!=50e-6 || !fs::create_directory(frames))
+    if (mode!=recorded_case(trial.experiment) || trial.nodes!=96 || trial.dt!=50e-6 ||
+        !fs::create_directory(frames))
       throw std::runtime_error("Record the reference stroke first");
     views=std::make_unique<oring::ContactViews>(m);
   }
@@ -564,7 +610,7 @@ int main(int argc,char** argv) try {
     if (fs::exists(csv) || simulate(m,d.get(),pads,blades,trial,center,nullptr,frames)!=sample)
       throw std::runtime_error("Replay changed after reset");
     if (!(std::ofstream(dir/"trajectory.csv")<<sample.trace) ||
-        !(std::ofstream(csv)<<columns(trial.blades())<<'\n'))
+        !(std::ofstream(csv)<<columns(trial.blades(),trial.shallow())<<'\n'))
       throw std::runtime_error("Trace write failed");
   }
   if (!fs::exists(csv) || !(std::ofstream(csv,std::ios::app)<<sample.row))

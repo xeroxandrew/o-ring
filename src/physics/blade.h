@@ -8,7 +8,7 @@
 
 namespace oring::extraction {
 struct Setting {
-  double radial=0,tangent=0,depth=0,pitch=0,young=200;
+  double radial=0,tangent=0,depth=0,pitch=0,young=200,ratio=1;
   bool operator==(const Setting&) const = default;
 };
 
@@ -25,11 +25,27 @@ inline Setting setting(std::string_view mode) {
   if (mode=="steep") return {.pitch=.5};
   if (mode=="flat") return {.pitch=-.5};
   const double sign=mode.starts_with("out_")?1:mode.starts_with("in_")?-1:0;
-  const auto suffix=mode.substr(mode.find('_')+1);
+  const auto suffix=mode.substr(sign<0?3:sign>0?4:0);
   if (suffix=="low") return {25*sign,0,25};
   if (suffix=="high") return {25*sign,0,-25};
   if (suffix=="deep") return {50*sign,0,50};
   if (suffix=="raised") return {50*sign,0,-50};
+  if (suffix=="up35") return {50*sign,0,-35};
+  if (suffix=="up37p5") return {50*sign,0,-37.5};
+  if (suffix=="up40") return {50*sign,0,-40};
+  if (suffix=="up42p5") return {50*sign,0,-42.5};
+  if (suffix=="up45") return {50*sign,0,-45};
+  if (suffix=="up47p5") return {50*sign,0,-47.5};
+  // Compare damping at a near-limit seat and the worst observed offset.
+  if (suffix.starts_with("z") && sign>=0) {
+    Setting p{.radial=50*sign,.depth=sign?-50.:-40.};
+    if (suffix=="z03") p.ratio=.03;
+    else if (suffix=="z25") p.ratio=.25;
+    else if (suffix=="z50") p.ratio=.5;
+    else if (suffix=="z150") p.ratio=1.5;
+    else if (suffix!="z100") throw std::runtime_error("Unknown damping ratio");
+    return p;
+  }
   if (mode=="nominal" || mode=="half" || mode=="smooth" || mode=="clear") return {};
   throw std::runtime_error("Unknown placement");
 }
@@ -60,12 +76,10 @@ inline bool blade_case(std::string_view experiment,size_t i,std::string_view mod
 struct Beam {
   static constexpr double length=.00230,width=.00072,thick=.000076,arm=2*length/3;
   static constexpr double inertia=width*thick*thick*thick/12;
-  // Design target for a damped mounting. This is the critical damping
-  // of the unloaded mode, not a measured loss factor for steel.
-  static constexpr double damping_ratio=1.;
   static constexpr double modal_mass=7800*(width*thick*length*33/140+
       4*std::numbers::pi*70e-6*70e-6*70e-6/3);
-  double young;
+  // Fraction of critical damping of the unloaded first bending mode.
+  double young,damping_ratio=1.;
   double spring() const { return 3*young*1e9*inertia/(length*length*length); }
   double torque() const { return spring()*arm*arm; }
   double damping() const { return 2*damping_ratio*std::sqrt(spring()*modal_mass)*arm*arm; }
@@ -87,12 +101,12 @@ struct Blades {
   Beam beam;
   std::array<int,2> hinges{-1,-1};
 
-  Blades(mjModel* m,double young,const std::string& prefix="left_"):beam{young} {
+  Blades(mjModel* m,const Setting& p,const std::string& prefix="left_"):beam{p.young,p.ratio} {
     for (int i=0;i<2;++i) {
       const auto name=prefix+(i?"inner_bend":"outer_bend");
       const int j=hinges[i]=mj_name2id(m,mjOBJ_JOINT,name.c_str());
-      if (!young && j<0) continue;
-      if (j<0 || !young || m->jnt_type[j]!=mjJNT_HINGE || m->jnt_limited[j] ||
+      if (!p.young && j<0) continue;
+      if (j<0 || !p.young || m->jnt_type[j]!=mjJNT_HINGE || m->jnt_limited[j] ||
           std::abs(m->jnt_axis[3*j]-1)>1e-10 || m->opt.integrator!=mjINT_DISCRETE)
         throw std::runtime_error("Wrong blade model");
       m->jnt_stiffness[j]=beam.torque();
@@ -152,7 +166,10 @@ inline void test_blade() {
       std::abs(beam.stress(displacement)*1e-6-46.46)>.1 ||
       std::abs(Beam::allowance(displacement)*1e6-1.6)>.02 ||
       setting("in_low")!=Setting{-25,0,25} || setting("out_raised")!=Setting{50,0,-50} ||
-      setting("high")!=Setting{0,0,-25})
+      setting("high")!=Setting{0,0,-25} || setting("in_up42p5")!=Setting{-50,0,-42.5} ||
+      setting("out_z25")!=Setting{.radial=50,.depth=-50,.ratio=.25} ||
+      setting("z03")!=Setting{.depth=-40,.ratio=.03} ||
+      std::abs(Beam{200,.25}.damping()/beam.damping()-.25)>1e-12)
     throw std::runtime_error("Invalid beam or offset convention");
 }
 }  // namespace oring::extraction

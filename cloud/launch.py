@@ -16,6 +16,8 @@ import tempfile
 import warnings
 
 from cloud import artifacts
+from cloud.trials import SHALLOW
+from cloud.worker import worker_cores
 
 PRIVATE = Path(".private")
 LEDGER = PRIVATE / "ledger.jsonl"
@@ -23,10 +25,10 @@ SETTINGS = PRIVATE / "limits.json"
 VOLUME = PRIVATE / "volume.txt"
 RECORDINGS = PRIVATE / "recordings.jsonl"
 REPO = "xeroxandrew/o-ring"
+POSITIONING = ("tolerance", "margin", *SHALLOW)
+EXTRACTION = ("flank", "lift", "replay", "seat", "clasp", "bend", *POSITIONING)
 PHASE = {"reference": "reference", "station": "station", "contact": "station",
-         "flank": "extraction", "lift": "extraction", "replay": "extraction",
-         "seat": "extraction", "clasp": "extraction", "bend": "extraction",
-         "tolerance": "extraction", "margin": "extraction"}
+         **dict.fromkeys(EXTRACTION, "extraction")}
 
 
 class Blocked(Exception):
@@ -44,22 +46,26 @@ def amount(value):
     return value
 
 
-def estimate(cfg):
-    rate = 2 * amount(cfg["cpu_second"]) + 8 * amount(cfg["gib_second"])
+def estimate(cfg, experiment=None):
+    # A phase-wide estimate covers the widest sweep. Each reservation uses
+    # the actual experiment's worker limits.
+    cores = (max(map(worker_cores, EXTRACTION)) if experiment is None and cfg.get("phase") == "extraction"
+             else worker_cores(experiment))
+    rate = cores * amount(cfg["cpu_second"]) + 8 * amount(cfg["gib_second"])
     if rate <= 0:
         raise Blocked("Check pricing.")
     # Reserve separately for image builds, transfers, storage and platform restarts.
     return rate * 120, rate * (300 + 120 + 2) + amount(cfg["overhead_reserve"])
 
 
-def check(cfg, rows, metered, billed):
+def check(cfg, rows, metered, billed, experiment=None):
     if cfg["overage_checks_passed"] is not True or billed != 0:
         raise Blocked("Confirm provider overage protection and net charges.")
     expiry = datetime.fromisoformat(cfg["approved_until_utc"])
     if expiry <= datetime.now(UTC):
         raise Blocked("Recheck credits, provider limits and rates before continuing.")
     reserve = amount(cfg["per_run_reserve"])
-    if reserve < estimate(cfg)[1]:
+    if reserve < estimate(cfg, experiment)[1]:
         raise Blocked("Reservation below conservative estimate.")
     lifetime = [row for row in rows if row["event"] == "reserve"]
     phase = cfg.get("phase", "reference")
@@ -183,17 +189,17 @@ def launch(cfg, experiment, plate, tool, video_draft=None):
     elif video_draft is not None:
         raise Blocked("Only station runs produce release videos.")
     commit = current_source()
-    if experiment in ("lift", "replay", "clasp", "tolerance", "margin"):
+    if experiment in ("lift", "replay", "clasp", *POSITIONING):
         from cloud.gate import check_flanks
         try:
-            if experiment in ("tolerance", "margin"):
+            if experiment in POSITIONING:
                 check_flanks(commit, "bend")
             elif experiment == "clasp":
                 check_flanks(commit, "seat")
             else:
                 check_flanks(commit)
         except ValueError:
-            if experiment in ("tolerance", "margin"):
+            if experiment in POSITIONING:
                 raise Blocked("Verify qualified bend runs on A and B before testing positioning.") from None
             if experiment == "clasp":
                 raise Blocked("Verify passing seat runs on A and B before clasp.") from None
@@ -204,7 +210,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None):
     try:
         rows = [json.loads(line) for line in LEDGER.read_text().splitlines()] if LEDGER.exists() else []
         metered, billed, _, _ = usage()
-        reserved = check(cfg, rows, metered, billed)
+        reserved = check(cfg, rows, metered, billed, experiment)
         key = artifacts.new_id()
         volume = volume_name(create=True)
         app, job = make_job(volume, experiment)
@@ -308,7 +314,7 @@ def main():
     if args.cmd in {"verify", "fetch"}:
         return retrieve(args.artifact_id, getattr(args, "member", None))
     cfg = json.loads(SETTINGS.read_text(encoding="utf-8"))
-    expected, upper = estimate(cfg)
+    expected, upper = estimate(cfg, getattr(args, "experiment", None))
     print(f"Worker estimate {expected:.6f}, conservative planning estimate {upper:.6f}.")
     if args.cmd == "run":
         launch(cfg, args.experiment, args.plate, args.tool, args.video_draft)

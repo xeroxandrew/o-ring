@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from cloud import artifacts, launch
+from cloud.trials import SHALLOW
 
 
 class LaunchTests(unittest.TestCase):
@@ -29,6 +30,37 @@ class LaunchTests(unittest.TestCase):
             launch.check(self.cfg, rows * 2, 0, 0)
         with self.assertRaises(launch.Blocked):
             launch.check(self.cfg, [], Decimal("5000.01"), 0)
+
+    def test_estimate_matches_parallel_worker(self):
+        cfg = dict(self.cfg, phase="extraction")
+        self.assertEqual(launch.estimate(cfg), (1920, 6802))
+        for experiment in ("bend", "depth", "refine", "damping", "threshold"):
+            with self.subTest(experiment=experiment):
+                self.assertEqual(launch.estimate(cfg, experiment), (1920, 6802))
+                with self.assertRaisesRegex(launch.Blocked, "Reservation below"):
+                    launch.check(cfg, [], 0, 0, experiment)
+                self.assertEqual(launch.check(dict(cfg, per_run_reserve=6802), [], 0, 0, experiment), 6802)
+        self.assertEqual(launch.estimate(cfg, "margin"), (1200, 4270))
+        self.assertEqual(launch.check(cfg, [], 0, 0, "margin"), 5000)
+
+    def test_parallel_worker_limits(self):
+        from cloud.worker import make_job
+        sdk = Mock()
+        image = sdk.Image.debian_slim.return_value
+        for method in ("apt_install", "run_commands", "add_local_file", "env"):
+            getattr(image, method).return_value = image
+        with patch.dict("sys.modules", {"modal": sdk}):
+            for name in ("bend", "margin", *SHALLOW):
+                with self.subTest(experiment=name):
+                    app, _ = make_job("example", name)
+                    limits = app.function.call_args.kwargs
+                    self.assertEqual(limits["cpu"], (2, 2) if name == "margin" else (8, 8))
+                    self.assertEqual(limits["memory"], (8192, 8192))
+                    self.assertEqual(limits["max_containers"], 1)
+                    self.assertEqual(limits["retries"], 0)
+                    self.assertEqual(limits["timeout"], 300)
+                    self.assertEqual(limits["startup_timeout"], 120)
+                    self.assertEqual(limits["scaledown_window"], 2)
 
     def test_fail_closed(self):
         for change in (dict(overage_checks_passed=False), dict(max_runs=0),
@@ -71,6 +103,24 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(extraction_cases("margin", "hook"),
                          baseline + [(96, 50, name) for name in margin] + [(192, 50, "outward"), (96, 25, "outward")])
 
+    def test_shallow_recordings_and_refinements(self):
+        from cloud.trials import extraction_cases
+        runs = {name: extraction_cases(name, "hook") for name in SHALLOW}
+        for name, mode in (("depth", "out_raised"), ("refine", "raised"),
+                           ("threshold", "in_raised"), ("damping", "z50")):
+            with self.subTest(experiment=name):
+                self.assertEqual(runs[name][0], (96, 50, mode))
+                self.assertEqual(len(runs[name]), len(set(runs[name])))
+        for case in ("raised", "in_raised", "out_raised"):
+            self.assertIn((192, 50, case), runs["depth"])
+            self.assertIn((192, 25, case), runs["depth"])
+            for step in (25, 12.5):
+                self.assertIn((96, step, case), runs["refine"])
+            self.assertIn((96, 6.25, case), runs["threshold"])
+        for mode in ("z03", "z25", "z50", "z100", "z150"):
+            self.assertIn((96, 6.25, mode), runs["damping"])
+            self.assertIn((96, 12.5, "out_" + mode), runs["damping"])
+
     @patch("cloud.launch.draft_id")
     def test_extraction_requires_separate_allocation_and_supported_geometry(self, draft):
         for phase, experiment, plate, tool in (
@@ -87,6 +137,11 @@ class LaunchTests(unittest.TestCase):
         ):
             with self.subTest(experiment=experiment, phase=phase, plate=plate), self.assertRaises(launch.Blocked):
                 launch.launch(dict(self.cfg, phase=phase), experiment, plate, tool, "station-example")
+        for experiment in SHALLOW:
+            for phase, plate, tool in (("station", "A", "hook"), ("extraction", "C", "hook"),
+                                       ("extraction", "B", "probe")):
+                with self.subTest(experiment=experiment, phase=phase, plate=plate), self.assertRaises(launch.Blocked):
+                    launch.launch(dict(self.cfg, phase=phase), experiment, plate, tool, "station-example")
         draft.assert_not_called()
 
     @patch("cloud.launch.usage")
@@ -94,7 +149,7 @@ class LaunchTests(unittest.TestCase):
     @patch("cloud.launch.draft_id", return_value=42)
     @patch("cloud.gate.check_flanks", side_effect=ValueError("private detail"))
     def test_positioning_requires_bend_before_reservation(self, gate, draft, source, usage):
-        for experiment in ("tolerance", "margin"):
+        for experiment in ("tolerance", "margin", *SHALLOW):
             with self.subTest(experiment=experiment), self.assertRaisesRegex(launch.Blocked, "qualified bend"):
                 launch.launch(dict(self.cfg, phase="extraction"), experiment, "B", "hook", "station-example")
             gate.assert_called_once_with(source.return_value, "bend")
@@ -104,7 +159,7 @@ class LaunchTests(unittest.TestCase):
     def test_blade_trials_require_linked_recordings(self):
         with tempfile.TemporaryDirectory() as root:
             video = dict(tag="station-blades", sha256="a"*64, size_bytes=321)
-            for experiment in ("bend", "tolerance", "margin"):
+            for experiment in ("bend", "tolerance", "margin", *SHALLOW):
                 with self.subTest(experiment=experiment):
                     key = artifacts.new_id()
                     path = Path(root) / key

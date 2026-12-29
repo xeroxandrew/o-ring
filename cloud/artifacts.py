@@ -80,9 +80,30 @@ _MARGIN = {
     "name": "YAM clip clearance",
     "description": "Measure clearance at the limits of clip positioning.",
 }
+_DEPTH = {
+    **_LINKED,
+    "name": "YAM shallow insertion",
+    "description": "Compare shallow seating at three radial offsets on two ring meshes.",
+}
+_REFINE = {
+    **_LINKED,
+    "name": "YAM shallow insertion refinement",
+    "description": "Repeat shallow seating with finer timesteps.",
+}
+_DAMPING = {
+    **_LINKED,
+    "name": "YAM blade damping",
+    "description": "Check sensitivity to damping in the blade mounts.",
+}
+_THRESHOLD = {
+    **_LINKED,
+    "name": "YAM retention threshold",
+    "description": "Check retention near the shallow seating limit.",
+}
 _RECORDINGS = {"contact": _CONTACT, "flank": _FLANK, "lift": _LIFT, "replay": _REPLAY,
                "seat": _SEAT, "clasp": _CLASP, "bend": _BEND,
-               "tolerance": _TOLERANCE, "margin": _MARGIN}
+               "tolerance": _TOLERANCE, "margin": _MARGIN,
+               "depth": _DEPTH, "refine": _REFINE, "damping": _DAMPING, "threshold": _THRESHOLD}
 MEMBERS = sorted(_STATION_FILES | _CONTACT_FILES | {"views.mp4"})
 
 
