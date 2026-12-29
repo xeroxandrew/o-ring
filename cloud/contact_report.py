@@ -10,8 +10,10 @@ from cloud.station_report import _numbers, _policy, _rows, player
 
 
 TRACE = "time_s,normal_n,tangent_n,tip_y_m,ring_y_m,deflection_m,overlap_m,tracking_m".split(",")
-CONTACT = ("plate,tool,case,nodes,dt_s,pitch_deg,contact_ms,plate_steps,hold_n,slide_n,drag_n,"
-           "slip_m,peak_deflection_m,residual_m,overlap_m,peak_strain,tracking_m,valid").split(",")
+_LEGACY_CONTACT = ("plate,tool,case,nodes,dt_s,pitch_deg,contact_ms,plate_steps,hold_n,slide_n,drag_n,"
+                   "slip_m,peak_deflection_m,residual_m,overlap_m,peak_strain,tracking_m,valid").split(",")
+CONTACT = _LEGACY_CONTACT[:-1] + ["first_gap_ms", "hold_missed_steps", "slide_missed_steps",
+                                  "last_load_ms", "after_steps", "max_patches", "valid"]
 FRICTION = ("plate,nodes,dt_s,mu,drive_g,travel_m,end_speed_m_s,residual_speed_m_s,"
             "resistance_g,peak_penetration_m,valid").split(",")
 SQUEEZE = ("plate,nodes,dt_s,force_n,peak_reduction_m,hold_reduction_m,hold_span_m,"
@@ -26,6 +28,9 @@ _COLUMNS = {
     "slip_m": ("Relative Y<br>µm", 1e6), "peak_deflection_m": ("Deflection<br>µm", 1e6),
     "residual_m": ("Residual<br>µm", 1e6), "overlap_m": ("Overlap<br>µm", 1e6),
     "peak_strain": ("Strain<br>%", 100), "tracking_m": ("Tip error<br>µm", 1e6),
+    "first_gap_ms": ("First gap<br>ms", 1), "hold_missed_steps": ("Hold gaps<br>steps", 1),
+    "slide_missed_steps": ("Slide gaps<br>steps", 1), "last_load_ms": ("Last load<br>ms", 1),
+    "after_steps": ("After withdrawal<br>steps", 1), "max_patches": ("Peak patches", 1),
     "mu": ("Friction<br>µ", 1), "drive_g": ("Drive<br>g", 1), "travel_m": ("Travel<br>µm", 1e6),
     "end_speed_m_s": ("End drive<br>mm/s", 1e3), "residual_speed_m_s": ("End coast<br>mm/s", 1e3),
     "resistance_g": ("Resistance<br>g", 1), "peak_penetration_m": ("Penetration<br>µm", 1e6),
@@ -41,11 +46,17 @@ def _cell(key, value):
         if value not in ("nominal", "half", "angle", "smooth", "clear"):
             raise ValueError("Unknown contact case")
         return value
-    if key in ("nodes", "wall_steps", "plate_steps"):
+    if key in ("nodes", "max_patches") or key.endswith("_steps"):
         if not value.isascii() or not value.isdigit():
             raise ValueError("Invalid count")
         return str(int(value))
     number, = _numbers([value])
+    if key in ("first_gap_ms", "last_load_ms"):
+        if number == -1:
+            return "—"
+        if not 0 <= number <= 320:
+            raise ValueError("Invalid contact time")
+        return f"{number:.3f}"
     return f"{number * _COLUMNS[key][1]:.4g}"
 
 
@@ -104,7 +115,19 @@ def _review(summary):
     return (f"<h2>Numerical screen · {status}</h2><p>{checks['failed_rows']} of 39 trials failed. "
             f"Maximum changes were {values[0]} on mesh refinement, {values[1]} on timestep "
             f"refinement and {values[2]} after rotating the ring by half an edge. "
-            "The limit is 10% for each comparison.</p>")
+            "Each change must be below 10%.</p>")
+
+
+def _contact(path, plate, tool):
+    with path.open(encoding="utf-8") as source:
+        if source.readline().rstrip() == ",".join(_LEGACY_CONTACT):
+            return _table(path, _LEGACY_CONTACT, plate, tool)
+    note = """<p>A gap is a hold or slide step with at most 0.1 µN of total normal force.
+The clearance pass expects no load. Peak patches shows the maximum number of simultaneous
+contacts above 0.1 µN each.
+After withdrawal counts loaded samples from 300 through 320 ms, including the endpoint.
+A dash means no gap or no load.</p>"""
+    return note + _table(path, CONTACT, plate, tool)
 
 
 def render_report(run: Path, tag: str) -> Path:
@@ -124,7 +147,7 @@ def render_report(run: Path, tag: str) -> Path:
         replay="identical" if summary["replay_identical"] else "mismatch",
         force=_plot(trace, "Force · mN", ("Normal", "Tangential"), 1, 1e3),
         motion=_plot(trace, "Distance · µm", ("Deflection", "Overlap"), 5, 1e6),
-        contact=_table(run / "contact.csv", CONTACT, plate, tool),
+        contact=_contact(run / "contact.csv", plate, tool),
         friction=_table(run / "friction.csv", FRICTION, plate, tool),
         squeeze=_table(run / "squeeze.csv", SQUEEZE, plate, tool))
     output = run / "report.html"

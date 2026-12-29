@@ -8,8 +8,11 @@
 
 namespace fs = std::filesystem;
 namespace {
+constexpr double load_threshold = 1e-7;  // N
+
 struct Load {
   double normal = 0, tangent = 0, overlap = 0;
+  int patches = 0;
   bool strike = false;
 };
 
@@ -42,6 +45,7 @@ Load measure(const mjModel* m, const mjData* d, int tool, int plate, bool smooth
     // Sum magnitudes at the active patches. This is not a wrist wrench.
     load.normal += f[0];
     load.tangent += drag;
+    load.patches += f[0] > load_threshold;
   }
   return load;
 }
@@ -72,7 +76,9 @@ Sample simulate(const mjModel* m, mjData* d, const Trial& run, const fs::path& f
   if (half != (run.mode=="half")) throw std::runtime_error("Wrong mesh alignment");
   double peak = 0, overlap = 0, strain = 0, tracking = 0, deflection = 0;
   double hold = 0, slide = 0, drag = 0, slip = 0;
-  int hits = 0, contact = 0, holding = 0, sliding = 0, after = 0;
+  int hits = 0, contact = 0, after = 0, max_patches = 0;
+  int hold_missed = 0, slide_missed = 0;
+  double first_gap_ms = -1, last_load_ms = -1;
   std::ostringstream trace;
   trace << std::setprecision(17)
         << "time_s,normal_n,tangent_n,tip_y_m,ring_y_m,deflection_m,overlap_m,tracking_m\n";
@@ -98,7 +104,9 @@ Sample simulate(const mjModel* m, mjData* d, const Trial& run, const fs::path& f
     if (!std::isfinite(error)) throw std::runtime_error("Nonfinite tracking error");
     tracking = std::max(error,tracking);
     overlap = std::max(overlap,load.overlap);
-    const bool active = load.normal > 1e-7;
+    const bool active = load.normal > load_threshold;
+    max_patches = std::max(max_patches,load.patches);
+    if (active) last_load_ms = t*1000;
     hits += load.strike;
     if (k < steps) contact += active;
     if (k >= ticks(.30)) after += active;
@@ -119,12 +127,14 @@ Sample simulate(const mjModel* m, mjData* d, const Trial& run, const fs::path& f
     const double y = half ? .5*(marker[-3]+marker[0]) : *marker;
     if (k == ticks(.14)) slip = y-tip[1];
     if (k == ticks(.20)) slip += tip[1]-y;
+    const bool missed = run.mode!="clear" && !active;
+    if (missed && first_gap_ms<0 && k >= ticks(.12) && k < ticks(.20)) first_gap_ms = t*1000;
     if (k >= ticks(.12) && k < ticks(.14)) {
-      holding += active;
+      hold_missed += missed;
       hold += load.normal;
     }
     if (k >= ticks(.14) && k < ticks(.20)) {
-      sliding += active;
+      slide_missed += missed;
       slide += load.normal;
       drag += load.tangent;
     }
@@ -139,14 +149,16 @@ Sample simulate(const mjModel* m, mjData* d, const Trial& run, const fs::path& f
   slide /= ticks(.06);
   drag /= ticks(.06);
   const bool expected = run.mode=="clear" ? contact==0 :
-      (holding==ticks(.02) && sliding==ticks(.06) && hold>1e-4 && slide>1e-4 &&
+      (!hold_missed && !slide_missed && hold>1e-4 && slide>1e-4 &&
        (run.mode=="smooth" ? drag<1e-8 : drag>1e-5));
   const bool valid = expected && !after && !hits && overlap<5e-6 && strain<.05 && tracking<.00015;
   std::ostringstream row;
   row << std::setprecision(15) << run.plate << ',' << run.tool << ',' << run.mode << ','
       << nodes << ',' << dt << ',' << run.pitch << ',' << contact*dt*1000 << ',' << hits
       << ',' << hold << ',' << slide << ',' << drag << ',' << slip << ',' << peak << ','
-      << deflection << ',' << overlap << ',' << strain << ',' << tracking << ',' << valid << '\n';
+      << deflection << ',' << overlap << ',' << strain << ',' << tracking << ','
+      << first_gap_ms << ',' << hold_missed << ',' << slide_missed << ',' << last_load_ms << ','
+      << after << ',' << max_patches << ',' << valid << '\n';
   return {row.str(),trace.str(),valid};
 }
 
@@ -218,7 +230,8 @@ int main(int argc,char** argv) try {
   const auto csv=root/"contact.csv";
   if (!fs::exists(csv))
     write(csv,"plate,tool,case,nodes,dt_s,pitch_deg,contact_ms,plate_steps,hold_n,slide_n,drag_n,"
-              "slip_m,peak_deflection_m,residual_m,overlap_m,peak_strain,tracking_m,valid\n");
+              "slip_m,peak_deflection_m,residual_m,overlap_m,peak_strain,tracking_m,first_gap_ms,"
+              "hold_missed_steps,slide_missed_steps,last_load_ms,after_steps,max_patches,valid\n");
   write(csv,result.row,true);
   return 0;
 } catch (const std::exception& e) {

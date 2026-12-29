@@ -19,7 +19,8 @@ class ContactReportTests(unittest.TestCase):
                             timestep_s=.00005, replay_identical=True, private="omit me")
         self.trace = [[i/1000, 0, 0, 0, 0, 0, 0, 0] for i in range(321)]
         self.contact = ["B", "probe", "nominal", 96, .00005, 45, 100, 0, .0024, .001,
-                        .0003, -.000022, .00012, .00001, .000003, .014, .000007, 1]
+                        .0003, -.000022, .00012, .00001, .000003, .014, .000007,
+                        -1, 0, 0, 215.75, 0, 2, 1]
         self.friction = ["B", 48, .0001, .45, .8, .00065, .068, .001, .45, .000002, 1]
         self.squeeze = ["B", 192, .000025, .012, .0002, .00019, .000001, -.000002, .01, 7, 0, 0, 1]
         self.tables = dict(trajectory=[TRACE, *self.trace], contact=[CONTACT, self.contact],
@@ -39,6 +40,20 @@ class ContactReportTests(unittest.TestCase):
         self.assertIn("Numerical screen · Failed", page)
         self.assertIn("13.00% on mesh", page)
         self.assertIn("undefined on timestep", page)
+
+    def test_gaps_are_distinct_from_late_loading(self):
+        self.assertIn("<td>—</td><td>0</td><td>0</td><td>215.750</td>", self.render())
+        self.contact[-7:] = [130.025, 3, 5, 300.05, 2, 4, 0]
+        page = self.render()
+        self.assertIn("<td>130.025</td><td>3</td><td>5</td><td>300.050</td><td>2</td><td>4</td>", page)
+        self.assertIn("First gap", page)
+        self.assertIn("After withdrawal", page)
+
+    def test_legacy_contact_table_has_no_inferred_gaps(self):
+        self.tables["contact"] = [[*row[:-7], row[-1]] for row in self.tables["contact"]]
+        page = self.render()
+        self.assertIn("Contact<br>ms", page)
+        self.assertNotIn("First gap", page)
 
     def test_github_player_and_charts(self):
         self.trace[160][1:3] = [.003, -.001]
@@ -75,6 +90,7 @@ class ContactReportTests(unittest.TestCase):
         for obj, key, bad in ((self.summary, "plate", "C"), (self.summary, "tool", "<script>"),
                               (self.summary, "duration_s", 1.6), (self.summary, "replay_identical", 1),
                               (self.contact, 1, "hook"), (self.contact, 2, "<script>"),
+                              (self.contact, -7, -2), (self.contact, -6, 3.5), (self.contact, -2, -1),
                               (self.friction, -1, "true"), (self.squeeze, 0, "A"),
                               (self.squeeze, -2, "inf"), (self.trace[100], 0, .099),
                               (self.trace[5], 7, "nan")):

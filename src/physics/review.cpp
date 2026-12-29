@@ -87,8 +87,9 @@ struct Review {
       Metrics values;
       for (std::size_t i = contact ? 3 : 1; i < labels.size(); ++i) {
         double x = number(fields[i]);
-        if (labels[i].ends_with("_steps") && (x < 0 || std::floor(x) != x))
-          throw std::runtime_error("Invalid step count");
+        if ((labels[i].ends_with("_steps") || labels[i] == "max_patches") &&
+            (x < 0 || std::floor(x) != x))
+          throw std::runtime_error("Invalid count");
         values.emplace(labels[i], x);
       }
       const Grid grid{values.at("nodes"), values.at("dt_s")};
@@ -96,6 +97,15 @@ struct Review {
       if (values.contains("mu")) trial = {grid, "friction", values.at("mu"), values.at("drive_g")};
       if (values.contains("force_n")) trial = {grid, "squeeze", values.at("force_n")};
       if (!missing.erase(trial)) throw std::runtime_error("Duplicate or unexpected trial");
+      if (contact) {
+        const bool missed = values.at("hold_missed_steps") || values.at("slide_missed_steps");
+        const double gap = values.at("first_gap_ms"), last = values.at("last_load_ms");
+        if ((missed ? gap < 120 || gap >= 200 : gap != -1) ||
+            (last != -1 && (last < 0 || last > 320)) ||
+            (last >= 300) != (values.at("after_steps") > 0) ||
+            (fields.back() == "1" && (missed || last >= 300)))
+          throw std::runtime_error("Inconsistent contact diagnostics");
+      }
       failed += fields.back() == "0";
       rows.emplace(trial, std::move(values));
     }
@@ -104,6 +114,10 @@ struct Review {
 };
 
 using Change = std::optional<double>;
+
+bool converged(Change value) {
+  return value && *value < .1;
+}
 
 // Relative to the refined run, or the unshifted run for the half-step trial.
 Change change(const Review& run, const Trial& trial, Grid reference) {
@@ -125,6 +139,8 @@ Change change(const Review& run, const Trial& trial, Grid reference) {
 }
 
 void test() {
+  if (converged(.1) || converged(std::nullopt) || !converged(.099))
+    throw std::runtime_error("Expected a defined change strictly below 10 percent");
   Review r;
   const Trial base{center, "nominal"}, half{center, "half"}, fine{finer_mesh, "nominal"};
   for (auto trial : {base, half, fine})
@@ -150,7 +166,8 @@ int main(int argc, char** argv) try {
   }
   Review run;
   run.read(dir / "contact.csv", "plate,tool,case,nodes,dt_s,pitch_deg,contact_ms,plate_steps,"
-           "hold_n,slide_n,drag_n,slip_m,peak_deflection_m,residual_m,overlap_m,peak_strain,tracking_m,valid");
+           "hold_n,slide_n,drag_n,slip_m,peak_deflection_m,residual_m,overlap_m,peak_strain,tracking_m,"
+           "first_gap_ms,hold_missed_steps,slide_missed_steps,last_load_ms,after_steps,max_patches,valid");
   run.read(dir / "squeeze.csv", "plate,nodes,dt_s,force_n,peak_reduction_m,hold_reduction_m,hold_span_m,"
            "residual_reduction_m,peak_strain,wall_steps,floor_penetration_m,wall_penetration_m,valid");
   run.read(dir / "friction.csv", "plate,nodes,dt_s,mu,drive_g,travel_m,end_speed_m_s,residual_speed_m_s,"
@@ -159,7 +176,7 @@ int main(int argc, char** argv) try {
   const auto mesh = change(run, {center, "nominal"}, finer_mesh);
   const auto time = change(run, {center, "nominal"}, finer_time);
   const auto phase = change(run, {center, "half"}, center);
-  const bool passed = !run.failed && mesh && time && phase && *mesh <= .1 && *time <= .1 && *phase <= .1;
+  const bool passed = !run.failed && converged(mesh) && converged(time) && converged(phase);
   std::cout << std::boolalpha << std::setprecision(17)
             << "{\"passed\":" << passed << ",\"failed_rows\":" << run.failed;
   auto emit = [](const char* key, Change value) {
