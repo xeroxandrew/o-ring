@@ -9,25 +9,29 @@ MODELS = Path(__file__).resolve().parents[1] / "models"
 
 
 def _receiver(opposed=False):
-    """Use a straight opposed picker for peeling or an offset rail for handoff."""
+    """Keep the right wrist clear with a rigid offset rail on a 55 degree wrist."""
     tool = ET.parse(MODELS / "tools" / "blade.xml").getroot()
     frame = tool.find("frame")
     for geom in frame.iter("geom"):
         geom.set("rgba", ".14 .68 .72 1" if geom.get("type") != "sphere" else ".9 .29 .2 1")
-    if opposed:
-        return tool
     tool.remove(frame)
-    # A dogleg connects the wrist shaft to the offset rail. The right arm
-    # faces the other way, so the rail also needs a half turn about its Z.
     stem, neck = tool.findall("geom[@type='capsule']")
-    # Extend 110 mm horizontally at this pitch to separate the two
-    # link 4 housings without changing the distal pad positions.
-    stem.set("fromto", "0 0 .0935 -.0054570657 .0901067249 .238093408")
-    neck.set("fromto", "-.0054570657 .0901067249 .238093408 -.0054570657 .0936917249 .249973408")
-    elbow = ET.SubElement(tool, "frame", pos="-.0054570657 .0901067249 .255093408",
-                          axisangle="1 0 0 .6108652381980153")
+    # The opposed site is 27.4345 mm closer to the right base. Shorten
+    # the 110 mm extension by that amount to preserve the wrist approach.
+    if opposed:
+        joint = "0 .067633680 .222357613"
+        end = "0 .071218680 .234237613"
+        rail = "0 .067633680 .239357613"
+    else:
+        joint = "-.0054570657 .0901067249 .238093408"
+        end = "-.0054570657 .0936917249 .249973408"
+        rail = "-.0054570657 .0901067249 .255093408"
+    stem.set("fromto", "0 0 .0935 " + joint)
+    neck.set("fromto", joint + " " + end)
+    elbow = ET.SubElement(tool, "frame", pos=rail, axisangle="1 0 0 .6108652381980153")
     frame.attrib.clear()
-    frame.set("axisangle", "0 0 1 -2.748893571891069")
+    if not opposed:
+        frame.set("axisangle", "0 0 1 -2.748893571891069")
     elbow.append(frame)
     return tool
 

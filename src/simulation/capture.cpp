@@ -104,7 +104,7 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
                 bool record,oring::ContactViews* views,const fs::path& frames) {
   mj_resetData(m,d);
   oring::ContactDrive arm(m,d,s.center+section,79,false,[&](double t){return s.picker(t);},
-                        .30,[&](double t){return s.receiver(t);},s.run.peel()?79:55);
+                        .30,[&](double t){return s.receiver(t);},55);
   left.check_pose(m,d);
   right.check_pose(m,d);
   if ((std::abs(d->flexvert_xpos[3*(s.run.nodes/2)+1])>1e-9)!=s.run.half())
