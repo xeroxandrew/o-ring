@@ -12,9 +12,9 @@ Start with the [C++20 lift trial](src/simulation/extraction.cpp). It drives a [m
 
 Both grooves are 4 mm wide. Cut the second groove half a millimeter deeper and the hook has 60% less rubber above the surface.
 
-[A · hook (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-retention/hook-a-2777ab6833cb.mp4) · [B · hook (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-retention/hook-b-b2e1cbf004f6.mp4) · [A · probe (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-retention/probe-a-d22eb6f4a219.mp4) · [B · probe (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-retention/probe-b-ce7a2929fe36.mp4)
+[A · passive hook (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/hook-a-1cd0403e41e7.mp4) · [B · passive hook (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/hook-b-dce198f09b21.mp4) · [A · inward roll (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/hook-a-8c0e01d1f525.mp4) · [B · probe (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/probe-b-45a1a50030e5.mp4)
 
-The rounded hook and straight probe both engaged the ring, then slipped as the arm rose. Neither held the ring on A or B. One outward probe trial on B triggered unintended contact. [Measurements and recordings](STATUS.md#scripted-lift-and-retention).
+A [passive opposing finger](models/tools/clip.xml) held the ring on both plates for 100 ms in simulation. The original hook still slipped after rolling inward. A steeper probe cleared the rim on B. We stopped before second-arm capture. [Measurements and recordings](STATUS.md#loaded-rise).
 
 ## Run the station
 

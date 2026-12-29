@@ -82,6 +82,26 @@ Track the highest centerline point of the original 60° material arc near the pi
 
 Stop before second-arm capture if the picker cannot retain the ring. Keep C out of all trials.
 
+### Probe clearance
+
+Check the probe at 83° pitch. Use `replay` to reproduce the former 79° approach. Both runs repeat the 50 µm outward offset at 96 and 192 nodes. The [clearance check](src/physics/clearance.h) compares each tool part with the floor, cylindrical island and 128 faces of the rim. The tip is the spherical end cap. The shaft measurement covers the full capsule, including that cap. On the rounded hook, it includes the heel, bridge and stem. A capsule encloses the distant holder.
+
+Distances are lower bounds. Between samples, assume linear motion of the capsule endpoints or box vertices. If the end gaps are `a` and `b` and the greatest point displacement is bounded by `d`, the swept gap is at least `(a + b − d) / 2`. Use the smallest bound over the stroke. Nonpositive clearance or any active rigid contact fails the trial. Record the first pair, time and magnitude of its solver reaction separately from force on the ring.
+
+### Inward roll
+
+The [roll](src/robotics/roll.h) keeps the 120 ms rise profile. Follow the unloaded circular cross section for the first 120 µm of rise and ease out over the next 240 µm. For the first 35 ms of ascent, trim the radial position toward 6 mN of inward force. Limit the correction to 40 µm and 2 mm/s. The force is measured, so the target can be exceeded. The `vertical` control uses the same preload and height profile with no inward motion.
+
+Measure first loss of load and last contact from the start of the trial. A gap between them means the tool touched the ring again. Take the peak and mean signed upward force across the entire rise, including unloaded steps. For the radial peak include the hold too.
+
+### Passive opposing finger
+
+The [clip](models/tools/clip.xml) puts a 70 µm radius pad on either side of the cross section. Each finger slides against a 51 N/m spring and a 0.18 N·s/m damper. The drive commands only the arm. Contact spreads the pads from their 3.12 mm rest spacing. The springs push them back toward the center after they pass the equator. Treat the 76 µm blades as rigid. Their bending and manufacturing tolerances remain untested.
+
+From 5 to 150 ms, lower the pad centers from 1.06 mm above the ring centerline to 0.18 mm below it. Reject early rise of 0.5 mm, slide limits, blade contact with the ring or nonpositive swept clearance. Use the same overlap, tracking, strain and separate minimum pad-load limits as the fixed hook. Require net radial force below 15% of combined normal load. The opposing forces can cancel, so normalize the changes in net radial and vertical components by the combined reference load. Compare each pad against its own reference.
+
+Check seating on both plates through 260 ms. Only then test the same 1.5 mm rise and 100 ms hold. Count a sample as loaded only when both pads exceed 0.1 µN. Repeat with no tool friction, a clear pass, a 50 µm radial shift in each direction and a shallow stroke that stops at the equator. For retained lifts, compare held height and mean upward force under refinement too. Limit slip differences to 10 µm, one tenth of the slip allowance.
+
 ## Planned extraction trial
 
 Reset from a recorded seed and let the ring settle. Move the left tool into the groove, lift and hold for a fixed interval. Measure slip. Close the right gripper on the loop, transfer tension gradually and peel the remaining circumference free. Release over the tray. Withdraw the tools, inspect the groove and compare the decision with simulator truth. Bound retries and flag uncertain cases for human review.

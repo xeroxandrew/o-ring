@@ -1,8 +1,76 @@
 # Results
 
+## Loaded rise
+
+A [passive opposing finger](models/tools/clip.xml) held the ring on both plates for 100 ms in simulation. The original hook still slipped after rolling inward. A steeper probe cleared the rim on B. We stopped before second-arm capture.
+
+### How the clip held the ring
+
+The [two sliding pads](PLAN.md#passive-opposing-finger) straddle the ring as the wrist descends. The arm seats them 180 µm below the equator, where the springs push them inward. The arm then commands a 1.5 mm lift over 120 ms. Both pads must stay loaded and the local ring rise must remain at least 0.5 mm for the entire 100 ms hold. Slip relative to the tool must stay within 100 µm.
+
+| Plate | Peak rise (mm) | Minimum held (mm) | Slip (µm) | Hold (ms) | Mean upward (mN) | Mesh | Step | Rotation |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1.430 | 1.349 | 79.52 | 100 | 4.616 | 0.90% | 1.95% | 1.52% |
+| B | 1.430 | 1.349 | 79.52 | 100 | 4.616 | 0.90% | 1.95% | 1.52% |
+
+On both plates, the 180 µm seat passed with 96 and 192 nodes, a 25 µs step, a half-edge rotation and both 50 µm radial offsets. Across those 12 trials the minimum held rise was 1.345 mm and maximum slip was 81.47 µm. Both pads stayed loaded from the start of the lift through the hold. No blade, plate or slide-limit contact aided the lift.
+
+The clear pass missed. Removing tool friction eliminated the lift. Stopping at the equator left about 167 µm of slip. On A, inserting 100 µm below center gave 122 µm of slip. Deeper seats at 260 and 380 µm failed the frictionless seating control before lift testing. Both runs registered contact outside the two pads.
+
+All 16 recorded trials reproduced after reset and passed 13 CTests. The model assumes rigid 76 µm blades and a rod with a fixed cross section. In the final clip trials the smallest swept clearance was 15.51 µm on B with the clip shifted 50 µm outward. Check blade flex and positioning tolerances before relying on that margin in hardware.
+
+### Fixed hook
+
+The [inward roll](PLAN.md#inward-roll) extended contact intermittently. Its mean force on the ring still pointed down. Every fixed-hook stroke lost the ring. The largest loaded rise across the two sweeps was below 0.1 µm, far below the 5 µm contact tolerance.
+
+| Plate | Stroke | First loss (ms) | Last load (ms) | Peak upward (mN) | Mean upward (mN) | Peak radial (mN) |
+|---|---|---:|---:|---:|---:|---:|
+| A | Vertical | 6.80 | 10.30 | 0.358 | −0.0667 | 4.86 |
+| A | Roll | 10.20 | 33.70 | 0.485 | −0.0272 | 8.67 |
+| B | Vertical | 6.80 | 10.20 | 0.358 | −0.0667 | 4.86 |
+| B | Roll | 8.75 | 33.15 | 0.496 | −0.0268 | 8.82 |
+
+Times here start at lift onset. Subtract 180 ms from the timestamps in `validation.csv`. The 96-node trial samples every 50 µs. Refining to 192 nodes moved first loss to 8.35 ms on A and 10.00 ms on B. All 18 cases passed the contact checks.
+
+### Probe clearance
+
+At 79°, the probe shaft struck `rim_63` on B at 41.95 ms. The [original failure](https://github.com/xeroxandrew/o-ring/issues/13) reproduced on both meshes. The first active pair was `left_terminal+rim_63`. The table gives the minimum swept clearance for the 50 µm outward offset. Reactions are the magnitude of the force at the first rigid contact.
+
+| Plate | Pitch | Nodes | Tip (µm) | Shaft (µm) | Reaction (N) |
+|---|---:|---:|---:|---:|---:|
+| B | 79° | 96 | 98.85 | −0.26 | 7.79 |
+| B | 79° | 192 | 98.85 | −0.26 | 7.74 |
+| B | 83° | 96 / 192 | 98.75 | 24.14 | 0 |
+| A | 83° | 96 / 192 | 98.75 | 85.06 | 0 |
+
+The [steeper approach](PLAN.md#probe-clearance) passed all 18 cases and kept the same tool geometry. The probe still slipped. Both [flank sweeps](PLAN.md#side-contact) passed first, with less than 0.65% change in the forces under refinement.
+
+### Recordings
+
+Each [recording](https://github.com/xeroxandrew/o-ring/releases/tag/station-roll) shows the nominal 96-node trial at one fifth speed. The offset strikes and matched controls are in the [trial tables](ARTIFACTS.md#open-a-private-report).
+
+| Video | Source |
+|---|---|
+| [A · flank](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/hook-a-cfbfa84a3e81.mp4) | [89ec163](https://github.com/xeroxandrew/o-ring/commit/89ec163d7c28a5f56900b2193388fa2b67e89f21) |
+| [B · flank](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/hook-b-ec74fc32213a.mp4) | [50b425d](https://github.com/xeroxandrew/o-ring/commit/50b425d6692cb536573d467ef26a35218f7ca6ef) |
+| [B · probe at 79°, offset strike](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/probe-b-ed4373f704ea.mp4) | [d6b416b](https://github.com/xeroxandrew/o-ring/commit/d6b416b40326971bb37ebe3fbfa9e7ab6829c7d4) |
+| [B · probe at 83°](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/probe-b-45a1a50030e5.mp4) | [83da6e3](https://github.com/xeroxandrew/o-ring/commit/83da6e3d65332376c9eb7f22947f26e84381b0cd) |
+| [A · probe at 83°](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/probe-a-7e1010efef1c.mp4) | [44503ce](https://github.com/xeroxandrew/o-ring/commit/44503ce79cec8567654b3aad89e06a21c1a03a85) |
+| [A · inward roll](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/hook-a-8c0e01d1f525.mp4) | [52e6c92](https://github.com/xeroxandrew/o-ring/commit/52e6c921e1c1732cd28f6096970dd1d55e0dd270) |
+| [B · inward roll](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/hook-b-b5078c576f1d.mp4) | [392d58f](https://github.com/xeroxandrew/o-ring/commit/392d58faf7f479f5ee6d2629fbe2043019a47079) |
+| [A · 380 µm seat, failed frictionless control](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/hook-a-8a6602dad18c.mp4) | [bce478d](https://github.com/xeroxandrew/o-ring/commit/bce478de00954204257bd3f87a379ced2429f524) |
+| [A · 260 µm seat, failed frictionless control](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/hook-a-5cae0f1abe8e.mp4) | [b464595](https://github.com/xeroxandrew/o-ring/commit/b464595ba51e14a662ed3efc536a530305d05bdb) |
+| [A · 100 µm seat](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/hook-a-f57edb37e6c5.mp4) | [0b42a88](https://github.com/xeroxandrew/o-ring/commit/0b42a887f05e8fdb2cec3eeaa22a04d9f39923ac) |
+| [B · 100 µm seat](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/hook-b-2620c9832146.mp4) | [f816c05](https://github.com/xeroxandrew/o-ring/commit/f816c05843a4a8ffb7a697f5144516b00665ba8a) |
+| [A · 100 µm seat, excess slip](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/hook-a-bf943cf6b0d7.mp4) | [ce7ead7](https://github.com/xeroxandrew/o-ring/commit/ce7ead768df162d40c024ec0e1303b84297d9fa3) |
+| [A · 180 µm seat](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/hook-a-2b2112e357ac.mp4) | [d8e439f](https://github.com/xeroxandrew/o-ring/commit/d8e439f46db39fc2a4aa5533e506fa757f1ecc39) |
+| [B · 180 µm seat](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/hook-b-2a1546e8c7e5.mp4) | [ed31e95](https://github.com/xeroxandrew/o-ring/commit/ed31e95c6dc934c4c677586ebad02210d1e8ddbf) |
+| [A · 180 µm seat, retained](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/hook-a-1cd0403e41e7.mp4) | [a470d2b](https://github.com/xeroxandrew/o-ring/commit/a470d2bb248881315d0c487f26aed3725df1ae10) |
+| [B · 180 µm seat, retained](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/hook-b-dce198f09b21.mp4) | [3e33cf0](https://github.com/xeroxandrew/o-ring/commit/3e33cf03a31e4c777c0e3346c4d117afeb029a20) |
+
 ## Scripted lift and retention
 
-**Neither tool retained the ring on A or B.** Both tools engaged the outer flank, then lost contact within the first 11 ms of a 120 ms lift. The ring stayed in the groove. We stopped before second-arm capture.
+**The original vertical retreat lost the ring on both plates.** Both tools engaged the outer flank, then lost contact within the first 11 ms of a 120 ms lift. The ring stayed in the groove. We stopped before second-arm capture.
 
 | Video | Source | Tool rise | Last load | Retention | Outcome | Valid trials |
 |---|---|---:|---:|---:|---|---:|
@@ -15,7 +83,7 @@ Tool rise is the change in tip height between 180 and 400 ms. Last load is the l
 
 The four nominal strokes reproduced after reset. All used the same [C++ sources](https://github.com/xeroxandrew/o-ring/commit/0af3ad48d5a319682b39b1e63ce2832b9bc48ead) and passed all 13 CTests. The upward reaction reached about 0.33 mN in the sampled traces and quickly disappeared. Across the lift sweeps the largest loaded rise was below 0.021 µm. The 5 µm contact tolerance precludes resolving a lift that small. The [refinement check](PLAN.md#scripted-lift-and-retention) compares forces and outcomes in this regime.
 
-**One of 32 lift cases failed the contact checks.** Moving the probe contact radius 50 µm outward on B triggered two unintended rigid-contact steps. Peak normal load on the ring reached 14.0 mN and overlap reached 3.45 µm. The `plate_steps` column counts all rigid contacts, so the pair of surfaces is unknown. The B probe sweep failed even though its nominal run was valid. The video shows the nominal stroke. The offset failure is in the [private report](ARTIFACTS.md#open-a-private-report).
+**One of 32 lift cases failed the contact checks.** Moving the probe contact radius 50 µm outward on B triggered two unintended rigid-contact steps. Peak normal load on the ring reached 14.0 mN and overlap reached 3.45 µm. The `plate_steps` column counts all rigid contacts, so the original sweep could not identify the pair. The [instrumented replay](#probe-clearance) isolated it. The B probe sweep failed even though its nominal run was valid. The video shows the nominal stroke. The offset failure is in the [private report](ARTIFACTS.md#open-a-private-report).
 
 ### Side contact
 
@@ -30,7 +98,7 @@ Each percentage is the largest change in those four forces. The [tests](PLAN.md#
 
 The first build stopped in CTest. The single-contact path skipped initialization. After fixing it, [the heel carried the entire load](https://github.com/xeroxandrew/o-ring/releases/download/station-retention/hook-a-16a194b96b4d.mp4) on the reference mesh at [f713b21](https://github.com/xeroxandrew/o-ring/commit/f713b217b2cfdd79b292871a3851c546671fcc41). A vertical wrist hit a motion limit. At 79° pitch, [wrist roll and velocity feedforward](https://github.com/xeroxandrew/o-ring/releases/download/station-retention/hook-a-0a929e7c8b18.mp4) at [0b3bd74](https://github.com/xeroxandrew/o-ring/commit/0b3bd7404ab1970d154cb2a47b6e7e794b45f029) loaded both pads, but the combined 5.29 mN missed the 5.4 mN minimum. Increasing the response to total force error brought both plates to 5.71 mN against a 6 mN request.
 
-The 61° approach tests a vertical retreat from a loaded outer flank. This hook cannot close around the ring, and the fixed-radius rod cannot flatten locally. The test leaves undercut engagement and a closing finger open. Next, identify the colliding surfaces on B and compare the same vertical stroke with an inward roll under bounded radial load. Plate C stays held out.
+The 61° approach tests a vertical retreat from a loaded outer flank. This hook cannot close around the ring, and the fixed-radius rod cannot flatten locally. The [follow-up](#loaded-rise) tests both the roll and the opposing finger.
 
 ## Mesh convergence
 

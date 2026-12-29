@@ -59,7 +59,18 @@ Both summaries must have `passed` and `replay_identical` set to true. The [lift 
 .\.venv\Scripts\python.exe -B -m cloud.launch run lift --plate B --tool probe --video-draft $tag
 ```
 
-The [C++ trial](../src/simulation/extraction.cpp) records the 96-node stroke and replays it from reset. The report shows all six flank cases or eight lift cases. Check [the retention criteria](../PLAN.md#scripted-lift-and-retention) alongside the numerical result. A stroke can pass every numerical check and still lose the ring.
+The [C++ trial](../src/simulation/extraction.cpp) records the 96-node stroke and replays it from reset. Look for six flank cases or nine lift cases in `validation.csv`. For the hook, compare `nominal` and `vertical`. For the probe, check `outward` at both mesh sizes. To reproduce the original plate strike, run the B probe command with `run replay` in place of `run lift`. Expect the two outward cases to fail. Check [the retention criteria](../PLAN.md#scripted-lift-and-retention) alongside the numerical result. A stroke can pass every numerical check and still lose the ring.
+
+### Passive opposing finger
+
+Run `seat` on both plates before `clasp`. The launcher checks the seating results separately from the fixed hook. The `shallow` control stops at the equator. Each command still requires a clean checkout and its own reviewed recording entry.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run seat --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run seat --plate B --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run clasp --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run clasp --plate B --tool hook --video-draft $tag
+```
 
 ## Private limits
 
@@ -67,7 +78,7 @@ Check [rates](https://modal.com/pricing), eligible credits, storage and [workspa
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for inspection or press tests, `extraction` for flank or lift, or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for side contact, lift or seating, or `reference` for the sphere drop |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |
 | `allocation`, `lifetime_limit`, `verified_credit` | Approved amount, lifetime ceiling and eligible credit at baseline |
