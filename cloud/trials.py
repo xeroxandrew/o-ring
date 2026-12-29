@@ -11,7 +11,9 @@ def extraction_cases(experiment, tool):
         cases.append((96, 50, control) if tool == "hook" else (192, 50, "outward"))
     if experiment in ("bend", "tolerance"):
         cases.extend((96, 50, label) for label in ("rigid", "soft", "stiff"))
-        cases.append((96, 12.5, "nominal"))
+        cases.extend([(96, 12.5, "nominal"), (96, 6.25, "nominal")])
+    if experiment == "bend":
+        cases.append((96, 12.5, "smooth"))
     if experiment == "tolerance":
         cases.extend((96, 50, label) for label in (
             "inward", "outward", "left", "right", "low", "high",

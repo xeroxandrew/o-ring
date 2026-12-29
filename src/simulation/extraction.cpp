@@ -392,8 +392,13 @@ void review(const fs::path& dir) {
   emit("time",base,rows[2]);
   emit("phase",rows[3],base);
   if (blades) {
-    if (c.experiment!="margin") emit("fine_time",base,rows[9]);
-    else {
+    out<<",\"damping_ratio\":"<<Beam::damping_ratio;
+    if (c.experiment!="margin") {
+      emit("fine_time",base,rows[9]);
+      emit("finest_time",base,rows[10]);
+      emit("last_halving",rows[9],rows[10]);
+      if (c.experiment=="bend") emit("smooth_time",rows[5],rows[11]);
+    } else {
       emit("outer_mesh",rows[15],rows[16]);
       emit("outer_time",rows[15],rows[17]);
     }
@@ -538,7 +543,8 @@ int main(int argc,char** argv) try {
   const double center=m->geom_pos[3*floor+2]+m->geom_size[3*floor+2]+section;
   if (std::abs(center+section-(trial.plate=="A"?.00883:.00833))>1e-9 ||
       std::abs(m->flex_radius[0]-section)>1e-10 || (trial.nodes!=96 && trial.nodes!=192) ||
-      (trial.dt!=50e-6 && trial.dt!=25e-6 && !(trial.blades() && trial.dt==12.5e-6)))
+      (trial.dt!=50e-6 && trial.dt!=25e-6 &&
+       !(trial.blades() && (trial.dt==12.5e-6 || trial.dt==6.25e-6))))
     throw std::runtime_error("Wrong fixture");
   Blades blades(m,trial.blades()?setting(mode).young:0);
   Pads pads(m,trial.hook(),mode=="smooth",trial.clip());

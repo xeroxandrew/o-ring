@@ -191,8 +191,11 @@ def make_job(volume_name: str, experiment: str):
                     simulate(0)  # Finish the recorded stroke and its replay first.
                     remaining = range(1, len(cases))
                     if blades:
+                        # Start the finest steps first. Preserve the review order.
+                        order = sorted(remaining, key=lambda i: cases[i][1] / cases[i][0])
                         with ThreadPoolExecutor(max_workers=2) as pool:
-                            rows = list(pool.map(simulate, remaining))
+                            results = {i: pool.submit(simulate, i) for i in order}
+                            rows = [results[i].result() for i in remaining]
                         stage = "validation"
                         with (run / "validation.csv").open("ab") as stream:
                             stream.writelines(rows)

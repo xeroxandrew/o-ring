@@ -61,7 +61,8 @@ class LaunchTests(unittest.TestCase):
         for experiment in ("lift", "replay"):
             self.assertEqual(extraction_cases(experiment, "probe"), offsets + [(192, 50, "outward")])
         bend = baseline + [(96, 50, "rigid"), (96, 50, "soft"), (96, 50, "stiff"), (96, 12.5, "nominal")]
-        self.assertEqual(extraction_cases("bend", "hook"), bend)
+        bend.append((96, 6.25, "nominal"))
+        self.assertEqual(extraction_cases("bend", "hook"), bend + [(96, 12.5, "smooth")])
         positioning = ("inward", "outward", "left", "right", "low", "high",
                        "in_low", "out_low", "in_high", "out_high")
         self.assertEqual(extraction_cases("tolerance", "hook"), bend + [(96, 50, name) for name in positioning])

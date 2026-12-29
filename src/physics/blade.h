@@ -35,21 +35,24 @@ inline Setting setting(std::string_view mode) {
 }
 
 inline size_t blade_count(std::string_view experiment) {
-  return experiment=="bend"?10:experiment=="margin"?18:20;
+  return experiment=="bend"?12:experiment=="margin"?18:21;
 }
 
 inline bool blade_case(std::string_view experiment,size_t i,std::string_view mode,
                        int nodes,double dt) {
   static constexpr std::string_view core[]={
-    "nominal","nominal","nominal","half","clear","smooth","rigid","soft","stiff","nominal",
+    "nominal","nominal","nominal","half","clear","smooth","rigid","soft","stiff","nominal","nominal",
     "inward","outward","left","right","low","high","in_low","out_low","in_high","out_high"};
   static constexpr std::string_view margin[]={
     "nominal","nominal","nominal","half","clear","smooth","steep","flat","deep","raised",
     "in_deep","out_deep","in_raised","out_raised","inward","outward","outward","outward"};
   const bool edge=experiment=="margin";
-  return i<blade_count(experiment) && mode==(edge?margin[i]:core[i]) &&
+  if (i>=blade_count(experiment)) return false;
+  if (experiment=="bend" && i==11) return mode=="smooth" && nodes==96 && dt==12.5e-6;
+  return mode==(edge?margin[i]:core[i]) &&
          nodes==((i==1 || (edge && i==16))?192:96) &&
-         dt==((i==2 || (edge && i==17))?25e-6:(!edge && i==9)?12.5e-6:50e-6);
+         dt==((i==2 || (edge && i==17))?25e-6:(!edge && i==9)?12.5e-6:
+             (!edge && i==10)?6.25e-6:50e-6);
 }
 
 // A single bending coordinate matches both the tip displacement FL³/(3EI)
@@ -57,7 +60,9 @@ inline bool blade_case(std::string_view experiment,size_t i,std::string_view mod
 struct Beam {
   static constexpr double length=.00230,width=.00072,thick=.000076,arm=2*length/3;
   static constexpr double inertia=width*thick*thick*thick/12;
-  static constexpr double damping_ratio=.03;
+  // Design target for a damped mounting. This is the critical damping
+  // of the unloaded mode, not a measured loss factor for steel.
+  static constexpr double damping_ratio=1.;
   static constexpr double modal_mass=7800*(width*thick*length*33/140+
       4*std::numbers::pi*70e-6*70e-6*70e-6/3);
   double young;
