@@ -212,13 +212,21 @@ int main(int argc,char** argv) try {
   // impedance, keep m_node / ((1-d) tau^2) fixed as the grid changes.
   // The supporting floor is distributed across the loop and stays unchanged.
   if (m->opt.cone != mjCONE_ELLIPTIC) throw std::runtime_error("Expected elliptic contact");
-  const double impedance = 1 - .01*96/m->flex_vertnum[0];
+  // Limit the nominal elastic overlap to 2 um under 8 mN. In the
+  // elliptic cone the damping term also acts on slip velocity.
+  constexpr double stiffness = .008 / 2e-6;
+  constexpr double time_constant = .0004, damping_ratio = .5;
+  constexpr double tau = time_constant*damping_ratio;
+  const double mass = m->body_mass[m->flex_vertbodyid[0]];
+  const double impedance = 1 - mass/(stiffness*tau*tau);
+  if (!(impedance > 0 && impedance < 1)) throw std::runtime_error("Invalid patch mass");
   for (int i=0; i<m->ngeom; ++i) {
     if (m->geom_bodyid[i]!=mount) continue;
     m->geom_priority[i]=1;
     m->geom_condim[i]=mode=="smooth" ? 1 : 3;
     m->geom_friction[3*i]=.70;
-    mju_copy(m->geom_solref+mjNREF*i,m->flex_solref,mjNREF);
+    m->geom_solref[mjNREF*i] = time_constant;
+    m->geom_solref[mjNREF*i+1] = damping_ratio;
     mju_copy(m->geom_solimp+mjNIMP*i,m->flex_solimp,mjNIMP);
     m->geom_solimp[mjNIMP*i] = m->geom_solimp[mjNIMP*i+1] = impedance;
   }
