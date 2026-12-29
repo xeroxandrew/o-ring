@@ -29,7 +29,7 @@ Use `station` to approach and hold above the plate. Use `contact` for a [loaded 
 
 A contact run includes nine arm trials, twenty floor-friction measurements and ten squeeze tests. Check `sweep.passed` in `summary.json`. The `screen_passed` field covers only the recorded stroke. The worker retains failed measurements when the simulator and replay checks pass. For the sphere drop, set `phase` to `reference` and run `python -m cloud.launch run reference`.
 
-The worker returns the MP4 to the launcher for a temporary upload. The launcher names the MP4 after the tool, plate and a prefix of its SHA-256. It checks the draft and digest and keeps the measurement lookup in `.private/recordings.jsonl`. Back up that file with the private volume name. Inspect the recording and release notes before publishing the draft. GitHub links work for other readers once the release is public.
+The worker returns the MP4 to the launcher for a temporary upload. The filename contains the tool, plate and a short hash of the MP4 digest, source commit and creation time. This lets two runs with identical footage link to different reports. The index records the full MP4 digest. The launcher checks the draft and digest and keeps the measurement lookup in `.private/recordings.jsonl`. Back up that file with the private volume name. Inspect the recording and release notes before publishing the draft. GitHub links work for other readers once the release is public.
 
 After each run, check usage as it settles.
 

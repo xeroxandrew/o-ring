@@ -104,6 +104,15 @@ class VideoDraftTests(unittest.TestCase):
                      digest="sha256:" + digest)
         self.release = dict(draft=True, tag_name=self.tag, assets=[asset])
 
+    def test_identical_clips_from_separate_runs_keep_their_own_reports(self):
+        first = dict(self.public, git_commit="b"*40, created_at="2026-01-01T00:00:00Z")
+        name = launch.recording_name("probe", "B", first)
+        self.assertRegex(name, r"^probe-b-[0-9a-f]{12}$")
+        for change in (dict(git_commit="c"*40), dict(created_at="2026-01-01T01:00:00Z")):
+            self.assertNotEqual(name, launch.recording_name("probe", "B", {**first, **change}))
+        other = dict(first, artifact_id="different", experiment_id="different")
+        self.assertEqual(name, launch.recording_name("probe", "B", other))
+
     @patch("cloud.launch.current_source")
     @patch("cloud.launch.command")
     def test_block_before_reserving(self, command, source):

@@ -120,6 +120,13 @@ def draft_id(tag):
     return release["databaseId"]
 
 
+def recording_name(tool, plate, public):
+    # Replays from distinct runs can have byte-identical MP4s.
+    source = f"{public['video']['sha256']}:{public['git_commit']}:{public['created_at']}"
+    suffix = hashlib.sha256(source.encode("ascii")).hexdigest()[:12]
+    return f"{tool}-{plate.lower()}-{suffix}"
+
+
 def upload_video(tag, draft, public, clip):
     if not isinstance(clip, bytes) or len(clip) > artifacts.VIDEO_LIMIT or clip[4:8] != b"ftyp":
         raise Blocked("Invalid station video.")
@@ -198,9 +205,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None):
                 raise Blocked("Persisted metadata mismatch.")
             entry = public
             if station:
-                # The public name comes from the tool, plate and MP4, never the volume.
-                alias = f"{tool}-{plate.lower()}-{public['video']['sha256'][:12]}"
-                entry = artifacts.recording(public, alias)
+                entry = artifacts.recording(public, recording_name(tool, plate, public))
                 artifacts.merge(public, RECORDINGS, private=True)
                 upload_video(video_draft, draft, entry, result["video"])
             artifacts.merge(entry)
