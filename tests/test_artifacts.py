@@ -79,6 +79,27 @@ class ArtifactTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             artifacts.read_remote("example", self.key, "views.mp4")
 
+    def test_contact_index_contains_only_the_public_recording(self):
+        for name in ("preview.jpg", "ctest.log", "contact.csv", "squeeze.csv", "friction.csv"):
+            (self.run / name).write_bytes(b"test")
+        video = dict(tag="station-contact", sha256="a"*64, size_bytes=321)
+        bundle = artifacts.register(self.root, self.key, "b"*40, dict(experiment="contact", video=video))
+        for alias in (self.key, bundle["experiment_id"], "../hook-a-load"):
+            with self.subTest(alias=alias), self.assertRaises(ValueError):
+                artifacts.recording(bundle, alias)
+        row = artifacts.recording(bundle, "hook-a-load")
+        self.assertEqual(row, dict(artifact_id="hook-a-load", type="recording", access="public",
+                                   measurements="private", created_at=bundle["created_at"],
+                                   git_commit=bundle["git_commit"], video=video))
+        for unsafe in (bundle, {**row, "experiment_id": bundle["experiment_id"]}):
+            with self.assertRaises(ValueError):
+                artifacts.merge(unsafe, self.manifest)
+        artifacts.merge(row, self.manifest)
+        self.assertEqual(artifacts.read_manifest(self.manifest), {"hook-a-load": row})
+        public = self.manifest.read_text(encoding="utf-8")
+        self.assertNotIn(self.key, public)
+        self.assertNotIn(bundle["experiment_id"], public)
+
     def test_verified_lookup_and_projection(self):
         (self.run / "ctest.log").write_bytes(b"OK")
         public = self.register()

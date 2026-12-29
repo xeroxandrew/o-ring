@@ -58,8 +58,46 @@ def new_id() -> str:
     return "art_" + secrets.token_hex(16)
 
 
+def _video(video):
+    if (not isinstance(video, dict) or video.keys() != {"tag", "sha256", "size_bytes"}
+            or not isinstance(video["tag"], str) or not VIDEO_TAG.fullmatch(video["tag"])
+            or not isinstance(video["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", video["sha256"])
+            or type(video["size_bytes"]) is not int or not 0 < video["size_bytes"] <= VIDEO_LIMIT):
+        raise ValueError("Invalid GitHub video metadata")
+
+
+def recording(bundle, alias):
+    """Project only the release filename, public video metadata and source revision."""
+    validate_public(bundle)
+    if bundle["version"] != "2":
+        raise ValueError("No recording")
+    return _index_row({
+        "type": "recording", "access": "public", "measurements": "private",
+        "artifact_id": alias, "video": bundle["video"], "created_at": bundle["created_at"],
+        "git_commit": bundle["git_commit"],
+    })
+
+
+def _index_row(record, private=False):
+    if private or not isinstance(record, dict) or record.get("type") != "recording":
+        validate_public(record)
+        if not private and record["name"] == _CONTACT["name"]:
+            raise ValueError("Keep contact bundle identifiers in the private lookup")
+        return record
+    fields = {"type", "access", "measurements", "artifact_id", "created_at", "git_commit", "video"}
+    if (record.keys() != fields or any(type(record[k]) is not str for k in fields - {"video"})
+            or record["access"] != "public" or record["measurements"] != "private"
+            or not re.fullmatch(r"(?:hook|probe)-[ab]-(?:position|compensated|load|[a-f0-9]{12})",
+                                record["artifact_id"])
+            or not re.fullmatch(r"[0-9a-f]{40}", record["git_commit"])):
+        raise ValueError("Invalid recording metadata")
+    datetime.strptime(record["created_at"], "%Y-%m-%dT%H:%M:%SZ")
+    _video(record["video"])
+    return record
+
+
 def validate_public(record: dict) -> dict:
-    """Reject unknown fields, free text, paths and provider identifiers."""
+    """Validate a bundle inventory projection. Apply _index_row before publishing."""
     fields = _FIXED.keys() | {"artifact_id", "experiment_id", "git_commit", "created_at", "size_bytes"}
     if not isinstance(record, dict):
         raise ValueError("Invalid public artifact fields")
@@ -67,12 +105,7 @@ def validate_public(record: dict) -> dict:
     if record.keys() != (fields | {"video"} if linked else fields):
         raise ValueError("Invalid public artifact fields")
     if linked:
-        video = record["video"]
-        if (not isinstance(video, dict) or video.keys() != {"tag", "sha256", "size_bytes"}
-                or not isinstance(video["tag"], str) or not VIDEO_TAG.fullmatch(video["tag"])
-                or not isinstance(video["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", video["sha256"])
-                or type(video["size_bytes"]) is not int or not 0 < video["size_bytes"] <= VIDEO_LIMIT):
-            raise ValueError("Invalid GitHub video metadata")
+        _video(record["video"])
     if any(type(record[k]) is not str for k in fields - {"size_bytes"}):
         raise ValueError("Expected string metadata")
     stamp = record["created_at"]
@@ -251,12 +284,12 @@ def read_remote(
     return public, None
 
 
-def read_manifest(path=MANIFEST) -> dict[str, dict]:
+def read_manifest(path=MANIFEST, *, private=False) -> dict[str, dict]:
     path = Path(path)
     _plain(path)
     records = {}
     for line in path.read_text(encoding="utf-8").splitlines():
-        record = validate_public(json.loads(line, object_pairs_hook=_unique))
+        record = _index_row(json.loads(line, object_pairs_hook=_unique), private)
         key = record["artifact_id"]
         if key in records:
             raise ValueError("Duplicate artifact ID")
@@ -264,13 +297,15 @@ def read_manifest(path=MANIFEST) -> dict[str, dict]:
     return records
 
 
-def merge(record: dict, manifest=MANIFEST) -> None:
+def merge(record: dict, manifest=MANIFEST, *, private=False) -> None:
     """Update a local review copy only. Never commit or push."""
-    key = validate_public(record)["artifact_id"]
+    key = _index_row(record, private)["artifact_id"]
     manifest = Path(manifest)
     manifest.parent.mkdir(parents=True, exist_ok=True)
     _plain(manifest.parent, directory=True)
-    records = read_manifest(manifest) if manifest.exists() or manifest.is_symlink() else {}
+    if private and manifest.resolve() == MANIFEST.resolve():
+        raise ValueError("Private records require a separate lookup")
+    records = read_manifest(manifest, private=private) if manifest.exists() or manifest.is_symlink() else {}
     if key in records:
         if records[key] != record:
             raise ValueError("Conflicting metadata for an existing ID")

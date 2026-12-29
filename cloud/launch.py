@@ -21,6 +21,7 @@ PRIVATE = Path(".private")
 LEDGER = PRIVATE / "ledger.jsonl"
 SETTINGS = PRIVATE / "limits.json"
 VOLUME = PRIVATE / "volume.txt"
+RECORDINGS = PRIVATE / "recordings.jsonl"
 REPO = "xeroxandrew/o-ring"
 
 
@@ -195,11 +196,16 @@ def launch(cfg, experiment, plate, tool, video_draft=None):
             persisted, _ = artifacts.read_remote(volume, key)
             if persisted != public:
                 raise Blocked("Persisted metadata mismatch.")
+            entry = public
             if station:
-                upload_video(video_draft, draft, public, result["video"])
-            artifacts.merge(public)
+                # The public name comes from the tool, plate and MP4, never the volume.
+                alias = f"{tool}-{plate.lower()}-{public['video']['sha256'][:12]}"
+                entry = artifacts.recording(public, alias)
+                artifacts.merge(public, RECORDINGS, private=True)
+                upload_video(video_draft, draft, entry, result["video"])
+            artifacts.merge(entry)
             record("complete", artifact_id=key)
-            print(f"Verified {key}. Review the public index before committing.")
+            print(f"Verified {entry['artifact_id']}. Review the public index before committing.")
         except Blocked:
             raise
         except Exception as exc:
@@ -220,10 +226,26 @@ def retrieve(key, name):
     rows = artifacts.read_manifest()
     if key not in rows:
         raise Blocked("Artifact absent from the public index.")
-    result, data = artifacts.read_remote(volume_name(), key, name)
-    if result != rows[key]:
+    expected = rows[key]
+    if expected["type"] == "recording":
+        local = artifacts.read_manifest(RECORDINGS, private=True)
+        matches = [r for r in local.values() if r.get("video") == expected["video"]
+                   and r["created_at"] == expected["created_at"]]
+        if len(matches) != 1:
+            raise Blocked("Missing or ambiguous private recording lookup.")
+        expected = matches[0]
+    bundle = expected["artifact_id"]
+    result, data = artifacts.read_remote(volume_name(), bundle, name)
+    if result != expected:
         raise Blocked("Artifact metadata mismatch.")
     if data is not None:
+        if name == "report.html" and key != bundle:
+            # Retarget only the verified local player's source and fallback link.
+            tag = result["video"]["tag"]
+            old = f"/{tag}/{bundle}.mp4".encode("ascii")
+            if data.count(old) != 2:
+                raise Blocked("Unexpected report video links.")
+            data = data.replace(old, f"/{tag}/{key}.mp4".encode("ascii"))
         destination = PRIVATE / "previews" / key
         destination.mkdir(parents=True, exist_ok=True)
         path = destination / name

@@ -1,12 +1,14 @@
+import contextlib
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
-from cloud import launch
+from cloud import artifacts, launch
 
 
 class LaunchTests(unittest.TestCase):
@@ -53,6 +55,30 @@ class LaunchTests(unittest.TestCase):
             with self.assertRaises(launch.Blocked):
                 launch.retrieve("unknown", "report.html")
             remote.assert_not_called()
+
+    @patch("cloud.launch.volume_name", return_value="example")
+    @patch("cloud.artifacts.read_remote")
+    def test_contact_report_uses_the_verified_release_name(self, remote, volume):
+        with tempfile.TemporaryDirectory() as root, contextlib.chdir(root):
+            key = artifacts.new_id()
+            Path(key).mkdir()
+            for name in ("summary.json", "trajectory.csv", "report.html", "ctest.log", "preview.jpg",
+                         "contact.csv", "squeeze.csv", "friction.csv"):
+                (Path(key) / name).write_bytes(b"test")
+            video = dict(tag="station-contact", sha256="a"*64, size_bytes=321)
+            bundle = artifacts.register(".", key, "b"*40, dict(experiment="contact", video=video))
+            artifacts.merge(bundle, Path(".private/recordings.jsonl"), private=True)
+            artifacts.merge(artifacts.recording(bundle, "hook-a-load"))
+            path = Path(".private/previews/hook-a-load/report.html")
+            links = f"/station-contact/{key}.mp4\n".encode() * 2
+            remote.return_value = ({**bundle, "video": {**video, "sha256": "c"*64}}, links)
+            with self.assertRaises(launch.Blocked):
+                launch.retrieve("hook-a-load", "report.html")
+            self.assertFalse(path.exists())
+            remote.return_value = (bundle, links)
+            launch.retrieve("hook-a-load", "report.html")
+            remote.assert_called_with("example", key, "report.html")
+            self.assertEqual(path.read_bytes(), b"/station-contact/hook-a-load.mp4\n" * 2)
 
     def test_accounting_handles_delayed_totals(self):
         with patch("modal.Workspace.from_context") as workspace:
