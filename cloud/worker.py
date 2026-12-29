@@ -34,6 +34,10 @@ def worker_cores(experiment):
     return 8 if experiment in ("bend", *SHALLOW, *CAPTURE) else 2
 
 
+def worker_timeout(experiment):
+    return 600 if experiment in CAPTURE else 300
+
+
 def make_job(volume_name: str, experiment: str):
     import modal
 
@@ -93,7 +97,7 @@ def make_job(volume_name: str, experiment: str):
         memory=(8192, 8192),
         max_containers=1,
         startup_timeout=120,
-        timeout=300,
+        timeout=worker_timeout(experiment),
         retries=0,
         scaledown_window=2,
     )
@@ -165,6 +169,28 @@ def make_job(volume_name: str, experiment: str):
                 class CaseFailure(Exception):
                     pass
 
+                def merge_release():
+                    # The recorded trial writes directly into run. Read it before
+                    # combining the remaining traces in validation order.
+                    header = None
+                    traces = []
+                    for i, (_, _, mode) in enumerate(cases):
+                        src = (run if i == 0 else build / f"case-{i}") / "release.csv"
+                        if experiment != "slipout" and mode not in ("open", "smooth", "supported"):
+                            if src.exists():
+                                raise ValueError("Unexpected release trace")
+                            continue
+                        labels, _, rows = src.read_bytes().partition(b"\n")
+                        if (not labels.strip() or not rows.strip() or not rows.endswith(b"\n")
+                                or (header is not None and labels != header)):
+                            raise ValueError("Invalid release trace")
+                        header = labels
+                        traces.append(rows)
+                    if traces:
+                        with (run / "release.csv").open("wb") as stream:
+                            stream.write(header + b"\n")
+                            stream.writelines(traces)
+
                 def simulate(i):
                     nodes, dt, mode = cases[i]
                     work = build / f"case-{i}" if blades else build
@@ -212,6 +238,9 @@ def make_job(volume_name: str, experiment: str):
                         stage = "validation"
                         with (run / "validation.csv").open("ab") as stream:
                             stream.writelines(rows)
+                        if capture:
+                            stage = "release"
+                            merge_release()
                     else:
                         for i in remaining:
                             simulate(i)

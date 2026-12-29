@@ -17,7 +17,7 @@ import warnings
 
 from cloud import artifacts
 from cloud.trials import CAPTURE, SHALLOW
-from cloud.worker import worker_cores
+from cloud.worker import worker_cores, worker_timeout
 
 PRIVATE = Path(".private")
 LEDGER = PRIVATE / "ledger.jsonl"
@@ -49,13 +49,15 @@ def amount(value):
 def estimate(cfg, experiment=None):
     # A phase-wide estimate covers the widest sweep. Each reservation uses
     # the actual experiment's worker limits.
-    cores = (max(map(worker_cores, EXTRACTION)) if experiment is None and cfg.get("phase") == "extraction"
-             else worker_cores(experiment))
+    phase_wide = experiment is None and cfg.get("phase") == "extraction"
+    runs = EXTRACTION if phase_wide else (experiment,)
+    cores = max(map(worker_cores, runs))
+    timeout = max(map(worker_timeout, runs))
     rate = cores * amount(cfg["cpu_second"]) + 8 * amount(cfg["gib_second"])
     if rate <= 0:
         raise Blocked("Check pricing.")
     # Reserve separately for image builds, transfers, storage and platform restarts.
-    return rate * 120, rate * (300 + 120 + 2) + amount(cfg["overhead_reserve"])
+    return rate * (timeout * 2 // 5), rate * (timeout + 120 + 2) + amount(cfg["overhead_reserve"])
 
 
 def check(cfg, rows, metered, billed, experiment=None):

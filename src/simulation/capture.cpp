@@ -18,8 +18,8 @@ struct Clip {
   std::array<int,2> joint,drive;
   std::string prefix;
   bool right;
-  Clip(mjModel* m,bool receiver,bool smooth,const std::string& side)
-      : blades(m,Setting{},side),pads(m,true,smooth,true,side),prefix(side),right(receiver) {
+  Clip(mjModel* m,bool receiver,bool smooth,const std::string& side,oring::patch::Response pad={})
+      : blades(m,Setting{},side),pads(m,true,smooth,true,side,pad),prefix(side),right(receiver) {
     for (int i:{0,1}) {
       const auto name=prefix+(i?"inner_slide":"outer_slide");
       const int j=joint[i]=mj_name2id(m,mjOBJ_JOINT,name.c_str());
@@ -69,7 +69,10 @@ std::array<double,3> material(const mjModel* m,const mjData* d,const Script& s,R
   return {arc,point(2)-s.center,std::hypot(point(0),point(1))};
 }
 
-using Sample=std::pair<std::string,std::string>;
+struct Sample {
+  std::string row,trace,release;
+  bool operator==(const Sample&) const = default;
+};
 
 // Classify the actual pair at peak penetration. A failed drop can also
 // hit a side wall or load a pad while sliding out of the clip.
@@ -104,11 +107,15 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
   Deflection dl,dr;
   Transfer transfer{{s.run}};
   auto& r=transfer.r;
-  std::ostringstream trace;
+  std::ostringstream trace,release;
   trace<<std::setprecision(17)<<"time_s,left_outer_n,left_inner_n,right_outer_n,right_inner_n,"
         "left_tip_m,right_tip_m,arc_m,right_arc_m,right_up_n,overlap_m,slip_m\n";
   const double dt=s.run.dt;
-  const int stride=std::lround(.01/dt),steps=std::lround(end/dt);
+  const auto ticks=[&](double t){return int(std::lround(t/dt));};
+  const bool closeup=s.run.experiment=="slipout";
+  const int stride=ticks(trace_step),steps=ticks(end),start=ticks(.85),stop=ticks(.94);
+  if (s.run.release_trace())
+    release<<std::setprecision(10)<<"case,time_s,outer_m_s,inner_m_s,outer_m,inner_m,outer_n,inner_n\n";
   for (int k=0;k<=steps;++k) {
     const double t=k*dt;
     if (std::abs(d->time-t)>1e-9) throw std::runtime_error("Unexpected reset");
@@ -120,6 +127,10 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
     right.blades.sample(m,d,dr,false);
     left.pads.prepare(d);
     right.pads.prepare(d);
+    // Contact positions and forces belong to the start of this step.
+    // Read both slider velocities before step2 advances the state.
+    const double outer=d->qvel[m->jnt_dofadr[right.joint[0]]];
+    const double inner=d->qvel[m->jnt_dofadr[right.joint[1]]];
     mj_step2(m,d);
     arm.check(d);
     for (const auto& w:d->warning) if (w.number) throw std::runtime_error("Solver warning");
@@ -140,10 +151,19 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
     const auto [arc,local,radial]=material(m,d,s,r);
     const double z=arm.point(d)[2]+.000070,rz=arm.receiver_point(d)[2];
     transfer.sample(t,l,v,z,rz,arc,local,radial);
-    if (record) trace<<t<<','<<l.tip<<','<<l.heel<<','<<v.tip<<','<<v.heel<<','<<z<<','<<rz
+    if (s.run.release_trace() && k>=start && k<=stop) {
+      if (!std::isfinite(outer+inner)) throw std::runtime_error("Bad slide velocity");
+      release<<s.run.mode<<','<<t<<','<<outer<<','<<inner<<','<<v.tip_overlap<<','<<v.heel_overlap
+             <<','<<v.tip<<','<<v.heel<<'\n';
+    }
+    if (record && k%stride==0)
+      trace<<t<<','<<l.tip<<','<<l.heel<<','<<v.tip<<','<<v.heel<<','<<z<<','<<rz
                      <<','<<arc<<','<<local<<','<<v.vertical<<','<<l.overlap<<','<<r.slip<<'\n';
-    if (views && k%stride==0)
-      views->save_capture(m,d,frames/(std::to_string(k/stride)+".ppm"),s.run.plate,
+    if (views && closeup && k>=start && k<=stop && (k-start)%ticks(.001)==0)
+      views->save_release(m,d,frames/(std::to_string((k-start)/ticks(.001))+".ppm"),s.run.plate,
+                          t,v.tip,v.heel,std::max(v.tip_overlap,v.heel_overlap),local);
+    if (views && !closeup && k%ticks(.01)==0)
+      views->save_capture(m,d,frames/(std::to_string(k/ticks(.01))+".ppm"),s.run.plate,
                           t,l.normal(),v.normal(),local,r.slip);
   }
   r.left_gap=std::min(a.tip,a.shaft)-Beam::allowance(dl.maximum());
@@ -151,27 +171,32 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
   r.pair=a.pair;
   r.bend=std::max(dl.maximum(),dr.maximum());
   transfer.finish();
-  return {r.row(),trace.str()};
+  return {r.row(),trace.str(),release.str()};
 }
 
 using Key=std::tuple<std::string,int,double>;
 std::set<Key> cases(const std::string& experiment) {
   std::set<Key> keys;
-  for (auto name:{"nominal","limit","edge"}) keys.emplace(name,96,50e-6);
-  if (experiment!="timing")
+  if (experiment=="slipout") {
+    for (auto name:{"smooth","legacy","stiff","fast","slow","quick","slow_new","firm",
+                    "supported","open","nominal"}) keys.emplace(name,96,12.5e-6);
+    return keys;
+  }
+  for (auto name:{"nominal","limit","edge"}) keys.emplace(name,96,report_step);
+  if (experiment=="capture" || experiment=="handoff")
     for (auto name:{"open","smooth","supported","nominal"})
       keys.emplace(name,96,experiment=="capture"?12.5e-6:6.25e-6);
   if (experiment=="capture") {
-    for (auto name:{"lower","higher","inward"}) keys.emplace(name,96,50e-6);
+    for (auto name:{"lower","higher","inward"}) keys.emplace(name,96,report_step);
   } else if (experiment=="handoff") {
-    for (auto name:{"nominal","limit","edge"}) {
-      keys.emplace(name,192,50e-6);
-      keys.emplace(name,96,25e-6);
-    }
-    for (auto name:{"half","limit_half","edge_half"}) keys.emplace(name,96,50e-6);
+    for (auto name:{"nominal","limit","edge"}) keys.emplace(name,192,report_step);
+    for (auto name:{"half","limit_half","edge_half"}) keys.emplace(name,96,report_step);
   } else if (experiment=="timing") {
     for (auto name:{"nominal","limit","edge"})
-      for (double dt:{12.5e-6,6.25e-6}) keys.emplace(name,96,dt);
+      for (double dt:{50e-6,12.5e-6,6.25e-6}) keys.emplace(name,96,dt);
+  } else if (experiment=="finest") {
+    for (auto name:{"nominal","limit","edge"})
+      for (double dt:{6.25e-6,3.125e-6}) keys.emplace(name,96,dt);
   } else throw std::runtime_error("Unknown experiment");
   return keys;
 }
@@ -189,61 +214,84 @@ void review(const fs::path& dir) {
     Result r{};
     auto& c=r.run;
     std::string tool,extra;
-    int shallow,radial,target,valid,captured;
+    int shallow,radial,target,stiffness,tau,opening,valid,captured;
     if (!(stream>>c.plate>>tool>>c.experiment>>c.mode>>c.nodes>>c.dt>>shallow>>radial>>target
-          >>r.picker_hold>>r.picker_slip>>r.start>>r.radius_at_start>>r.release>>r.load>>r.shared
+          >>stiffness>>tau>>opening>>r.picker_hold>>r.picker_slip>>r.start>>r.radius_at_start
+          >>r.release>>r.load>>r.shared
           >>r.outer>>r.inner>>r.up>>r.residual>>r.held>>r.slip>>r.left_gap>>r.right_gap>>r.overlap
           >>r.tracking>>r.strain>>r.bend>>r.minimum>>r.peak_ms>>r.surface
           >>r.strikes>>r.pair>>r.faults>>valid>>captured) ||
         stream>>extra || tool!="hook" || (c.plate!="A" && c.plate!="B") || shallow!=c.shallow() ||
-        radial!=c.radial() || target!=c.target() || valid!=!r.faults || captured!=r.captured())
+        radial!=c.radial() || target!=c.target() || stiffness!=c.pad_stiffness() ||
+        tau!=c.pad_tau_us() || opening!=c.release_ms() || valid!=!r.faults || captured!=r.captured())
       throw std::runtime_error("Inconsistent result");
     if (results.empty()) {
-      if (c.mode!="nominal" || c.nodes!=96 || c.dt!=50e-6) throw std::runtime_error("Wrong replay");
+      if (!c.film()) throw std::runtime_error("Wrong replay");
       pending=cases(c.experiment);
     } else if (c.plate!=results.front().run.plate || c.experiment!=results.front().run.experiment)
       throw std::runtime_error("Mixed trials");
     if (!pending.erase({c.mode,c.nodes,c.dt})) throw std::runtime_error("Unexpected trial");
-    passed&=!r.faults;
-    if (c.mode=="open") qualified&=r.released() && r.load<0 && r.held<retention && !captured;
-    else if (c.mode!="smooth" && c.mode!="lower" && c.mode!="higher") qualified&=captured;
+    // Preserve all faults for the old response and the diagnostic probes.
+    // Only the production response can qualify for the transfer.
+    if (!c.probe()) {
+      passed&=!r.faults;
+      if (c.mode=="open" || c.smooth())
+        qualified&=r.released() && r.load<0 && r.held<retention && !captured;
+      else if (c.mode!="lower" && c.mode!="higher") qualified&=captured;
+    }
     results.push_back(r);
   }
   if (results.empty() || !pending.empty()) throw std::runtime_error("Incomplete sweep");
   const auto& first=results.front();
   const auto& run=first.run;
-  double worst=0;
+  auto find=[&](const std::string& mode,double dt)->const Result& {
+    for (const auto& row:results)
+      if (row.run.mode==mode && row.run.nodes==96 && row.run.dt==dt) return row;
+    throw std::runtime_error("Missing reference trial");
+  };
+  double worst=0,baseline=0;
   for (const auto& row:results) {
     const auto& c=row.run;
-    if (c.mode=="open" || c.mode=="smooth") continue;
+    if (c.mode=="open" || c.smooth() || c.mode=="lower" || c.mode=="higher" || c.mode=="inward")
+      continue;
+    if (c.dt==50e-6) {
+      baseline=std::max(baseline,change(row,find(c.mode,6.25e-6)));
+      continue;
+    }
     // Compare the faster plate response with a matched supported stroke.
     const bool impact=c.mode=="supported";
     const auto base=c.mode=="half" || impact?"nominal":c.mode.substr(0,c.mode.find("_half"));
-    const auto reference=std::find_if(results.begin(),results.end(),[&](const auto& trial) {
-      return trial.run.mode==base && trial.run.nodes==96 && trial.run.dt==(impact?c.dt:50e-6);
-    });
-    if (reference==results.end()) throw std::runtime_error("Missing reference trial");
-    worst=std::max(worst,change(*reference,row));
-    if (c.dt==6.25e-6) for (const auto& prior:results)
-      if (prior.run.mode==c.mode && prior.run.dt==12.5e-6)
-        worst=std::max(worst,change(prior,row));
+    const double step=impact || c.experiment=="slipout"?c.dt:report_step;
+    worst=std::max(worst,change(find(base,step),row));
+    if (c.experiment=="timing" && c.dt==6.25e-6)
+      worst=std::max(worst,change(find(c.mode,12.5e-6),row));
+    if (c.experiment=="finest" && c.dt==3.125e-6)
+      worst=std::max(worst,change(find(c.mode,6.25e-6),row));
   }
   const auto outcome=first.faults?"invalid":first.captured()?"captured":"miss";
   std::ofstream out(dir/"summary.json");
   out.exceptions(std::ios::failbit|std::ios::badbit);
   out<<std::boolalpha<<std::setprecision(17)<<"{\"plate\":\""<<run.plate
      <<"\",\"tool\":\"hook\",\"experiment\":\""<<run.experiment
-     <<"\",\"duration_s\":1.1,\"hold_start_s\":1.0,\"timestep_s\":0.00005,\"mujoco_version\":\""
+     <<"\",\"duration_s\":1.1,\"hold_start_s\":1.0,\"timestep_s\":"<<run.dt
+     <<",\"trace_step_s\":"<<trace_step<<",\"mujoco_version\":\""
      <<mj_versionString()<<"\",\"replay_identical\":true,\"passed\":"<<passed
      <<",\"qualified\":"<<(passed && qualified && worst<.1)<<",\"outcome\":\""
      <<outcome<<"\",\"max_change\":";
   if (std::isfinite(worst)) out<<worst;
+  else out<<"null";
+  out<<",\"baseline_change\":";
+  if (run.experiment=="timing" && std::isfinite(baseline)) out<<baseline;
   else out<<"null";
   out<<"}\n";
   out.close();
 }
 
 void test() {
+  oring::patch::test_response();
+  if (cases("slipout").size()!=11 || cases("capture").size()!=10 ||
+      cases("handoff").size()!=13 || cases("timing").size()!=12 || cases("finest").size()!=9)
+    throw std::runtime_error("Missing refinement");
   Trial c{"A","capture","edge",96,50e-6};
   const Script script{c,0};
   const auto q=script.picker(.45);
@@ -288,7 +336,7 @@ int main(int argc,char** argv) try {
   // Match the response across the machined groove. A loose ring can
   // strike the walls as well as the floor. Compare the control group
   // against an unmodified fixture at the same step.
-  if (c.mode=="open" || c.mode=="smooth" || c.mode=="supported") {
+  if (c.impact()) {
     const int plate=mj_name2id(m,mjOBJ_BODY,"plate");
     if (c.dt>12.5e-6 || plate<=0 || m->geom_bodyid[floor]!=plate)
       throw std::runtime_error("Unexpected impact settings");
@@ -297,14 +345,14 @@ int main(int argc,char** argv) try {
       m->geom_solref[mjNREF*g]=35e-6;
     }
   }
-  Clip left(m,false,false,"left_"),right(m,true,c.mode=="smooth","right_");
+  Clip left(m,false,false,"left_"),right(m,true,c.smooth(),"right_",c.response());
   std::unique_ptr<mjData,decltype(&mj_deleteData)> d(mj_makeData(m),mj_deleteData);
   if (!d) throw std::runtime_error("Missing state");
   const bool record=argc==8;
   const fs::path dir=argv[2],frames=record?argv[7]:"",csv=dir/"validation.csv";
   std::unique_ptr<oring::ContactViews> views;
   if (record) {
-    if (c.mode!="nominal" || c.nodes!=96 || c.dt!=50e-6 || fs::exists(csv) || !fs::create_directory(frames))
+    if (!c.film() || fs::exists(csv) || !fs::create_directory(frames))
       throw std::runtime_error("Invalid recording");
     views=std::make_unique<oring::ContactViews>(m);
   }
@@ -313,10 +361,12 @@ int main(int argc,char** argv) try {
   if (record) {
     if (sample!=simulate(m,d.get(),left,right,script,true,nullptr,frames))
       throw std::runtime_error("Reset replay changed");
-    if (!(std::ofstream(dir/"trajectory.csv")<<sample.second) || !(std::ofstream(csv)<<columns<<'\n'))
+    if (!(std::ofstream(dir/"trajectory.csv")<<sample.trace) || !(std::ofstream(csv)<<columns<<'\n'))
       throw std::runtime_error("Cannot write recording");
   }
-  if (!fs::exists(csv) || !(std::ofstream(csv,std::ios::app)<<sample.first))
+  if (c.release_trace() && !(std::ofstream(dir/"release.csv")<<sample.release))
+    throw std::runtime_error("Cannot write release trace");
+  if (!fs::exists(csv) || !(std::ofstream(csv,std::ios::app)<<sample.row))
     throw std::runtime_error("Cannot write trial");
   return 0;
 } catch (const std::exception& e) {

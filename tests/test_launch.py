@@ -33,14 +33,19 @@ class LaunchTests(unittest.TestCase):
             launch.check(self.cfg, [], Decimal("5000.01"), 0)
 
     def test_estimate_matches_parallel_worker(self):
-        cfg = dict(self.cfg, phase="extraction")
-        self.assertEqual(launch.estimate(cfg), (1920, 6802))
-        for experiment in ("bend", "depth", "refine", "damping", "threshold", "capture", "handoff", "timing"):
+        cfg = dict(self.cfg, phase="extraction", allocation=15000, workspace_limit=15000)
+        for experiment in ("bend", "depth", "refine", "damping", "threshold"):
             with self.subTest(experiment=experiment):
                 self.assertEqual(launch.estimate(cfg, experiment), (1920, 6802))
                 with self.assertRaisesRegex(launch.Blocked, "Reservation below"):
                     launch.check(cfg, [], 0, 0, experiment)
                 self.assertEqual(launch.check(dict(cfg, per_run_reserve=6802), [], 0, 0, experiment), 6802)
+        for experiment in (None, "capture", "handoff", "timing", "finest", "slipout"):
+            with self.subTest(experiment=experiment):
+                self.assertEqual(launch.estimate(cfg, experiment), (3840, 11602))
+                with self.assertRaisesRegex(launch.Blocked, "Reservation below"):
+                    launch.check(dict(cfg, per_run_reserve=11601), [], 0, 0, experiment)
+                self.assertEqual(launch.check(dict(cfg, per_run_reserve=11602), [], 0, 0, experiment), 11602)
         self.assertEqual(launch.estimate(cfg, "margin"), (1200, 4270))
         self.assertEqual(launch.check(cfg, [], 0, 0, "margin"), 5000)
 
@@ -64,7 +69,7 @@ class LaunchTests(unittest.TestCase):
                     self.assertEqual(limits["memory"], (8192, 8192))
                     self.assertEqual(limits["max_containers"], 1)
                     self.assertEqual(limits["retries"], 0)
-                    self.assertEqual(limits["timeout"], 300)
+                    self.assertEqual(limits["timeout"], 600 if name in CAPTURE else 300)
                     self.assertEqual(limits["startup_timeout"], 120)
                     self.assertEqual(limits["scaledown_window"], 2)
 
@@ -132,14 +137,19 @@ class LaunchTests(unittest.TestCase):
         poses = ("nominal", "limit", "edge")
         controls = ("open", "smooth", "supported", "nominal")
         self.assertEqual(extraction_cases("capture", "hook"),
-                         [(96, 50, mode) for mode in (*poses, "lower", "higher", "inward")]
+                         [(96, 25, mode) for mode in (*poses, "lower", "higher", "inward")]
                          + [(96, 12.5, mode) for mode in controls])
         self.assertEqual(extraction_cases("handoff", "hook"),
-                         [(n, dt, mode) for mode in poses for n, dt in ((96, 50), (192, 50), (96, 25))]
-                         + [(96, 50, mode) for mode in ("half", "limit_half", "edge_half")]
+                         [(n, 25, mode) for mode in poses for n in (96, 192)]
+                         + [(96, 25, mode) for mode in ("half", "limit_half", "edge_half")]
                          + [(96, 6.25, mode) for mode in controls])
         self.assertEqual(extraction_cases("timing", "hook"),
-                         [(96, dt, mode) for mode in poses for dt in (50, 12.5, 6.25)])
+                         [(96, dt, mode) for mode in poses for dt in (25, 50, 12.5, 6.25)])
+        self.assertEqual(extraction_cases("finest", "hook"),
+                         [(96, dt, mode) for mode in poses for dt in (25, 6.25, 3.125)])
+        self.assertEqual(extraction_cases("slipout", "hook"),
+                         [(96, 12.5, mode) for mode in ("smooth", "legacy", "stiff", "fast", "slow", "quick",
+                                                      "slow_new", "firm", "supported", "open", "nominal")])
 
     @patch("cloud.scene.make_station")
     def test_capture_replay_overlaps_isolated_trials(self, station):
@@ -151,6 +161,9 @@ class LaunchTests(unittest.TestCase):
             elif Path(args[0]).name == "oring_capture":
                 if args[1] == "--review":
                     reviewed.extend((args[2] / "validation.csv").read_text().splitlines())
+                    release = args[2] / "release.csv"
+                    if release.exists():
+                        merged.extend(release.read_text().splitlines())
                     raise StopIteration  # Stop before report generation and persistence.
                 i = int(cwd.name.removeprefix("case-"))
                 csv = args[2] / "validation.csv"
@@ -159,7 +172,7 @@ class LaunchTests(unittest.TestCase):
                     self.assertEqual((args[2] / "ctest.log").read_bytes(), b"log")
                     self.assertFalse(csv.exists())
                     self.assertTrue(other.wait(timeout=5))
-                    if fail:
+                    if fail == "replay":
                         raise ValueError("Replay failed")
                 else:
                     self.assertEqual(len(args), 7)
@@ -167,20 +180,32 @@ class LaunchTests(unittest.TestCase):
                     self.assertEqual(csv.read_bytes(), b"")
                     other.set()
                 csv.write_text(f"{i}\n")
+                if i in traces:
+                    if fail == "missing" and i == traces[-1]:
+                        return Mock(stdout=b"log")
+                    header = "bad" if fail == "header" and i == traces[-1] else "case,time_s"
+                    (args[2] / "release.csv").write_text(f"{header}\n{i},0.85\n{i},0.94\n")
             return Mock(stdout=b"log")
 
         with patch.dict("sys.modules", {"modal": self.mock_modal()}), patch("subprocess.run", side_effect=command):
             for experiment in CAPTURE:
                 _, run = make_job("example", experiment)
-                for fail in (False, True):
-                    with self.subTest(experiment=experiment, replay_failed=fail):
-                        other, reviewed = Event(), []
+                cases = extraction_cases(experiment, "hook")
+                traces = {"capture": range(6, 9), "handoff": range(9, 12), "slipout": range(11)}.get(experiment, ())
+                for fail in (None, "replay", "missing", "header") if traces else (None, "replay"):
+                    with self.subTest(experiment=experiment, failure=fail):
+                        other, reviewed, merged = Event(), [], []
                         result = run(artifacts.new_id(), "a"*40, "B", "hook", "station-unit")
-                        expected = f"{experiment}-nominal-96-50" if fail else "review"
-                        self.assertEqual(result["failure"], expected)
-                        self.assertEqual(result["detail"], "ValueError" if fail else "StopIteration")
-                        rows = len(extraction_cases(experiment, "hook"))
-                        self.assertEqual(reviewed, [] if fail else list(map(str, range(rows))))
+                        n, dt, mode = cases[0]
+                        if fail == "replay":
+                            self.assertEqual(result["failure"], f"{experiment}-{mode}-{n}-{dt}")
+                        elif fail:
+                            self.assertEqual(result["failure"], "release")
+                        else:
+                            self.assertEqual(result, {"failure": "review", "detail": "StopIteration"})
+                        self.assertEqual(reviewed, [] if fail else list(map(str, range(len(cases)))))
+                        rows = [f"{i},{t}" for i in traces for t in (0.85, 0.94)]
+                        self.assertEqual(merged, ["case,time_s", *rows] if traces and not fail else [])
 
     @patch("cloud.launch.draft_id")
     def test_extraction_requires_separate_allocation_and_supported_geometry(self, draft):
@@ -229,6 +254,8 @@ class LaunchTests(unittest.TestCase):
                     path.mkdir()
                     for name in artifacts._STATION_FILES:
                         (path / name).write_bytes(b"test")
+                    if experiment in ("capture", "handoff", "slipout"):
+                        (path / "release.csv").write_bytes(b"test")
                     movie = path / "views.mp4"
                     movie.write_bytes(b"test")
                     with self.assertRaisesRegex(ValueError, "Unexpected or missing station files"):

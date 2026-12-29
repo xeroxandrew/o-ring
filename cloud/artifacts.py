@@ -100,38 +100,57 @@ _THRESHOLD = {
     "name": "YAM retention threshold",
     "description": "Check retention near the shallow seating limit.",
 }
-_CAPTURE = {
+_CAPTURE_V2 = {
     **_LINKED,
     "name": "YAM second-arm capture",
     "description": "Test receiver positioning, shared loads and retention after release.",
 }
-_HANDOFF = {
+_HANDOFF_V2 = {
     **_LINKED,
     "name": "YAM handoff refinement",
     "description": "Check handoff sensitivity to mesh density, alignment and timestep.",
 }
-_TIMING = {
+_TIMING_V2 = {
     **_LINKED,
     "name": "YAM handoff timestep refinement",
     "description": "Compare handoff at three timesteps for each insertion pose.",
+}
+# Version 3 adds the native release trace to the private measurements.
+_CAPTURE = {**_CAPTURE_V2, "version": "3"}
+_HANDOFF = {**_HANDOFF_V2, "version": "3"}
+_TIMING = {**_TIMING_V2, "description": "Compare handoff at four timesteps for each insertion pose."}
+_FINEST = {
+    **_LINKED,
+    "name": "YAM fine timestep check",
+    "description": "Repeat the handoff down to 3.125 microsecond steps.",
+}
+_SLIPOUT = {
+    **_LINKED,
+    "version": "3",
+    "name": "YAM receiver slip",
+    "description": "Measure how the ring slips as the picker releases.",
 }
 _RECORDINGS = {"contact": _CONTACT, "flank": _FLANK, "lift": _LIFT, "replay": _REPLAY,
                "seat": _SEAT, "clasp": _CLASP, "bend": _BEND,
                "tolerance": _TOLERANCE, "margin": _MARGIN,
                "depth": _DEPTH, "refine": _REFINE, "damping": _DAMPING, "threshold": _THRESHOLD,
-               "capture": _CAPTURE, "handoff": _HANDOFF, "timing": _TIMING}
-MEMBERS = sorted(_STATION_FILES | _CONTACT_FILES | {"views.mp4"})
+               "capture": _CAPTURE, "handoff": _HANDOFF, "timing": _TIMING,
+               "finest": _FINEST, "slipout": _SLIPOUT}
+MEMBERS = sorted(_STATION_FILES | _CONTACT_FILES | {"views.mp4", "release.csv"})
 
 
-def _check_files(names, station, linked=False, contact=False):
-    if contact:
-        if not (station and linked and names == _CONTACT_FILES):
+def _check_files(names, kind):
+    if kind["name"] == _FIXED["name"]:
+        if not _REQUIRED <= names <= _REFERENCE_FILES:
+            raise ValueError("Unexpected or missing reference files")
+        return
+    if kind["name"] == _CONTACT["name"]:
+        if names != _CONTACT_FILES:
             raise ValueError("Unexpected or missing contact files")
         return
-    if station and names != (_STATION_FILES if linked else _STATION_FILES | {"views.mp4"}):
+    extras = {"1": {"views.mp4"}, "2": set(), "3": {"release.csv"}}
+    if names != _STATION_FILES | extras[kind["version"]]:
         raise ValueError("Unexpected or missing station files")
-    if not station and not _REQUIRED <= names <= _REFERENCE_FILES:
-        raise ValueError("Unexpected or missing reference files")
 
 
 def new_id() -> str:
@@ -149,7 +168,7 @@ def _video(video):
 def recording(bundle, alias):
     """Project only the release filename, public video metadata and source revision."""
     validate_public(bundle)
-    if bundle["version"] != "2":
+    if "video" not in bundle:
         raise ValueError("No recording")
     return _index_row({
         "type": "recording", "access": "public", "measurements": "private",
@@ -181,7 +200,7 @@ def validate_public(record: dict) -> dict:
     fields = _FIXED.keys() | {"artifact_id", "experiment_id", "git_commit", "created_at", "size_bytes"}
     if not isinstance(record, dict):
         raise ValueError("Invalid public artifact fields")
-    linked = record.get("version") == "2"
+    linked = record.get("version") in ("2", "3")
     if record.keys() != (fields | {"video"} if linked else fields):
         raise ValueError("Invalid public artifact fields")
     if linked:
@@ -191,7 +210,8 @@ def validate_public(record: dict) -> dict:
     stamp = record["created_at"]
     if (
         not any(all(record[k] == v for k, v in kind.items())
-                for kind in (_FIXED, _STATION, _LINKED, *_RECORDINGS.values()))
+                for kind in (_FIXED, _STATION, _LINKED, _CAPTURE_V2, _HANDOFF_V2, _TIMING_V2,
+                             *_RECORDINGS.values()))
         or not _ID.fullmatch(record["artifact_id"])
         or not re.fullmatch(r"exp_[0-9a-f]{32}", record["experiment_id"])
         or not re.fullmatch(r"[0-9a-f]{40}", record["git_commit"])
@@ -231,11 +251,12 @@ def _run(root, artifact_id: str) -> Path:
     return run
 
 
-def _inventory(run: Path, *, registered: bool, station: bool, linked=False, contact=False) -> dict:
+def _inventory(run: Path, kind: dict, *, registered: bool) -> dict:
     names = {p.name for p in run.iterdir()}
     if registered:
         names.discard("private.json")
-    _check_files(names, station, linked, contact)
+    _check_files(names, kind)
+    station = kind["name"] != _FIXED["name"]
     files = {}
     for name in sorted(names):
         path = run / name
@@ -259,8 +280,8 @@ def register(root, artifact_id: str, git_commit: str, config: dict) -> dict:
     linked = station and "video" in config
     if recording and not linked:
         raise ValueError("Missing release video metadata")
-    files = _inventory(run, registered=False, station=station, linked=linked, contact=experiment == "contact")
     kind = recording or (_LINKED if linked else _STATION if station else _FIXED)
+    files = _inventory(run, kind, registered=False)
     public = validate_public({
         **kind,
         **({"video": config["video"]} if linked else {}),
@@ -270,6 +291,8 @@ def register(root, artifact_id: str, git_commit: str, config: dict) -> dict:
         "created_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "size_bytes": sum(f["size_bytes"] for f in files.values()),
     })
+    if public["size_bytes"] > _BUNDLE_LIMIT:
+        raise ValueError("Bundle exceeds the remote verification limit")
     private = {"public": public, "files": files, "config": config}
     encoded = json.dumps(private, sort_keys=True, indent=2, allow_nan=False)
     with (run / "private.json").open("x", encoding="utf-8") as out:
@@ -286,7 +309,7 @@ def _parse_private(raw: bytes, artifact_id: str) -> tuple[dict, dict]:
     if not isinstance(files, dict):
         raise ValueError("Unexpected or missing inventory members")
     station = public["name"] != _FIXED["name"]
-    _check_files(files.keys(), station, "video" in public, public["name"] == _CONTACT["name"])
+    _check_files(files.keys(), public)
     for name, entry in files.items():
         if (
             not isinstance(entry, dict)
@@ -309,8 +332,7 @@ def verify(root, artifact_id: str) -> dict:
     path = run / "private.json"
     _plain(path)
     public, files = _parse_private(path.read_bytes(), artifact_id)
-    if files != _inventory(run, registered=True, station=public["name"] != _FIXED["name"],
-                            linked="video" in public, contact=public["name"] == _CONTACT["name"]):
+    if files != _inventory(run, public, registered=True):
         raise ValueError("Artifact integrity check failed")
     return public
 

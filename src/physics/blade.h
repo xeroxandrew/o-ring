@@ -148,7 +148,8 @@ struct Blades {
 // scales its contact diagonal by the effective / bare inverse inertia
 // ratio. Include the hinge spring and damper in that ratio before sharing
 // the pad between adjacent ring edges.
-inline void blade_impedance(const mjModel* m,const mjData* d,mjContact& c,int hinge) {
+inline void blade_impedance(const mjModel* m,const mjData* d,mjContact& c,int hinge,
+                            patch::Response response={}) {
   const int row=c.efc_address,v=m->jnt_dofadr[hinge];
   const bool sparse=mj_isSparse(m);
   const int start=sparse?d->efc_J_rowadr[row]:row*m->nv;
@@ -165,7 +166,7 @@ inline void blade_impedance(const mjModel* m,const mjData* d,mjContact& c,int hi
     effective+=jac*jac/(mass+added);
   }
   const double inverse=d->efc_diagA[row]*(effective/bare);
-  c.solimp[0]=c.solimp[1]=patch::tip_impedance(1/inverse);
+  c.solimp[0]=c.solimp[1]=patch::tip_impedance(1/inverse,response);
 }
 
 inline void test_blade() {

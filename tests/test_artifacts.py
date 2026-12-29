@@ -79,6 +79,60 @@ class ArtifactTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             artifacts.read_remote("example", self.key, "views.mp4")
 
+    def test_release_traces_are_private_and_required_only_for_release_runs(self):
+        video = dict(tag="station-extraction", sha256="a"*64, size_bytes=100)
+        self.mock_volume()
+        for name in ("capture", "handoff", "slipout", "timing", "finest", "bend"):
+            with self.subTest(experiment=name):
+                key = artifacts.new_id()
+                run = self.root / key
+                run.mkdir()
+                cfg = dict(experiment=name, video=video)
+                for filename in artifacts._STATION_FILES:
+                    (run / filename).write_bytes(b"test")
+                trace = run / "release.csv"
+                traced = name in ("capture", "handoff", "slipout")
+                if not traced:
+                    trace.write_bytes(b"test")
+                with self.assertRaisesRegex(ValueError, "Unexpected or missing station files"):
+                    artifacts.register(self.root, key, "b"*40, cfg)
+                if traced:
+                    trace.write_bytes(b"case,time_s\nopen,0.85\n")
+                else:
+                    trace.unlink()
+                row = artifacts.register(self.root, key, "b"*40, cfg)
+                self.assertEqual(artifacts.verify(self.root, key), row)
+                self.assertEqual(row["version"], "3" if traced else "2")
+                if traced:
+                    self.assertEqual(artifacts.read_remote("example", key, trace.name), (row, trace.read_bytes()))
+                    self.assertNotIn(trace.name, json.dumps(artifacts.recording(row, "hook-b-" + "a"*12)))
+                    trace.write_bytes(b"case,time_s\nopen,0.86\n")
+                    with self.assertRaises(ValueError):
+                        artifacts.read_remote("example", key, trace.name)
+                else:
+                    with self.assertRaises(ValueError):
+                        artifacts.read_remote("example", key, trace.name)
+
+    def test_original_capture_inventories_still_verify(self):
+        video = dict(tag="station-extraction", sha256="a"*64, size_bytes=100)
+        self.mock_volume()
+        for name, old in (("capture", artifacts._CAPTURE_V2), ("handoff", artifacts._HANDOFF_V2),
+                          ("timing", artifacts._TIMING_V2)):
+            with self.subTest(experiment=name):
+                key = artifacts.new_id()
+                run = self.root / key
+                run.mkdir()
+                for filename in artifacts._STATION_FILES:
+                    (run / filename).write_bytes(b"test")
+                with patch.dict(artifacts._RECORDINGS, {name: old}):
+                    row = artifacts.register(self.root, key, "b"*40, dict(experiment=name, video=video))
+                self.assertEqual(artifacts.verify(self.root, key), row)
+                self.assertEqual(artifacts.read_remote("example", key), (row, None))
+                with self.assertRaises(ValueError):
+                    artifacts.read_remote("example", key, "release.csv")
+                with self.assertRaises(ValueError):
+                    artifacts.merge(row, self.manifest)
+
     def test_contact_index_contains_only_the_public_recording(self):
         for name in ("preview.jpg", "ctest.log", "contact.csv", "squeeze.csv", "friction.csv"):
             (self.run / name).write_bytes(b"test")
@@ -158,6 +212,13 @@ class ArtifactTests(unittest.TestCase):
         report.unlink()
         with self.assertRaises(ValueError):
             artifacts.verify(self.root, self.key)
+
+    def test_oversized_bundle_is_rejected_before_sealing(self):
+        with patch.object(artifacts, "_BUNDLE_LIMIT", 11), self.assertRaisesRegex(ValueError, "limit"):
+            self.register()
+        self.assertFalse((self.run / "private.json").exists())
+        with patch.object(artifacts, "_BUNDLE_LIMIT", 12):
+            self.assertEqual(self.register()["size_bytes"], 12)
 
     def test_block_unapproved_paths(self):
         self.register()

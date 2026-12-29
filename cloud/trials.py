@@ -1,7 +1,7 @@
 """Native extraction cases as (nodes, step in microseconds, case)."""
 
 SHALLOW = ("depth", "refine", "damping", "threshold")
-CAPTURE = ("capture", "handoff", "timing")
+CAPTURE = ("capture", "handoff", "timing", "finest", "slipout")
 
 
 def _shallow_cases(experiment):
@@ -26,16 +26,19 @@ def _shallow_cases(experiment):
 
 def extraction_cases(experiment, tool):
     if experiment == "capture":
-        return ([(96, 50, name) for name in
+        return ([(96, 25, name) for name in
                  ("nominal", "limit", "edge", "lower", "higher", "inward")]
                 + [(96, 12.5, name) for name in ("open", "smooth", "supported", "nominal")])
     if experiment == "handoff":
-        return ([(n, dt, name) for name in ("nominal", "limit", "edge")
-                 for n, dt in ((96, 50), (192, 50), (96, 25))]
-                + [(96, 50, name) for name in ("half", "limit_half", "edge_half")]
+        return ([(n, 25, name) for name in ("nominal", "limit", "edge") for n in (96, 192)]
+                + [(96, 25, name) for name in ("half", "limit_half", "edge_half")]
                 + [(96, 6.25, name) for name in ("open", "smooth", "supported", "nominal")])
-    if experiment == "timing":
-        return [(96, dt, name) for name in ("nominal", "limit", "edge") for dt in (50, 12.5, 6.25)]
+    if experiment in ("timing", "finest"):
+        steps = (25, 50, 12.5, 6.25) if experiment == "timing" else (25, 6.25, 3.125)
+        return [(96, dt, name) for name in ("nominal", "limit", "edge") for dt in steps]
+    if experiment == "slipout":
+        return [(96, 12.5, name) for name in ("smooth", "legacy", "stiff", "fast", "slow", "quick",
+                                             "slow_new", "firm", "supported", "open", "nominal")]
     if experiment in SHALLOW:
         return _shallow_cases(experiment)
     # The first row is the recorded stroke. Change one variable per comparison.

@@ -154,6 +154,18 @@ class ContactViews {
     write(output);
   }
 
+  void save_release(const mjModel* m, mjData* d, const std::filesystem::path& output,
+                    const std::string& plate, double t, double outer, double inner,
+                    double depth, double height) {
+    frame(m, d, plate, "Slip-out  /  Plate "+plate, t,
+          outer+inner>1e-7?"PAD CONTACT":"UNLOADED", outer+inner>1e-7);
+    metric(0, "Outer normal", outer*1000, "mN");
+    metric(1, "Inner normal", inner*1000, "mN");
+    metric(2, "Receiver overlap", depth*1e6, "um");
+    metric(3, "Lift at receiver", height*1e6, "um");
+    write(output);
+  }
+
  private:
   void frame(const mjModel* m, mjData* d, const std::string& plate, const std::string& title,
              double time_s, const std::string& status, bool loaded) {

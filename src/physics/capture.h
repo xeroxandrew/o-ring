@@ -8,6 +8,7 @@ using namespace extraction;
 constexpr double radius=.01426, section=.001765, end=1.1;
 constexpr double receiver_spring=58;  // N/m per slide
 constexpr double angle=std::numbers::pi/8;
+constexpr double report_step=25e-6,trace_step=50e-6;
 
 struct Trial {
   std::string plate, experiment, mode;
@@ -20,6 +21,31 @@ struct Trial {
   int radial() const { return mode=="edge" || mode=="edge_half"?50:mode=="inward"?-50:0; }
   int target() const {
     return mode=="open"?3100:mode=="lower"?800:mode=="higher"?1000:950;
+  }
+  bool probe() const {
+    return experiment=="slipout" && mode!="smooth" && mode!="open" &&
+           mode!="nominal" && mode!="supported";
+  }
+  bool smooth() const { return mode=="smooth" || probe(); }
+  bool impact() const { return smooth() || mode=="open" || mode=="supported"; }
+  bool release_trace() const { return experiment=="slipout" || impact(); }
+  bool film() const {
+    return nodes==96 && (experiment=="slipout" ? mode=="smooth" && dt==12.5e-6 :
+                                                mode=="nominal" && dt==report_step);
+  }
+  // Change normal compliance while keeping K * tau fixed in the
+  // production pair. The two one-factor trials separate these effects.
+  int pad_stiffness() const {
+    if (mode=="legacy" || mode=="slow" || mode=="quick" || mode=="fast") return 4000;
+    return mode=="firm"?12000:8000;
+  }
+  int pad_tau_us() const {
+    if (mode=="legacy" || mode=="slow" || mode=="quick" || mode=="stiff") return 300;
+    return mode=="firm"?100:150;
+  }
+  int release_ms() const { return mode=="slow" || mode=="slow_new"?60:mode=="quick"?25:40; }
+  oring::patch::Response response() const {
+    return {double(pad_stiffness()),pad_tau_us()*1e-6};
   }
 };
 
@@ -44,13 +70,14 @@ struct Script {
   }
   // External opening forces in N. Zero drive leaves passive spring closure.
   double opening(double t,bool right) const {
-    if (!right) return 51*.000310*ramp(t,.85,.89);
+    if (!right) return 51*.000310*ramp(t,.85,.85+run.release_ms()*.001);
     return receiver_spring*.000304*ramp(t,.04,.10)*(run.mode=="open"?1:1-ramp(t,.80,.83));
   }
 };
 
 constexpr auto columns="plate,tool,experiment,case,nodes,dt_s,shallow_um,radial_um,target_um,"
-    "picker_hold_m,picker_slip_m,receiver_start_m,receiver_radius_m,left_release_ms,right_load_ms,"
+    "pad_n_m,pad_tau_us,release_ms,picker_hold_m,picker_slip_m,receiver_start_m,receiver_radius_m,"
+    "left_release_ms,right_load_ms,"
     "shared_ms,right_outer_n,right_inner_n,right_up_n,left_residual_n,held_m,slip_m,left_gap_m,"
     "right_gap_m,overlap_m,tracking_m,strain,bend_m,transfer_min_m,peak_ms,peak_surface,"
     "plate_steps,rigid_pair,faults,valid,captured";
@@ -78,7 +105,8 @@ struct Result {
   std::string row() const {
     std::ostringstream out;
     out<<std::setprecision(17)<<run.plate<<",hook,"<<run.experiment<<','<<run.mode<<','<<run.nodes
-       <<','<<run.dt<<','<<run.shallow()<<','<<run.radial()<<','<<run.target()<<','<<picker_hold
+       <<','<<run.dt<<','<<run.shallow()<<','<<run.radial()<<','<<run.target()
+       <<','<<run.pad_stiffness()<<','<<run.pad_tau_us()<<','<<run.release_ms()<<','<<picker_hold
        <<','<<picker_slip<<','<<start<<','<<radius_at_start<<','<<release<<','<<load<<','<<shared
        <<','<<outer<<','<<inner<<','<<up<<','<<residual<<','<<held<<','<<slip<<','<<left_gap
        <<','<<right_gap<<','<<overlap<<','<<tracking<<','<<strain<<','<<bend<<','<<minimum
