@@ -39,7 +39,7 @@ After each run, check usage as it settles.
 
 The first launch records a private volume name in `.private/volume.txt`. Keep that file and the same Modal workspace and environment. A verified run updates [the public index](../artifacts/manifest.jsonl) locally. Review the diff before committing.
 
-Review and commit the updated index before launching another run. Each experiment uses one worker, 8 GiB RAM, no GPU and no configured retries. Blade seating, the four shallow insertion sweeps and all three second-arm tests request eight CPU cores. Other runs request two. Startup allows 120 s, execution 300 s and scale-down 2 s. Image builds, platform restarts and storage can add usage.
+Review and commit the updated index before launching another run. Each experiment uses one worker, 8 GiB RAM, no GPU and no configured retries. Blade seating, the four shallow insertion sweeps and all five second-arm tests request eight CPU cores. Other runs request two. Allow 120 s for startup and 2 s for scale-down. Execution is limited to 600 s for second-arm tests and 300 s otherwise. Image builds, platform restarts and storage can add usage.
 
 ### Side contact and lift
 
@@ -110,18 +110,32 @@ Expect 45, 43, 16 and 30 rows per plate, respectively. Check the [test grid](../
 
 ### Second-arm capture
 
-Start a new draft release. Check both plates with the two `bend` commands above using the same source. Run the following commands individually. Review and commit the new recording entry after each one.
+Use a new draft and the `extraction` phase. Run both `bend` checks above on the same source first. Run each command separately. Verify the report and commit the recording entry before starting the next worker.
 
 ```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run slipout --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run slipout --plate B --tool hook --video-draft $tag
 .\.venv\Scripts\python.exe -B -m cloud.launch run capture --plate A --tool hook --video-draft $tag
 .\.venv\Scripts\python.exe -B -m cloud.launch run capture --plate B --tool hook --video-draft $tag
 .\.venv\Scripts\python.exe -B -m cloud.launch run handoff --plate A --tool hook --video-draft $tag
 .\.venv\Scripts\python.exe -B -m cloud.launch run handoff --plate B --tool hook --video-draft $tag
 .\.venv\Scripts\python.exe -B -m cloud.launch run timing --plate A --tool hook --video-draft $tag
 .\.venv\Scripts\python.exe -B -m cloud.launch run timing --plate B --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run finest --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run finest --plate B --tool hook --video-draft $tag
 ```
 
-`capture` tests ten placements and controls per plate. `handoff` checks the denser mesh, a 25 µs timestep and half-edge shifts in 16 cases including controls. `timing` checks the 50, 12.5 and 6.25 µs steps in nine cases. Each sweep films and replays the first nominal stroke. The [native review](../src/simulation/capture.cpp) writes `summary.json`. Check `passed` for numerical validity, `qualified` for the [transfer and refinement criteria](../PLAN.md#second-arm-capture) and `outcome` for the filmed case. A null `max_change` means a required comparison could not be made. Inspect `captured`, `faults` and `rigid_pair` for each row in `validation.csv`. Load and release times indicate the start of the final uninterrupted state. A value of −1 means that state did not persist. The `open`, `smooth` and `supported` controls share a shorter plate contact time constant in `capture` and `handoff`. Compare each supported control with the nominal case at the same timestep. Check `peak_ms` and `peak_surface` to locate the deepest contact in each trial.
+| Sweep | Cases per plate | What to check |
+|---|---:|---|
+| `slipout` | 11 | Pad response and picker opening speed at 12.5 µs. The filmed frictionless case must drop the ring. |
+| `capture` | 10 | Six placements at 25 µs and matched controls at 12.5 µs. |
+| `handoff` | 13 | Three placements on the base, dense and shifted meshes at 25 µs and controls at 6.25 µs. |
+| `timing` | 12 | Three placements at 50, 25, 12.5 and 6.25 µs. |
+| `finest` | 9 | Three placements at 25, 6.25 and 3.125 µs. |
+
+Read `summary.json` for the filmed `outcome`, numerical checks (`passed`) and [transfer and refinement tests](../PLAN.md#second-arm-capture) (`qualified`). The [native review](../src/simulation/capture.cpp) reports `max_change` as a fraction. A null means a comparison was unavailable. The 50 µs comparison appears separately in `baseline_change` for `timing`.
+
+Inspect `faults`, `rigid_pair`, `peak_surface`, `peak_ms` and `captured` in `validation.csv`. The seven alternative settings in `slipout` retain their fault flags and do not count toward qualification. Load and release times mark the start of the final uninterrupted state. A value of −1 means that state did not persist. Check both pads in [the release trace](../ARTIFACTS.md#open-a-private-report) for initial contact and loss of grip.
 
 ## Private limits
 
@@ -129,7 +143,7 @@ Check [rates](https://modal.com/pricing), eligible credits, storage and [workspa
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for inspection or press tests, `extraction` for side contact, lift or seating, or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for side contact, lift, seating or handoff, or `reference` for the sphere drop |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |
 | `allocation`, `lifetime_limit`, `verified_credit` | Approved amount, lifetime ceiling and eligible credit at baseline |

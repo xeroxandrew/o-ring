@@ -1,8 +1,66 @@
 # Results
 
+## Receiver contact and timestep
+
+**Both plates passed the [handoff checks](PLAN.md#second-arm-capture) at 25 µs.** The receiver held the raised arc for 100 ms after the picker unloaded. Without friction the ring slipped free and peak overlap stayed below 5 µm. This resolves [#21](https://github.com/xeroxandrew/o-ring/issues/21) and [#22](https://github.com/xeroxandrew/o-ring/issues/22) in simulation. The rest of the ring stayed in the groove.
+
+All 42 distinct primary trials held, including the six 50 µs baselines. The arc stayed at least 1.331 mm above its starting height during the final hold. Minimum corrected tool clearance was 13.09 µm on B. The ten receiver runs produced 110 rows covering 74 distinct cases. Repeats matched exactly. Six diagnostic rows exceeded the overlap limit, three on each plate.
+
+### Choosing the reporting step
+
+Receiver slip in µm on A / B, at 96 nodes. The shallow command leaves 145 µm of insertion. The outward offset is 50 µm.
+
+| Step (µs) | 180 µm | 145 µm | 145 µm, outward |
+|---:|---:|---:|---:|
+| 50 | 28.14 / 28.14 | 60.95 / 60.94 | 59.89 / 59.89 |
+| **25** | 34.07 / 34.06 | 71.90 / 71.90 | 70.99 / 70.99 |
+| 12.5 | 36.00 / 36.00 | 75.47 / 75.47 | 74.59 / 74.59 |
+| 6.25 | 36.56 / 36.55 | 76.50 / 76.49 | 75.61 / 75.61 |
+| 3.125 | 36.71 / 36.70 | 76.77 / 76.76 | 75.91 / 75.90 |
+
+With the revised pads, 50 µs understated slip at the shallow outward command by 15.73 µm on A and 15.72 µm on B against 6.25 µs. Both exceed the 10 µm limit. Comparing 25 µs against 3.125 µs, the largest differences were 4.92 and 4.91 µm. The last halving changed slip by at most 0.296 µm. Doubling the mesh to 192 nodes and shifting the 96-node mesh by half an edge at 25 µs each changed slip by less than 0.84 µm. All other refinement metrics passed the 10% limit.
+
+The picker had little margin. It used 98.975 µm of its 100 µm allowance at the shallow outward command. Keep the 180 µm target and the 35 µm shallow limit. Receiver slip reached 76.770 µm. The picker carried zero load throughout each final hold.
+
+### Contact during slip-out
+
+The [original pads](#frictionless-release) exceeded the 5 µm limit around 897 ms, as the ring slid free. We reran the same frictionless stroke with different receiver stiffnesses, contact time constants and picker opening times. The table gives the deepest overlap at either receiving pad between 850 and 940 ms at a 12.5 µs step.
+
+| Pad stiffness (N/m) | Time constant (µs) | Opening (ms) | A (µm) | B (µm) |
+|---:|---:|---:|---:|---:|
+| 4000 | 300 | 40 | 7.101 | 7.074 |
+| 8000 | 300 | 40 | 6.911 | 6.814 |
+| 4000 | 150 | 40 | 4.651 | 4.642 |
+| 4000 | 300 | 25 | 6.649 | 6.693 |
+| 4000 | 300 | 60 | 3.780 | 3.780 |
+| **8000** | **150** | **40** | **3.637** | **3.850** |
+| 8000 | 150 | 60 | 1.917 | 1.917 |
+| 12000 | 100 | 40 | 2.436 | 2.336 |
+
+Stiffening the receiver alone failed on both plates. Opening the picker over 60 ms reduced overlap with the original pads. The selected row preserves the 40 ms command and the nominal damping coefficient of 2.4 N s/m. The picker pads, slide springs and force limits stayed fixed. These tests establish numerical behavior for the chosen response. They do not identify the stiffness of a real pad.
+
+At 897 ms with the original response, the outer and inner slides on A moved at +8.49 and −2.76 mm/s. Both pads still pressed on the ring at 17.27 and 19.81 mN. With the revised response, A peaked at 896.65 ms with only the outer pad loaded (12.63 mN). On B both pads still carried load at the peak (19.90 and 15.38 mN at 896.91 ms). Both plates lost the ring. Peak overlap alone does not describe the load history.
+
+At both 12.5 and 6.25 µs the frictionless pads carried load at 850 ms and lost contact by 901 ms. The 6.25 µs peaks fell from 7.266 to 3.720 µm on A and from 7.278 to 3.595 µm on B. Parking the receiver produced zero receiver load. Restoring friction on the same fixture held the ring on both plates. Changing the groove time constant from 300 to 35 µs changed the supported measurements by at most 1.43% at the target depth.
+
+### Receiver recordings
+
+[Run the comparison](docs/cloud.md#second-arm-capture) · [Download the clips](https://github.com/xeroxandrew/o-ring/releases/tag/station-slip)
+
+The slip-out clips slow the release by a factor of 50. The four handoff sweeps per plate replay the same nominal stroke at one fifth speed. Their different checks are in the [reports](ARTIFACTS.md#open-a-private-report). Each link pairs an MP4 with its source revision.
+
+| Check | A | B |
+|---|---|---|
+| Picker seating | [hook-a-5e45393d4758](https://github.com/xeroxandrew/o-ring/releases/download/station-slip/hook-a-5e45393d4758.mp4) · [a6a1171](https://github.com/xeroxandrew/o-ring/commit/a6a11713b6f988f509a313b505cd27b0356f5017) | [hook-b-0f1a5e5ddf1d](https://github.com/xeroxandrew/o-ring/releases/download/station-slip/hook-b-0f1a5e5ddf1d.mp4) · [7aadc0a](https://github.com/xeroxandrew/o-ring/commit/7aadc0ad404391035324c507aeea7891b8b52ee5) |
+| Frictionless drop | [hook-a-d1df60d41e98](https://github.com/xeroxandrew/o-ring/releases/download/station-slip/hook-a-d1df60d41e98.mp4) · [4c5d2ce](https://github.com/xeroxandrew/o-ring/commit/4c5d2cefe29e36e217ee44e8473104d16fcca695) | [hook-b-6ef81664f3c4](https://github.com/xeroxandrew/o-ring/releases/download/station-slip/hook-b-6ef81664f3c4.mp4) · [4a1ad59](https://github.com/xeroxandrew/o-ring/commit/4a1ad5967f6d2a2adf349d4eda6abc9ad804f459) |
+| Handoff | [hook-a-5660adc8b209](https://github.com/xeroxandrew/o-ring/releases/download/station-slip/hook-a-5660adc8b209.mp4) · [d5894c3](https://github.com/xeroxandrew/o-ring/commit/d5894c3f42271b3f9a01b04738a5ad6a5b1a8bc9) | [hook-b-3dab6806b291](https://github.com/xeroxandrew/o-ring/releases/download/station-slip/hook-b-3dab6806b291.mp4) · [1a1c791](https://github.com/xeroxandrew/o-ring/commit/1a1c791563c56511387b3ac6c7e7607933206ce5) |
+| Mesh and alignment | [hook-a-497545f48541](https://github.com/xeroxandrew/o-ring/releases/download/station-slip/hook-a-497545f48541.mp4) · [043c7c6](https://github.com/xeroxandrew/o-ring/commit/043c7c6bcfc2ed1e70ca96af7df8edba2de9fa25) | [hook-b-f2665c31569e](https://github.com/xeroxandrew/o-ring/releases/download/station-slip/hook-b-f2665c31569e.mp4) · [8d761e0](https://github.com/xeroxandrew/o-ring/commit/8d761e0bee61bd128d0d3f3ad77d6bb26afb7e4c) |
+| Timestep sweep | [hook-a-5219ff70b443](https://github.com/xeroxandrew/o-ring/releases/download/station-slip/hook-a-5219ff70b443.mp4) · [8bd0c59](https://github.com/xeroxandrew/o-ring/commit/8bd0c5949b5a4c0b6800d4a426f1cbbfdca98f24) | [hook-b-1fe19e9b6a4f](https://github.com/xeroxandrew/o-ring/releases/download/station-slip/hook-b-1fe19e9b6a4f.mp4) · [3dfe101](https://github.com/xeroxandrew/o-ring/commit/3dfe1013e1aa578ad589d7c3ba386961e7f88395) |
+| Finer reference | [hook-a-d56fd32b4948](https://github.com/xeroxandrew/o-ring/releases/download/station-slip/hook-a-d56fd32b4948.mp4) · [0756a1b](https://github.com/xeroxandrew/o-ring/commit/0756a1b92670955f17ff0f338edc0abf62813fa9) | [hook-b-0488d34a8864](https://github.com/xeroxandrew/o-ring/releases/download/station-slip/hook-b-0488d34a8864.mp4) · [e1eb96c](https://github.com/xeroxandrew/o-ring/commit/e1eb96c0906c66a75508f3c3059b3e73c2e86671) |
+
 ## Second-arm capture
 
-**The receiver held the raised arc on both plates for 100 ms after the picker let go.** The complete [capture test](PLAN.md#second-arm-capture) failed its numerical checks. The frictionless control exceeded the 5 µm overlap limit and the 50 µs timestep understated slip. Keep peeling on hold.
+**The receiver held the raised arc on both plates for 100 ms after the picker let go.** The original [capture test](https://github.com/xeroxandrew/o-ring/blob/station-capture/PLAN.md#second-arm-capture) failed its numerical checks. The frictionless control exceeded the 5 µm overlap limit and the 50 µs timestep understated slip. See the [follow-up measurements](#receiver-contact-and-timestep).
 
 ### Transfer at 50 µs
 
@@ -28,7 +86,7 @@ All 36 distinct primary trials held the ring. Each plate had three commands at s
 | 35 µm high | 97.79 / 97.79 | 77.16 / 77.15 | 1.330 / 1.330 |
 | 35 µm high and 50 µm outward | 98.93 / 98.93 | 76.15 / 76.15 | 1.333 / 1.333 |
 
-Doubling the mesh changed receiver slip by at most 0.46 µm. Shifting the mesh changed it by less than 0.93 µm. Both comparisons passed the 10% test on all metrics. The timestep comparison failed. At the shallow outward command, reducing the step from 50 to 6.25 µs added 10.50 µm of slip on A and 10.46 µm on B. We allow less than 10 µm of change, one tenth of the slip allowance. The final halving from 12.5 to 6.25 µs changed slip by at most 0.62 µm. [#22](https://github.com/xeroxandrew/o-ring/issues/22) tracks the choice of reporting step.
+Doubling the mesh changed receiver slip by at most 0.46 µm. Shifting the mesh changed it by less than 0.93 µm. Both comparisons passed the 10% test on all metrics. The timestep comparison failed. At the shallow outward command, reducing the step from 50 to 6.25 µs added 10.50 µm of slip on A and 10.46 µm on B. We allow less than 10 µm of change, one tenth of the slip allowance. The final halving from 12.5 to 6.25 µs changed slip by at most 0.62 µm. [#22](https://github.com/xeroxandrew/o-ring/issues/22) records the original timestep failure.
 
 ### Frictionless release
 
@@ -40,7 +98,7 @@ We ran the controls with a 35 µs contact time constant across the groove. Chang
 | Frictionless | Invalid | 7.101 / 7.074 µm | 7.266 / 7.278 µm |
 | Normal friction | Yes | 3.755 / 3.755 µm | 3.754 / 3.754 µm |
 
-The frictionless receiver lost the ring on both plates. Its largest overlap was at a receiving pad at 897.00 ms and 896.95 ms respectively, after the picker unloaded. Neither timestep resolves slip-out within the 5 µm limit. [#21](https://github.com/xeroxandrew/o-ring/issues/21) tracks the contact fault. We cannot infer a minimum friction coefficient from these trials.
+The frictionless receiver lost the ring on both plates. Its largest overlap was at a receiving pad at 897.00 ms and 896.95 ms respectively, after the picker unloaded. Neither timestep resolves slip-out within the 5 µm limit. [#21](https://github.com/xeroxandrew/o-ring/issues/21) records the original contact fault. We cannot infer a minimum friction coefficient from these trials.
 
 ### Earlier attempts
 
@@ -48,7 +106,7 @@ The first setup put the two link 4 housings into contact at reset. All eight A t
 
 The final design uses 58 N/m receiver springs and a 950 µm approach. We changed both together, so these results cannot isolate the effect of spring stiffness. The simulation assumes a rigid stem, a known fixture pose, critical blade damping and a fixed ring cross section. The measurements apply to the raised arc. The rest of the ring stays in the groove.
 
-The first combined refinement run hit its time limit and produced no result. We split the sweep into [three runs per plate](docs/cloud.md#second-arm-capture). The six final runs produced 70 rows with 54 distinct cases including controls and height probes. Each recorded stroke matched its reset replay. All 15 native tests passed on each build.
+The first combined refinement run hit its time limit and produced no result. We split the sweep into [three runs per plate](https://github.com/xeroxandrew/o-ring/blob/station-capture/docs/cloud.md#second-arm-capture). The six final runs produced 70 rows with 54 distinct cases including controls and height probes. Each recorded stroke matched its reset replay. All 15 native tests passed on each build.
 
 ### Handoff recordings
 

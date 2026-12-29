@@ -12,9 +12,9 @@ Start with the [C++20 handoff](src/simulation/capture.cpp). It drives [both arms
 
 Both grooves are 4 mm wide. Cut the second groove half a millimeter deeper and the hook has 60% less rubber above the surface.
 
-Both plates passed the 100 ms handoff at the 180 µm target and the 145 µm shallow boundary. The 50 µs step understated receiver slip by up to 10.50 µm. The frictionless control also exceeded the contact overlap limit. Both checks remain open before peeling. [Measurements and limits](STATUS.md#second-arm-capture).
+Both arms passed the handoff on plates A and B at 180 µm and 145 µm insertion. The second arm held the raised arc for 100 ms. Without friction on the receiving pads, the ring slipped back into the groove. The rest of the seal stayed seated. [Measurements and limits](STATUS.md#receiver-contact-and-timestep).
 
-[A · handoff (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-a-9743e0fb9ecf.mp4) · [B · handoff (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-capture/hook-b-1ad315f3a2c4.mp4) · [All capture recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-capture)
+[A · handoff](https://github.com/xeroxandrew/o-ring/releases/download/station-slip/hook-a-5660adc8b209.mp4) · [B · handoff](https://github.com/xeroxandrew/o-ring/releases/download/station-slip/hook-b-3dab6806b291.mp4) · [A · slip-out](https://github.com/xeroxandrew/o-ring/releases/download/station-slip/hook-a-d1df60d41e98.mp4) · [B · slip-out](https://github.com/xeroxandrew/o-ring/releases/download/station-slip/hook-b-6ef81664f3c4.mp4) · [All recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-slip)
 
 ## Run the station
 
