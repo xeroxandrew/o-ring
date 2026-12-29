@@ -295,7 +295,10 @@ def make_job(volume_name: str, experiment: str):
         except subprocess.CalledProcessError as exc:
             # Only local build and simulation processes enter this path.
             # Neither the SDK nor the networked image builder feeds this stream.
-            detail = exc.stdout.decode("utf-8", errors="replace")[-1600:]
+            detail = exc.stdout.decode("utf-8", errors="replace")
+            if stage == "ctest" and "***Failed" in detail:
+                detail = detail[:detail.index("***Failed") + 20]
+            detail = detail[-1600:]
             detail = re.sub(r"/tmp/[^/ ]+/", "build/", detail)
             return {"failure": stage, "detail": " ".join(detail.split())[-1200:]}
         except Exception as exc:

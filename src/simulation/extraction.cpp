@@ -422,6 +422,8 @@ void bench(const fs::path& tool) {
   if (!d) throw std::runtime_error("Missing fixture state");
   const int slides[]={mj_name2id(m,mjOBJ_JOINT,"outer_slide"),mj_name2id(m,mjOBJ_JOINT,"inner_slide")};
   const int pads[]={mj_name2id(m,mjOBJ_GEOM,"terminal"),mj_name2id(m,mjOBJ_GEOM,"heel")};
+  const int center=mj_name2id(m,mjOBJ_SITE,"tool_tip");
+  if (center<0) throw std::runtime_error("Missing clip midpoint");
   for (int i:{0,1}) if (slides[i]<0 || pads[i]<0) throw std::runtime_error("Invalid fixture names");
   mj_forward(m,d);
   for (double force:{.007,.014,0.}) {
@@ -437,7 +439,9 @@ void bench(const fs::path& tool) {
     mj_forward(m,d);
     for (int i:{0,1}) {
       const double slide=d->qpos[m->jnt_qposadr[slides[i]]];
-      const double pad=mju_dot3(d->geom_xpos+3*pads[i],d->xaxis+3*slides[i]);
+      mjtNum offset[3];
+      mju_sub3(offset,d->geom_xpos+3*pads[i],d->site_xpos+3*center);
+      const double pad=mju_dot3(offset,d->xaxis+3*slides[i]);
       const double deflection=pad-.00156-slide;
       std::cout<<"Blade "<<i<<" load "<<force*1000<<" mN, deflection "<<deflection*1e6<<" um\n";
       if (!(std::abs(slide-force/51)<1e-7 && std::abs(deflection-force/blades.beam.spring())<1e-7))
