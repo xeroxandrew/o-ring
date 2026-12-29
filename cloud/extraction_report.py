@@ -168,6 +168,25 @@ def _change(value):
     return f"{value:.2%}"
 
 
+def _blade_refinement(summary):
+    comparisons = (
+        ("fine_time", "50 to 12.5 µs"),
+        ("finest_time", "50 to 6.25 µs"),
+        ("last_halving", "12.5 to 6.25 µs"),
+        ("smooth_time", "Frictionless, 50 to 12.5 µs"),
+        ("outer_mesh", "Outward, 96 to 192 nodes"),
+        ("outer_time", "Outward, 50 to 25 µs"),
+    )
+    changes = [f"{label} <strong>{_change(summary[name + '_change'])}</strong>"
+               for name, label in comparisons if name + "_change" in summary]
+    ratio = summary.get("damping_ratio")
+    if ratio is not None:
+        if type(ratio) not in (float, int) or not math.isfinite(ratio) or ratio < 0:
+            raise ValueError("Invalid modal damping ratio")
+        changes.append(f"Assumed modal damping ratio <strong>{ratio:g}</strong>")
+    return "<p>" + " · ".join(changes) + "</p>" if changes else ""
+
+
 def render_report(run: Path, tag: str) -> Path:
     summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
     plate, tool, experiment = summary["plate"], summary["tool"], summary["experiment"]
@@ -226,7 +245,7 @@ def render_report(run: Path, tag: str) -> Path:
         duration=f"{duration*1e3:g}", replay="identical" if summary["replay_identical"] else "mismatch",
         status="Passed" if summary["passed"] else "Failed", outcome=outcome,
         mesh=_change(summary["mesh_change"]), step=_change(summary["time_change"]),
-        rotation=_change(summary["phase_change"]),
+        rotation=_change(summary["phase_change"]), extra=_blade_refinement(summary) if blade else "",
         normal=_plot(trace, "Normal load · mN", ("Tip", "Heel") if tool == "hook" else ("Tip",), 1, 1e3),
         force=_plot(trace, "Force on ring · mN", ("Radial", "Vertical"), 3, 1e3),
         motion=_plot(trace, "Ring lift · µm", ("Lift",), 6, 1e6),
@@ -290,6 +309,7 @@ $blades
 <section><h2>Refinement and controls</h2>
 <p>Maximum changes were <strong>$mesh</strong> from 96 to 192 nodes, <strong>$step</strong> from
 50 to 25 µs and <strong>$rotation</strong> after rotating the mesh by half an edge.</p>
+$extra
 <p>Tip and heel are separate normal loads. Radial and vertical show the resultant force on the ring.
 Positive values point inward and upward, respectively. The first four force columns average the $preload preload.
 $geometry Peaks include the steps between plotted samples. Lift tracks the largest local rise of the ring

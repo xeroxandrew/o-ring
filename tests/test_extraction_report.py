@@ -152,7 +152,11 @@ class ExtractionReportTests(unittest.TestCase):
 
     def test_longer_seating_preload(self):
         self.blades("bend", lift_ms=480)
+        self.summary.update(finest_time_change=.018, smooth_time_change=.004, damping_ratio=1.)
         page = self.render("station-bend")
+        self.assertIn("50 to 6.25 µs <strong>1.80%</strong>", page)
+        self.assertIn("Frictionless, 50 to 12.5 µs <strong>0.40%</strong>", page)
+        self.assertIn("Assumed modal damping ratio <strong>1</strong>", page)
         self.assertIn("560 ms simulated", page)
         self.assertEqual(page.count("450–480 ms preload"), 2)
         self.assertNotIn("150–180 ms", page)
