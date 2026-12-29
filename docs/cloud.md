@@ -41,13 +41,33 @@ The first launch records a private volume name in `.private/volume.txt`. Keep th
 
 Review and commit the updated index before launching another run. Each experiment uses one worker, two CPU cores, 8 GiB RAM, no GPU and no configured retries. Startup allows 120 s, execution 300 s and scale-down 2 s. Image builds, platform restarts and storage can add usage.
 
+### Side contact and lift
+
+Use a clean checkout and a fresh GitHub draft as above. Set the private phase to `extraction`. Run these commands separately. After each success, review and commit the new [recording entry](../ARTIFACTS.md) before launching another worker.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run flank --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run flank --plate B --tool hook --video-draft $tag
+```
+
+Both summaries must have `passed` and `replay_identical` set to true. The [lift check](../cloud/gate.py) reads the latest completed flank runs from the private ledger. It verifies the two inventories, compares their recording entries and checks the C++ sources, models, CMake, station assembly and worker against the current commit. Repeat both checks if those sources change.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run lift --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run lift --plate B --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run lift --plate A --tool probe --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run lift --plate B --tool probe --video-draft $tag
+```
+
+The [C++ trial](../src/simulation/extraction.cpp) records the 96-node stroke and replays it from reset. The report shows all six flank cases or eight lift cases. Check [the retention criteria](../PLAN.md#scripted-lift-and-retention) alongside the numerical result. A stroke can pass every numerical check and still lose the ring.
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for the two arms or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for flank or lift, or `reference` for the sphere drop |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |
 | `allocation`, `lifetime_limit`, `verified_credit` | Approved amount, lifetime ceiling and eligible credit at baseline |
