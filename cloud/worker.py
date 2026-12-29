@@ -20,6 +20,7 @@ STATION = (
     "src/simulation/station.cpp", "src/physics/validation.cpp", "src/robotics/arms.h",
     "src/physics/fixture.cpp", "models/station.xml", "models/tools/hook.xml", "models/tools/probe.xml",
     "src/physics/friction.cpp", "src/physics/squeeze.cpp", "src/physics/seams.cpp",
+    "src/physics/review.cpp",
     "src/simulation/contact.cpp", "src/robotics/contact.h", "src/rendering/contact.h",
 )
 
@@ -169,7 +170,7 @@ def make_job(volume_name: str, experiment: str):
                         "-DMUJOCO_ROOT=/opt/mujoco", "-DORING_STATION=" + ("ON" if station else "OFF"))
                 execute("cmake", "--build", build, "--parallel", "2")
                 stage = "ctest"
-                log = execute("ctest", "--test-dir", build, "--no-tests=error", "--output-on-failure")
+                log = execute("ctest", "--test-dir", build, "--no-tests=error", "--verbose")
                 stage = "simulation"
                 run.mkdir(exist_ok=False)
                 (run / "ctest.log").write_bytes(log)
@@ -185,6 +186,9 @@ def make_job(volume_name: str, experiment: str):
 
                 stage = "report"
                 summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
+                if contact:
+                    summary["sweep"] = json.loads(execute(build / "oring_review", run))
+                    (run / "summary.json").write_text(json.dumps(summary, allow_nan=False) + "\n")
                 # A finite measurement that fails its physical screen is still evidence.
                 # Invalid simulations exit nonzero before reaching this point.
                 if summary["mujoco_version"] != version:

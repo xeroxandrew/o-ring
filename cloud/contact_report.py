@@ -90,6 +90,23 @@ def _plot(trace, title, labels, index, scale):
 <line x1="58" x2="58" y1="6" y2="117" stroke="#142d35"/></svg></figure>"""
 
 
+def _review(summary):
+    if "sweep" not in summary:
+        return ""
+    checks = summary["sweep"]
+    if type(checks["passed"]) is not bool or type(checks["failed_rows"]) is not int:
+        raise ValueError("Invalid sweep results")
+    status = "Passed" if checks["passed"] else "Failed"
+    values = []
+    for name in ("mesh_change", "time_change", "phase_change"):
+        value = checks[name]
+        values.append("undefined" if value is None else f"{_numbers([value])[0]:.2%}")
+    return (f"<h2>Numerical screen · {status}</h2><p>{checks['failed_rows']} of 39 trials failed. "
+            f"Maximum changes were {values[0]} on mesh refinement, {values[1]} on timestep "
+            f"refinement and {values[2]} after rotating the ring by half an edge. "
+            "The limit is 10% for each comparison.</p>")
+
+
 def render_report(run: Path, tag: str) -> Path:
     summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
     plate, tool, version = summary["plate"], summary["tool"], summary["mujoco_version"]
@@ -103,6 +120,7 @@ def render_report(run: Path, tag: str) -> Path:
         raise ValueError("Incomplete contact trajectory")
     page = _PAGE.substitute(
         policy=_policy(tag), player=player(run.name, tag), version=version, plate=plate, tool=tool,
+        screen=_review(summary),
         replay="identical" if summary["replay_identical"] else "mismatch",
         force=_plot(trace, "Force · mN", ("Normal", "Tangential"), 1, 1e3),
         motion=_plot(trace, "Distance · µm", ("Deflection", "Overlap"), 5, 1e6),
@@ -147,6 +165,7 @@ tr>:first-child{background:inherit}caption{width:max-content;padding-bottom:6px;
 <p>320 ms of simulated motion · 50 µs timestep · 1 ms samples · Replay after reset <b>$replay</b></p>
 <main><div>$player<p>5× slow motion · 32 frames captured at 100 Hz and played at 20 fps.</p></div>
 <div>$force$motion</div></main>
+$screen
 <aside>Each flag reports the simulator’s numerical checks. Review failed rows before interpreting the
 measurements. These tests do not establish rubber material accuracy or successful extraction.</aside>
 <section><h2>Hold and slide</h2>

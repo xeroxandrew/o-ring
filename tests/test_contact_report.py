@@ -32,6 +32,14 @@ class ContactReportTests(unittest.TestCase):
                 csv.writer(f).writerows(rows)
         return render_report(self.run, tag).read_text(encoding="utf-8")
 
+    def test_native_sweep_failure_survives_render(self):
+        self.summary["sweep"] = dict(passed=False, failed_rows=2, mesh_change=.13,
+                                     time_change=None, phase_change=.001)
+        page = self.render()
+        self.assertIn("Numerical screen · Failed", page)
+        self.assertIn("13.00% on mesh", page)
+        self.assertIn("undefined on timestep", page)
+
     def test_github_player_and_charts(self):
         self.trace[160][1:3] = [.003, -.001]
         self.trace[160][5:7] = [.00016, .000002]

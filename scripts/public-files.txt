@@ -32,6 +32,7 @@ scripts/public-files.txt
 scripts/publication.py
 src/physics/fixture.cpp
 src/physics/friction.cpp
+src/physics/review.cpp
 src/physics/seams.cpp
 src/physics/squeeze.cpp
 src/physics/validation.cpp
