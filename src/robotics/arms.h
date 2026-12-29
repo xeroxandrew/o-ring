@@ -15,6 +15,7 @@ namespace oring {
 // Symmetric inspection motion for the Menagerie YAM linear_4310. Coordinates
 // are metres in the bench frame. The fixed wrist pitch aims each D405 inward.
 class Arms {
+  friend class ContactDrive;
   using Pose = std::array<double, 6>;
   using State = std::array<double, 14>;
   struct Side {
@@ -38,8 +39,7 @@ class Arms {
 
   // Planar elbow-up IK. After subtracting the fixed wrist-to-grasp vector,
   // the two effective links form a triangle. Link 3 has a 60 mm offset.
-  static Pose solve(double x, double z) {
-    constexpr double pitch = std::numbers::pi / 4;
+  static Pose solve(double x, double z, double pitch = std::numbers::pi / 4) {
     constexpr double upper = 0.264, reach = 0.074 + 0.0353 + 0.1347;
     const double fore = std::hypot(0.245, 0.060);
     const double r = 0.340 - 0.020 - x - reach * std::cos(pitch);

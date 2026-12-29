@@ -1,0 +1,218 @@
+// Press the assembled picker into the seated ring, slide along the groove and withdraw.
+#include "../robotics/contact.h"
+#include "../rendering/contact.h"
+
+#include <iostream>
+#include <memory>
+#include <string_view>
+
+namespace fs = std::filesystem;
+namespace {
+struct Load {
+  double normal = 0, tangent = 0, overlap = 0;
+  bool strike = false;
+};
+
+Load measure(const mjModel* m, const mjData* d, int tool, int plate, bool smooth) {
+  Load load;
+  for (int i = 0; i < d->ncon; ++i) {
+    const auto& c = d->contact[i];
+    if (c.efc_address < 0) continue;
+    if (!std::isfinite(c.dist)) throw std::runtime_error("Invalid contact");
+    load.overlap = std::max(load.overlap, -c.dist);
+    const int rigid = c.flex[0] == 0 ? 1 : (c.flex[1] == 0 ? 0 : -1);
+    if (rigid < 0) {
+      load.strike = true;  // Any rigid contact is unintended, including tool on plate.
+      continue;
+    }
+    if (c.geom[rigid] < 0) throw std::runtime_error("Unexpected ring self-contact");
+    const int body = m->geom_bodyid[c.geom[rigid]];
+    if (body == plate) continue;
+    if (body != tool) {
+      load.strike = true;
+      continue;
+    }
+    mjtNum f[6]{};
+    mj_contactForce(m, d, i, f);
+    const double drag = std::hypot(f[1], f[2]);
+    if (!std::isfinite(f[0]) || !std::isfinite(drag) || f[0] < -1e-10 ||
+        (smooth ? c.dim != 1 : (c.dim != 3 || std::abs(c.friction[0]-.70) > 1e-8)) ||
+        drag > (smooth ? 0. : .70)*f[0] + 1e-8)
+      throw std::runtime_error("Unexpected contact dimension, friction or force");
+    // Sum magnitudes at the active patches. This is not a wrist wrench.
+    load.normal += f[0];
+    load.tangent += drag;
+  }
+  return load;
+}
+
+struct Trial {
+  std::string plate, tool, mode;
+  int mount, base;
+  double top, pitch;
+};
+
+struct Sample {
+  std::string row, trace;
+  bool valid;
+};
+
+Sample simulate(const mjModel* m, mjData* d, const Trial& run, const fs::path& frames,
+                oring::ContactViews* views) {
+  mj_resetData(m,d);
+  oring::ContactDrive arm(m,d,run.top,run.pitch,run.mode=="clear");
+  const int nodes = m->flex_vertnum[0];
+  const double dt = m->opt.timestep;
+  auto ticks = [dt](double t){return int(std::lround(t/dt));};
+  const int steps = ticks(.32);
+  int nearest = 0;
+  double peak = 0, overlap = 0, strain = 0, tracking = 0, deflection = 0;
+  double hold = 0, slide = 0, drag = 0, slip = 0;
+  int hits = 0, contact = 0;
+  std::ostringstream trace;
+  trace << std::setprecision(17)
+        << "time_s,normal_n,tangent_n,tip_y_m,ring_y_m,deflection_m,overlap_m,tracking_m\n";
+  std::vector<double> baseline(nodes/2);
+  for (int k=0; k<=steps; ++k) {
+    const double t = k*dt;
+    if (std::abs(d->time-t)>1e-9) throw std::runtime_error("Unexpected reset");
+    if (k < steps) {
+      arm.command(d);
+      mj_step(m,d);
+      arm.check(d);
+    } else {
+      mj_forward(m,d);
+    }
+    for (const auto& w : d->warning)
+      if (w.number) throw std::runtime_error("Solver warning during stroke");
+
+    // Position-dependent fields and contact forces after mj_step refer to
+    // the input time. Sample the endpoint separately with mj_forward.
+    const auto load = measure(m,d,run.mount,run.base,run.mode=="smooth");
+    const auto tip = arm.point(d);
+    const double error = arm.error(d,t);
+    if (!std::isfinite(error)) throw std::runtime_error("Nonfinite tracking error");
+    tracking = std::max(error,tracking);
+    overlap = std::max(overlap,load.overlap);
+    if (k < steps) {
+      hits += load.strike;
+      contact += load.normal > 1e-7;
+    }
+    deflection = 0;
+    for (int i=0; i<nodes; ++i) {
+      const auto* p = d->flexvert_xpos + 3*i;
+      if (!k && p[0] < d->flexvert_xpos[3*nearest]) nearest=i;
+      const double e = d->flexedge_length[i]/m->flexedge_length0[i]-1;
+      if (!std::isfinite(e)) throw std::runtime_error("Invalid strain");
+      strain = std::max(strain,std::abs(e));
+      if (i >= nodes/2) continue;
+      const double span = mju_dist3(p,p+3*(nodes/2));
+      if (!std::isfinite(span)) throw std::runtime_error("Invalid diameter");
+      if (!k) baseline[i]=span;
+      deflection = std::max(deflection,std::abs(span-baseline[i]));
+    }
+    peak = std::max(peak,deflection);
+    const double y = d->flexvert_xpos[3*nearest+1];
+    if (k == ticks(.14)) slip = y-tip[1];
+    if (k == ticks(.20)) slip += tip[1]-y;
+    if (k >= ticks(.12) && k < ticks(.14)) hold += load.normal;
+    if (k >= ticks(.14) && k < ticks(.20)) {
+      slide += load.normal;
+      drag += load.tangent;
+    }
+    if (k % ticks(.001) == 0)
+      trace << t << ',' << load.normal << ',' << load.tangent << ',' << tip[1] << ',' << y
+            << ',' << deflection << ',' << load.overlap << ',' << error << '\n';
+    if (views && k < steps && k % ticks(.01) == 0)
+      views->save(m,d,frames/(std::to_string(k/ticks(.01))+".ppm"),run.plate,run.tool,t,
+                  load.normal,load.tangent,deflection,load.overlap);
+  }
+  hold /= ticks(.02);
+  slide /= ticks(.06);
+  drag /= ticks(.06);
+  const bool expected = run.mode=="clear" ? contact==0 :
+      (hold>1e-4 && slide>1e-4 && (run.mode=="smooth" ? drag<1e-8 : drag>1e-5));
+  const bool valid = expected && !hits && overlap<5e-6 && strain<.05 && tracking<.00015;
+  std::ostringstream row;
+  row << std::setprecision(15) << run.plate << ',' << run.tool << ',' << run.mode << ','
+      << nodes << ',' << dt << ',' << run.pitch << ',' << contact*dt*1000 << ',' << hits
+      << ',' << hold << ',' << slide << ',' << drag << ',' << slip << ',' << peak << ','
+      << deflection << ',' << overlap << ',' << strain << ',' << tracking << ',' << valid << '\n';
+  return {row.str(),trace.str(),valid};
+}
+
+void write(const fs::path& path, const std::string& data, bool append=false) {
+  std::ofstream out;
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.open(path,append ? std::ios::app : std::ios::trunc);
+  out << data;
+  out.close();
+}
+} // namespace
+
+int main(int argc,char** argv) try {
+  if (argc!=6 && argc!=7) throw std::runtime_error("Usage: oring_contact scene.xml output A|B hook|probe case [frames]");
+  const fs::path root(argv[2]);
+  const std::string plate(argv[3]), tool(argv[4]), mode(argv[5]);
+  const bool record = argc == 7;
+  if ((plate!="A" && plate!="B") || (tool!="hook" && tool!="probe") ||
+      (mode!="nominal" && mode!="clear" && mode!="smooth" && mode!="angle" && mode!="half"))
+    throw std::runtime_error("Invalid development case");
+  char error[2048]{};
+  std::unique_ptr<mjModel,decltype(&mj_deleteModel)> model(
+      mj_loadXML(argv[1],nullptr,error,sizeof(error)),mj_deleteModel);
+  auto* m=model.get();
+  if (!m || *error) throw std::runtime_error(*error ? error : "Station not loaded");
+  const int mount = mj_name2id(m,mjOBJ_BODY,"left_tool");
+  const int base = mj_name2id(m,mjOBJ_BODY,"plate");
+  const int floor = mj_name2id(m,mjOBJ_GEOM,"groove_floor");
+  if (mount<0 || base<0 || floor<0 || m->nflex!=1 || m->nu!=14 ||
+      m->flex_vertnum[0]!=m->flex_edgenum[0] || m->flex_vertnum[0]%2 ||
+      m->opt.timestep<.000025 || m->opt.timestep>.0001)
+    throw std::runtime_error("Invalid loaded station");
+  const double top = m->geom_pos[3*floor+2] + m->geom_size[3*floor+2] + 2*m->flex_radius[0];
+  if (std::abs(top-(plate=="A"?.00883:.00833))>1e-9 ||
+      m->body_geomnum[mount]!=(tool=="hook"?5:3))
+    throw std::runtime_error("Mismatched plate or tool");
+  // Use the same normal contact parameters as the ring. Otherwise the
+  // tool's default time constant would soften the interface by mixing.
+  for (int i=0; i<m->ngeom; ++i) {
+    if (m->geom_bodyid[i]!=mount) continue;
+    m->geom_priority[i]=1;
+    m->geom_condim[i]=mode=="smooth" ? 1 : 3;
+    m->geom_friction[3*i]=.70;
+    mju_copy(m->geom_solref+mjNREF*i,m->flex_solref,mjNREF);
+    mju_copy(m->geom_solimp+mjNIMP*i,m->flex_solimp,mjNIMP);
+  }
+  const Trial trial{plate,tool,mode,mount,base,top,mode=="angle"?50.:45.};
+  std::unique_ptr<mjData,decltype(&mj_deleteData)> data(mj_makeData(m),mj_deleteData);
+  if (!data) throw std::runtime_error("No state");
+  std::unique_ptr<oring::ContactViews> views;
+  const fs::path frames(record?argv[6]:"");
+  if (record) {
+    fs::create_directory(frames);
+    views = std::make_unique<oring::ContactViews>(m);
+  }
+  const auto result=simulate(m,data.get(),trial,frames,views.get());
+  if (record) {
+    const auto replay=simulate(m,data.get(),trial,frames,nullptr);
+    if (replay.trace!=result.trace || replay.row!=result.row)
+      throw std::runtime_error("Stroke changed after reset");
+    write(root/"trajectory.csv",result.trace);
+    std::ostringstream summary;
+    summary << "{\"plate\":\"" << plate << "\",\"tool\":\"" << tool
+            << "\",\"mujoco_version\":\"" << mj_versionString() << "\",\"duration_s\":0.32"
+            << ",\"timestep_s\":" << m->opt.timestep << ",\"replay_identical\":true"
+            << ",\"screen_passed\":" << (result.valid?"true":"false") << "}\n";
+    write(root/"summary.json",summary.str());
+  }
+  const auto csv=root/"contact.csv";
+  if (!fs::exists(csv))
+    write(csv,"plate,tool,case,nodes,dt_s,pitch_deg,contact_ms,plate_steps,hold_n,slide_n,drag_n,"
+              "slip_m,peak_deflection_m,residual_m,overlap_m,peak_strain,tracking_m,valid\n");
+  write(csv,result.row,true);
+  return 0;
+} catch (const std::exception& e) {
+  std::cerr << "Contact test failed: " << e.what() << '\n';
+  return 2;
+}

@@ -19,6 +19,8 @@ STATION = (
     "cloud/scene.py", "cloud/fixture.py", "cloud/station_report.py",
     "src/simulation/station.cpp", "src/physics/validation.cpp", "src/robotics/arms.h",
     "src/physics/fixture.cpp", "models/station.xml", "models/tools/hook.xml", "models/tools/probe.xml",
+    "src/physics/friction.cpp", "src/physics/squeeze.cpp", "src/physics/seams.cpp",
+    "src/simulation/contact.cpp", "src/robotics/contact.h", "src/rendering/contact.h",
 )
 
 

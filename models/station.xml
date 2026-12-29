@@ -26,6 +26,7 @@
     <camera name="overhead" pos="0 0 1.30" fovy="43"/>
     <camera name="overview" pos=".27 -1.26 .86" xyaxes="1.26 .27 0 -.1863 .8694 1.6605" fovy="34"/>
     <camera name="closeup" pos="0 -.092 .086" xyaxes="1 0 0 0 .0795 .092" fovy="24"/>
+    <camera name="contact" pos=".00174 -.034 .02630" xyaxes=".034 .016 0 -.272 .578 1.412" fovy="14"/>
 
     <geom name="ground" type="plane" pos="0 0 -.08" size="2 2 .1" material="slot"/>
     <body name="bench">
