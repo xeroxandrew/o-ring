@@ -144,6 +144,9 @@ def render_report(run: Path, tag: str = "station-v1") -> Path:
         raise ValueError("Invalid simulation clock")
     plots, height = _elbows(run / "trajectory.csv", duration)
     checks, sensitivity = _ring_table(run / "validation.csv")
+    hold, tip = _numbers([arms["hold_error_m"], arms["tip_error_m"]])
+    if arms["hold_samples"] != round(.1 / dt) + 1:
+        raise ValueError("Incomplete hold measurement")
     error, travel, rate, contacts, force, left, right, mismatch = _numbers(arms[k] for k in (
         "final_error_m", "travel_m", "peak_joint_speed_rad_s", "arm_contact_steps",
         "peak_arm_contact_n", "left_open", "right_open", "max_finger_mismatch_m"))
@@ -151,7 +154,8 @@ def render_report(run: Path, tag: str = "station-v1") -> Path:
         version=version, plate=plate, tool=tool, duration=f"{duration:g}", dt=f"{dt*1e6:g}",
         status="Passed" if arms["passed"] else "Failed",
         replay="identical" if summary["replay_identical"] else "mismatch",
-        error=f"{error*1e3:.3f}", travel=f"{travel*1e3:.2f}", rate=f"{rate:.3f}",
+        error=f"{error*1e6:.2f}", hold=f"{hold*1e6:.2f}", tip=f"{tip*1e6:.2f}",
+        travel=f"{travel*1e3:.2f}", rate=f"{rate:.3f}",
         contacts=f"{contacts:g}", force=f"{force:.3g}", left=f"{left:.1%}", right=f"{right:.1%}",
         mismatch=f"{mismatch*1e3:.3f}", height=f"{height*1e3:.4f}", plots=plots,
         checks=checks, sensitivity=sensitivity, policy=_policy(tag), player=player(run.name, tag))
@@ -201,10 +205,12 @@ $player
 <option value="1">1×</option></select></label></div>
 <section><div class="row"><h2>Arm checks · <span class="$status">$status</span></h2>
 <span>Sampled trace after reset · $replay</span></div>
-<dl><div><dt>Worst final grasp error</dt><dd>$error mm</dd></div>
+<dl><div><dt>Worst final grasp error</dt><dd>$error µm</dd></div>
 <div><dt>Shorter arm displacement</dt><dd>$travel mm</dd></div>
 <div><dt>Peak joint speed</dt><dd>$rate rad/s</dd></div>
 <div><dt>Steps with arm contact</dt><dd>$contacts</dd></div></dl>
+<p>Over the last 100 ms, peak error was $hold µm at the grasp sites and $tip µm at the tool tip.
+Both distances use the commanded inspection pose as the reference.</p>
 <p>Final gripper openings were $left on the left and $right on the right. Peak rail mismatch was
 $mismatch mm and peak arm contact force was $force N. The ring’s final mean centerline height was
 $height mm above the table.</p>

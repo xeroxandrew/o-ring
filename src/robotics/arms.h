@@ -28,6 +28,10 @@ class Arms {
   const mjModel* m;
   std::array<Side, 2> sides{};
   Pose start, goal;
+  int tip;
+  std::array<mjtNum, 3> goal_tip{};
+  double hold_error = 0, tip_error = 0;
+  int hold_samples = 0;
   double ik_error = 0, peak_speed = 0, peak_force = 0, mismatch = 0;
   int contact_steps = 0;
   bool in_range = true;
@@ -103,6 +107,7 @@ class Arms {
       }
     }
 
+    tip = find(mjOBJ_SITE, "left_tool_tip");
     // Verify both IK endpoints against the loaded robot before starting time.
     // From the initial pose onward only actuator commands move the arms.
     for (bool end : {true, false}) {
@@ -113,6 +118,7 @@ class Arms {
             rail * (end ? goal_open : start_open);
       }
       mj_forward(m, d);
+      if (end) mju_copy3(goal_tip.data(), d->site_xpos + 3*tip);
       const double error = end ? final_error(d)
                                : std::max(distance(d, sides[0], -start_x, start_z),
                                           distance(d, sides[1],  start_x, start_z));
@@ -134,7 +140,14 @@ class Arms {
         const double rate = (goal[j] - start[j]) * du;
         // Offset the position servo for desired velocity and uncompensated load.
         const double bias = d->qfrc_bias[v] - d->qfrc_gravcomp[v];
-        const double desired = std::lerp(start[j], goal[j], u) + (bias + kv*rate) / kp;
+        double desired = std::lerp(start[j], goal[j], u) + (bias + kv*rate) / kp;
+        if (d->time >= 1.0) {
+          // Close the remaining joint error during the unloaded hold. Ramp in
+          // over 50 ms. Keep the extra servo offset within four milliradians.
+          const double error = goal[j] - d->qpos[m->jnt_qposadr[s.joint[j]]];
+          const double correction = 20*error - 2*kv*d->qvel[v]/kp;
+          desired += std::min(1.0, (d->time - 1.0) / .05) * std::clamp(correction, -.004, .004);
+        }
         const auto* range = m->actuator_ctrlrange + 2*a;
         const double slew = 1.5 * m->opt.timestep;
         d->ctrl[a] += std::clamp(std::clamp(desired, range[0], range[1]) - d->ctrl[a], -slew, slew);
@@ -165,6 +178,18 @@ class Arms {
     contact_steps += hit;
   }
 
+  // Called with forward kinematics for the sampled time, including the very last state.
+  void check_hold(const mjData* d, double time) {
+    if (time < 1.4 - 1e-9) return;
+    const double grasp = final_error(d);
+    const double picker = mju_dist3(goal_tip.data(), d->site_xpos + 3*tip);
+    if (!std::isfinite(grasp) || !std::isfinite(picker))
+      throw std::runtime_error("Nonfinite hold measurement");
+    hold_error = std::max(hold_error, grasp);
+    tip_error = std::max(tip_error, picker);
+    ++hold_samples;
+  }
+
   State targets(const mjData* d) const {
     State a{};
     for (int i = 0; i < 2; ++i) {
@@ -188,13 +213,17 @@ class Arms {
   bool passed(const mjData* d) const {
     const auto q = state(d);
     return d->time >= 1.499 && in_range && !contact_steps && peak_speed < 2.0 &&
-           travel(d) > 0.08 && final_error(d) < 0.008 && mismatch < 0.0015 &&
+           travel(d) > 0.08 && mismatch < 0.0015 &&
+           hold_samples == 1 + std::lround(0.1/m->opt.timestep) &&
+           hold_error < 5e-5 && tip_error < 5e-5 &&
            std::abs(q[6] - goal_open) < 0.02 && std::abs(q[13] - goal_open) < 0.02;
   }
 
   void write_json(const mjData* d, std::ostream& out) const {
     const auto q = state(d);
     out << "{\"ik_error_m\":" << ik_error << ",\"final_error_m\":" << final_error(d)
+        << ",\"hold_samples\":" << hold_samples << ",\"hold_error_m\":" << hold_error
+        << ",\"tip_error_m\":" << tip_error
         << ",\"travel_m\":" << travel(d) << ",\"peak_joint_speed_rad_s\":" << peak_speed
         << ",\"arm_contact_steps\":" << contact_steps << ",\"peak_arm_contact_n\":" << peak_force
         << ",\"max_finger_mismatch_m\":" << mismatch << ",\"left_open\":" << q[6]

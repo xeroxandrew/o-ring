@@ -106,10 +106,14 @@ std::string approach(const mjModel* m, mjData* d, const fs::path& frames, Views*
       if (views && tick < steps && tick % (steps / 30) == 0)
         views->save(m, d, frames / (std::to_string(tick / (steps / 30)) + ".ppm"));
     }
-    if (tick == steps) break;
-    arms.command(d);
-    mj_step(m, d);
-    arms.observe(d);
+    if (tick < steps) {
+      arms.command(d);
+      mj_step(m, d);
+      arms.observe(d);
+    }
+    // mj_step leaves site positions at the input time. For the last sample
+    // the mj_forward above has already computed the final positions.
+    arms.check_hold(d, tick * dt);
   }
   if (!arms.passed(d)) {
     arms.write_json(d, std::cerr);

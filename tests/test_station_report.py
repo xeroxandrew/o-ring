@@ -19,6 +19,7 @@ class StationReportTests(unittest.TestCase):
         self.summary = dict(plate="A", tool="hook", mujoco_version="4.2.0", duration_s=1.5,
                             timestep_s=0.0001, replay_identical=True, private="omit me",
                             arms=dict(passed=True, final_error_m=.001, travel_m=.1,
+                                      hold_error_m=.000032, tip_error_m=.000009, hold_samples=1001,
                                       peak_joint_speed_rad_s=.5, arm_contact_steps=0,
                                       peak_arm_contact_n=0, left_open=.45, right_open=.45,
                                       max_finger_mismatch_m=.0001))
@@ -46,7 +47,8 @@ class StationReportTests(unittest.TestCase):
         self.assertNotIn("omit me", html)
         self.assertIn("video.onplay=cursor", html)
         self.assertEqual(html.count("<polyline"), 4)
-        self.assertIn("1.000 mm", html)
+        self.assertIn("1000.00 µm", html)
+        self.assertIn("32.00 µm at the grasp sites and 9.00 µm at the tool tip", html)
         self.assertIn("<td>120.00</td>", html)
         self.assertIn("7.0000 mm", html)
         self.assertEqual(self.render(), html)
@@ -66,6 +68,10 @@ class StationReportTests(unittest.TestCase):
         self.assertIn("3.00% from 50 to 25", page)
 
     def test_missing_and_duplicate_cases(self):
+        self.summary["arms"]["hold_samples"] -= 1
+        with self.assertRaises(ValueError):
+            self.render()
+        self.summary["arms"]["hold_samples"] += 1
         self.checks.pop()
         with self.assertRaises(ValueError):
             self.render()
