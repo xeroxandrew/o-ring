@@ -1,29 +1,29 @@
 # Artifacts
 
-[Plate A with hook](https://github.com/xeroxandrew/o-ring/releases/download/station-v2/art_444addc127443e92c38381c538c8f7bc.mp4) · [Plate B with probe](https://github.com/xeroxandrew/o-ring/releases/download/station-v2/art_c002febc441f5fab085a85001413f1a3.mp4) · [All releases](https://github.com/xeroxandrew/o-ring/releases)
+[Loaded contact](https://github.com/xeroxandrew/o-ring/releases/tag/station-contact) · [Free-space inspection](https://github.com/xeroxandrew/o-ring/releases/tag/station-v2) · [All releases](https://github.com/xeroxandrew/o-ring/releases)
 
-Station recordings live on GitHub Releases. Each MP4 is named for its artifact ID. The `video` field records its release tag, SHA-256 and byte count. The top-level size and access fields refer to the private measurements and report.
+Recordings live on GitHub Releases. Append `.mp4` to the recording name in `artifact_id`. The `video` field records the release tag, SHA-256 and byte count. The contact runs use descriptive names. Older station videos use opaque names.
 
-The [index](artifacts/manifest.jsonl) maps each verified run to a source commit and two opaque IDs, one for the experiment and one for its files. Anyone can inspect it offline.
+The [index](artifacts/manifest.jsonl) points to each recording's source. For the first five contact recordings, we checked that the published simulation, models, build files, tests and worker match the originals byte for byte. The private inventory retains each original run revision.
 
 ```powershell
-$id = 'art_c002febc441f5fab085a85001413f1a3'
+$id = 'hook-a-load'
 .\.venv\Scripts\python.exe -B -m cloud.artifacts list
 .\.venv\Scripts\python.exe -B -m cloud.artifacts inspect $id
 ```
 
 ## Open a private report
 
-Use a [signed-in Modal client](docs/cloud.md) with access to the original workspace and environment. On a fresh clone, obtain the volume name privately from the operator and put it on one line in `.private/volume.txt`.
+Use a [signed-in Modal client](docs/cloud.md) with access to the original workspace and environment. On a fresh clone, obtain the volume name privately from the operator and put it on one line in `.private/volume.txt`. For recording entries, obtain `.private/recordings.jsonl` from the operator too. This private lookup matches the video digest, tag, byte count and creation time to a single inventory.
 
 ```powershell
 .\.venv\Scripts\python.exe -B -m cloud.launch verify $id
 .\.venv\Scripts\python.exe -B -m cloud.launch fetch $id report.html
 ```
 
-`verify` streams each file and checks its size and SHA-256 against the private inventory. `fetch` checks just the requested member and writes it to `.private/previews/<artifact_id>/`. Both check the public record. Neither starts a worker.
+`verify` streams each file and checks its size and SHA-256 against the private inventory. `fetch` checks just the requested member and writes it to `.private/previews/<artifact_id>/`. The reader checks the original inventory first. In the local HTML copy it changes only the two video links to the public filename. Neither command starts a worker.
 
-The sphere bundle contains `report.html`, `summary.json`, `trajectory.csv` and `ctest.log`. Station bundles add `preview.jpg` and `validation.csv`. The HTML player reads the published MP4 from GitHub. Use the download link if the browser cannot play the stream. The private reader caps a bundle at 16 MiB.
+The sphere bundle contains `report.html`, `summary.json`, `trajectory.csv` and `ctest.log`. Inspection runs add `preview.jpg` and `validation.csv`. Loaded runs add `preview.jpg`, `contact.csv`, `friction.csv` and `squeeze.csv` to the four common files. Their trajectory samples the recorded stroke every millisecond. The contact table also includes peaks measured between samples. The HTML player reads the published MP4 from GitHub. Use the download link if the browser cannot play the stream. The private reader caps a bundle at 16 MiB.
 
 ## Register a run
 

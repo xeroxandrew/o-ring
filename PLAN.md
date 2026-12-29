@@ -20,17 +20,31 @@ The 60 × 46 × 8 mm plate has a 4 mm wide groove between diameters 24.50 and 32
 | B | 3.20 mm | 0.33 mm | Development |
 | C | 3.50 mm | 0.03 mm | Held out |
 
-The [fixture generator](cloud/fixture.py) uses meters (1 mm = 0.001 m). A cylinder, floor and convex rim sectors leave the groove open. Check for catches at sector boundaries.
+The [fixture generator](src/physics/fixture.cpp) uses meters (1 mm = 0.001 m). A cylinder, floor and convex rim sectors leave the groove open. Check for catches at sector boundaries.
 
 ## What the physics can tell us
 
-The [fixture](cloud/fixture.py) uses a free, closed [MuJoCo rod](https://mujoco.readthedocs.io/en/stable/XMLreference.html#flex-elasticity). The discrete integrator supports rod bending and torsion. Edge constraints approximate axial compliance. The radius stays fixed. We disable self-contact for the unfolded ring because nearby capsules overlap at rest.
+The [fixture](src/physics/fixture.cpp) uses a free, closed [MuJoCo rod](https://mujoco.readthedocs.io/en/stable/XMLreference.html#flex-elasticity). The discrete integrator supports rod bending and torsion. Edge constraints approximate axial compliance. The radius stays fixed. We disable self-contact for the unfolded ring because nearby capsules overlap at rest.
 
 Assume 1 g of nitrile, Young’s modulus 3 MPa, damping 0.0002 s and friction coefficients 0.45 against the plate and 0.70 against the tool. Measure slip and recovery before trusting these values. A fixed-radius rod misses local flattening. Adhesion, aging, permanent set and tearing need separate validation.
 
 1. Test settling, sliding, stretch, compression, local lift and recovery separately. Record forces or clearly labeled proxies, penetration, unexpected motion, resets and solver warnings.
 2. Vary 48, 96 and 192 nodes independently of 100, 50 and 25 µs timesteps. Rotate the loop relative to the hook. At 48 nodes the radial chord error is 30.5 µm. Segments are 1.87 mm long, shorter than the ring’s thickness. Check for artificial overlap before enabling self-contact for folded loops.
 3. Set tolerances on A and B. Require consistent retained lift, slip, forces and tool rankings under refinement. Reject unstable or penetration-assisted captures. Never pin, weld or teleport the rubber. Keep C sealed until the physics and scoring rules are fixed.
+
+### Press and slide
+
+The [C++ driver](src/robotics/contact.h) starts the mounted tip 0.35 mm above the unloaded crown. At 45° pitch, the arm reaches the unloaded crown at 90 ms. The controller then requests 8 mN down through the joint targets, slides 0.30 mm along the groove and withdraws. The tip reference is the named site minus the cap radius in Z. The force request ramps up over 20 ms and ramps down from 200 to 220 ms. Only the actuators move the arms after reset. No forces are applied directly to the ring in this trial.
+
+[Contact measurements](src/simulation/contact.cpp) sum normal forces and tangential force magnitudes over active tool patches. Hold is the mean normal force from 120 to 140 ms. Slide and drag cover 140 to 200 ms. Slip compares the change in tool Y position with that of the material point initially on the negative X axis, interpolating between vertices for a rotated mesh. It approximates relative travel during the stroke. The deflection column tracks changes in the distance between opposite material points. Penetration is the largest simulated contact overlap. These quantities measure different effects.
+
+Each pair has four controls at 96 nodes and 50 µs. Leave 150 µm clearance, remove tool friction, increase pitch to 50° or rotate the loop by half a segment. Compare 48, 96 and 192 nodes at 50 µs and 100, 50 and 25 µs steps at 96 nodes. The [screen](https://github.com/xeroxandrew/o-ring/issues/7) requires contact throughout hold and slide, no plate strikes, clean withdrawal and less than 5 µm overlap. The [comparison](src/physics/review.cpp) checks normal forces, drag, peak diameter change and both squeeze loads against the finer result. Check contact metrics again against the unrotated loop. A change over 10% or a zero denominator fails the comparison. A failed measurement stays in the report. Warnings, invalid states and replay mismatches stop the run.
+
+### Independent loads
+
+- [Floor friction](src/physics/friction.cpp) disables the side walls. A uniform horizontal load acts for 20 ms after settling. The change in momentum gives the opposing force, normalized by weight. A second 20 ms interval checks deceleration after release.
+- [Ring deformation](src/physics/squeeze.cpp) applies opposed forces over two 60° arcs. Measure the change in diameter under 4 and 12 mN per side with the groove intact, then the residual 10 ms after release. The rod has a fixed cross-section. A smaller diameter here means the loop changed shape. It cannot measure local rubber flattening.
+- [Sector seams](src/physics/seams.cpp) use ray casts across the compiled rim meshes at a 17 mm radius. This catches gaps and height errors. A sliding tip can still catch on an edge.
 
 ## Planned extraction trial
 

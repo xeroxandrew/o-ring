@@ -21,9 +21,15 @@ gh release create $tag --draft --title 'Dual YAM inspection' --notes 'Approach a
 .\.venv\Scripts\python.exe -B -m cloud.launch run station --plate A --tool hook --video-draft $tag
 ```
 
-Choose one plate (`A` or `B`) and one tool (`hook` or `probe`). Both arms approach the fixture and hold for half a second. The worker repeats the motion from reset, compares the traces and runs separate ring tests on both plates. For the smaller sphere drop, set `phase` to `reference` and run `python -m cloud.launch run reference`.
+Use `station` to approach and hold above the plate. Use `contact` for a [loaded stroke](../PLAN.md#press-and-slide) starting just above the rubber. Both use `phase` set to `station`. Choose plate `A` or `B` and tool `hook` or `probe`. The worker replays the recorded trial from reset and compares the traces.
 
-The worker returns the MP4 to the launcher for a temporary upload. The launcher verifies the draft and video digest. Inspect the recording and release notes before publishing the draft. GitHub links work for other readers once the release is public.
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run contact --plate B --tool probe --video-draft $tag
+```
+
+A contact run includes nine arm trials, twenty floor-friction measurements and ten squeeze tests. Check `sweep.passed` in `summary.json`. The `screen_passed` field covers only the recorded stroke. The worker retains failed measurements when the simulator and replay checks pass. For the sphere drop, set `phase` to `reference` and run `python -m cloud.launch run reference`.
+
+The worker returns the MP4 to the launcher for a temporary upload. The launcher names the MP4 after the tool, plate and a prefix of its SHA-256. It checks the draft and digest and keeps the measurement lookup in `.private/recordings.jsonl`. Back up that file with the private volume name. Inspect the recording and release notes before publishing the draft. GitHub links work for other readers once the release is public.
 
 After each run, check usage as it settles.
 
@@ -33,7 +39,7 @@ After each run, check usage as it settles.
 
 The first launch records a private volume name in `.private/volume.txt`. Keep that file and the same Modal workspace and environment. A verified run updates [the public index](../artifacts/manifest.jsonl) locally. Review the diff before committing.
 
-Each experiment uses one worker, two CPU cores, 8 GiB RAM, no GPU and no configured retries. Startup allows 120 s, execution 300 s and scale-down 2 s. Image builds, platform restarts and storage can add usage.
+Review and commit the updated index before launching another run. Each experiment uses one worker, two CPU cores, 8 GiB RAM, no GPU and no configured retries. Startup allows 120 s, execution 300 s and scale-down 2 s. Image builds, platform restarts and storage can add usage.
 
 ## Private limits
 
