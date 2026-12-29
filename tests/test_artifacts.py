@@ -29,6 +29,19 @@ class ArtifactTests(unittest.TestCase):
     def register(self):
         return artifacts.register(self.root, self.key, "a" * 40, {"internal": "never-publish"})
 
+    def test_station_requires_its_own_inventory(self):
+        cfg = {"experiment": "station"}
+        with self.assertRaises(ValueError):
+            artifacts.register(self.root, self.key, "a" * 40, cfg)
+        for name in ("views.mp4", "preview.jpg", "validation.csv", "ctest.log"):
+            (self.run / name).write_bytes(b"example")
+        with self.assertRaises(ValueError):
+            self.register()
+        record = artifacts.register(self.root, self.key, "a" * 40, cfg)
+        self.mock_volume()
+        self.assertEqual(artifacts.read_remote("example", self.key, "views.mp4"), (record, b"example"))
+        self.assertEqual(artifacts.verify(self.root, self.key), record)
+
     def test_verified_lookup_and_projection(self):
         (self.run / "ctest.log").write_bytes(b"OK")
         public = self.register()

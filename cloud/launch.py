@@ -53,9 +53,13 @@ def check(cfg, rows, metered, billed):
     reserve = amount(cfg["per_run_reserve"])
     if reserve < estimate(cfg)[1]:
         raise Blocked("Reservation below conservative estimate.")
-    runs = [row for row in rows if row["event"] == "reserve"]
+    lifetime = [row for row in rows if row["event"] == "reserve"]
+    phase = cfg.get("phase", "reference")
+    runs = [row for row in lifetime if row.get("phase", "reference") == phase]
     if len(runs) >= cfg["max_runs"]:
-        raise Blocked("Reference run limit reached.")
+        raise Blocked("Phase run limit reached.")
+    if sum(amount(row["amount"]) for row in lifetime) + reserve > amount(cfg["lifetime_limit"]):
+        raise Blocked("Lifetime reservation limit reached.")
     reserved = sum(amount(row["amount"]) for row in runs)
     limit = min(amount(cfg[k]) for k in ("allocation", "lifetime_limit", "verified_credit"))
     baseline = amount(cfg["cycle_baseline"])
@@ -108,9 +112,11 @@ def reconcile():
     print(f"Workspace metered {total:.8f}, items {items:.8f}, billed {billed:.8f}. Provider readings may lag.")
 
 
-def launch(cfg):
-    from cloud.worker import reference_job
+def launch(cfg, experiment, plate, tool):
+    from cloud.worker import make_job
 
+    if cfg.get("phase", "reference") != experiment:
+        raise Blocked("Experiment differs from the approved allocation.")
     commit = current_source()
     # Exclusive creation prevents two launches reserving the same headroom.
     lock = PRIVATE / "launch.lock"
@@ -121,13 +127,19 @@ def launch(cfg):
         reserved = check(cfg, rows, metered, billed)
         key = artifacts.new_id()
         volume = volume_name(create=True)
-        app, job = reference_job(volume)
-        record("reserve", artifact_id=key, commit=commit, amount=str(reserved),
+        app, job = make_job(volume, experiment)
+        record("reserve", phase=experiment, plate=plate, tool=tool, artifact_id=key,
+               commit=commit, amount=str(reserved),
                workspace_metered=str(metered), workspace_billed=str(billed))
-        print(f"Reference run reserved for {key}", flush=True)
+        print(f"Run reserved for {key}", flush=True)
         try:
             with app.run():
-                public = artifacts.validate_public(job.remote(key, commit))
+                result = job.remote(key, commit, plate, tool)
+            if "failure" in result:
+                record("failed", artifact_id=key, stage=result["failure"])
+                print("Native diagnostic", result["detail"])
+                raise Blocked("Run incomplete at " + result["failure"] + ". Reservation retained.")
+            public = artifacts.validate_public(result)
             if public["artifact_id"] != key or public["git_commit"] != commit:
                 raise Blocked("Run provenance mismatch.")
             # Read back the bounded reference bundle without saving local files.
@@ -137,6 +149,8 @@ def launch(cfg):
             artifacts.merge(public)
             record("complete", artifact_id=key)
             print(f"Verified {key}. Review the public index before committing.")
+        except Blocked:
+            raise
         except Exception as exc:
             stage = re.search(r"reference stage: (inputs|build|ctest|simulation|report|verification|persistence)\b", str(exc))
             label = stage[1] if stage else type(exc).__name__
@@ -176,12 +190,16 @@ def retrieve(key, name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     cmds = parser.add_subparsers(required=True, dest="cmd")
-    for name in ("estimate", "run", "reconcile"):
+    for name in ("estimate", "reconcile"):
         cmds.add_parser(name)
+    run = cmds.add_parser("run")
+    run.add_argument("experiment", choices=("reference", "station"), nargs="?", default="reference")
+    run.add_argument("--plate", choices=("A", "B"), default="A")
+    run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     cmds.add_parser("verify").add_argument("artifact_id")
     fetch = cmds.add_parser("fetch")
     fetch.add_argument("artifact_id")
-    fetch.add_argument("member", choices=["report.html", "summary.json", "trajectory.csv", "ctest.log"])
+    fetch.add_argument("member", choices=artifacts.MEMBERS)
     args = parser.parse_args()
     if args.cmd == "reconcile":
         return reconcile()
@@ -191,7 +209,7 @@ def main():
     expected, upper = estimate(cfg)
     print(f"Worker estimate {expected:.6f}, conservative planning estimate {upper:.6f}.")
     if args.cmd == "run":
-        launch(cfg)
+        launch(cfg, args.experiment, args.plate, args.tool)
 
 
 if __name__ == "__main__":

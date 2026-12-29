@@ -35,6 +35,15 @@ class LaunchTests(unittest.TestCase):
         with self.assertRaises(launch.Blocked):
             launch.check(self.cfg, [], 0, 1)
 
+    def test_station_has_its_own_allocation_but_shares_lifetime_cap(self):
+        cfg = dict(self.cfg, phase="station", max_runs=1)
+        prior = [{"event": "reserve", "amount": 6000}]
+        self.assertEqual(launch.check(cfg, prior, 0, 0), 5000)
+        with self.assertRaises(launch.Blocked):
+            launch.check(cfg, prior * 3, 0, 0)
+        with self.assertRaises(launch.Blocked):
+            launch.check(cfg, [dict(prior[0], phase="station")], 0, 0)
+
     def test_no_unindexed_download(self):
         with patch.object(launch.artifacts, "read_manifest", return_value={}), \
              patch.object(launch.artifacts, "read_remote") as remote:

@@ -15,8 +15,17 @@ SOURCES = (
     "cloud/report.py",
 )
 
+STATION = (
+    "cloud/scene.py", "cloud/fixture.py", "cloud/station_report.py",
+    "src/simulation/station.cpp", "src/physics/validation.cpp", "src/robotics/arms.h",
+    "models/station.xml", "tests/test_fixture.py",
+)
 
-def reference_job(volume_name: str):
+
+def make_job(volume_name: str, experiment: str):
+    if experiment not in {"reference", "station"}:
+        raise ValueError("Unknown experiment")
+    station = experiment == "station"
     version = "4.2.0"
     digest = "dcee29be206ff8a6505e976c92276943eefc5b7dc74a5ff3cd2522ef03df3152"
     url = (
@@ -35,13 +44,20 @@ def reference_job(volume_name: str):
         )
     )
     project = Path(__file__).resolve().parents[1]
-    for source in SOURCES:
+    if station:
+        image = (
+            image.apt_install("libosmesa6-dev", "ffmpeg")
+            .add_local_file(project / "cloud/yam.py", "/opt/yam.py", copy=True)
+            .run_commands("python /opt/yam.py")
+            .env({"LP_NUM_THREADS": "2", "OMP_NUM_THREADS": "1"})
+        )
+    for source in SOURCES + (STATION if station else ()):
         path = project / source
         if not path.is_file() or path.resolve() != path or path.stat().st_nlink != 1:
             raise ValueError("Missing or linked worker source")
         image = image.add_local_file(path, f"/root/{source}")
 
-    app = modal.App("oring-reference", include_source=False)
+    app = modal.App("oring-" + experiment, include_source=False)
     volume = modal.Volume.from_name(volume_name, create_if_missing=True)
 
     @app.function(
@@ -49,7 +65,7 @@ def reference_job(volume_name: str):
         volumes={"/artifacts": volume},
         serialized=True,
         include_source=False,
-        name="reference",
+        name=experiment,
         cpu=(2, 2),
         memory=(8192, 8192),
         max_containers=1,
@@ -58,7 +74,7 @@ def reference_job(volume_name: str):
         retries=0,
         scaledown_window=2,
     )
-    def reference(artifact_id: str, commit: str) -> dict:
+    def run_job(artifact_id: str, commit: str, plate: str, tool: str) -> dict:
         import json
         import re
         import shutil
@@ -69,8 +85,6 @@ def reference_job(volume_name: str):
         stage = "inputs"
         try:
             from cloud.artifacts import register, verify
-            from cloud.report import render_report
-
             if not re.fullmatch(r"art_[0-9a-f]{32}", artifact_id) or not re.fullmatch(
                 r"[0-9a-f]{40}", commit
             ):
@@ -81,54 +95,93 @@ def reference_job(volume_name: str):
                     args, cwd="/root", check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
                 ).stdout
 
+            def inspect_station(build, run):
+                nonlocal stage
+                from cloud.fixture import validation_xml
+                from cloud.scene import make_station
+
+                stage = "ring"
+                for label in ("A", "B"):
+                    for nodes in (48, 96):
+                        for dt in (0.0001, 0.00005):
+                            scene = build / "ring.xml"
+                            scene.write_text(validation_xml(label, nodes, dt))
+                            execute(build / "oring_validation", label, scene, run / "validation.csv")
+                stage = "station"
+                scene = make_station(Path("/opt/yam"), build / "station.xml", plate=plate, tool=tool)
+                frames = build / "frames"
+                execute(build / "oring_station", scene, run, frames, plate, tool)
+                stage = "encode"
+                encode = ("ffmpeg", "-v", "error", "-nostdin")
+                execute(*encode, "-framerate", "20", "-i", frames / "%d.ppm", "-an", "-c:v",
+                        "libx264", "-threads", "2", "-crf", "17", "-pix_fmt", "yuv420p", run / "views.mp4")
+                execute(*encode, "-i", frames / "29.ppm", "-q:v", "2", run / "preview.jpg")
+
             def prepare(root):
                 nonlocal stage
                 run = root / artifact_id
                 build = root / "build"
                 stage = "build"
                 execute("cmake", "-S", ".", "-B", build, "-DCMAKE_BUILD_TYPE=Release",
-                        "-DMUJOCO_ROOT=/opt/mujoco")
+                        "-DMUJOCO_ROOT=/opt/mujoco", "-DORING_STATION=" + ("ON" if station else "OFF"))
                 execute("cmake", "--build", build, "--parallel", "2")
                 stage = "ctest"
                 log = execute("ctest", "--test-dir", build, "--no-tests=error", "--output-on-failure")
                 stage = "simulation"
                 run.mkdir(exist_ok=False)
                 (run / "ctest.log").write_bytes(log)
-                execute(Path(build) / "oring_reference", "--output-dir", run)
+                if station:
+                    from cloud.station_report import render_report
+                    inspect_station(build, run)
+                else:
+                    from cloud.report import render_report
+                    execute(build / "oring_reference", "--output-dir", run)
 
                 stage = "report"
                 summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
-                if summary["mujoco_version"] != version or summary["passed"] is not True:
+                passed = summary["arms"]["passed"] if station else summary["passed"]
+                if summary["mujoco_version"] != version or passed is not True:
                     raise ValueError
                 render_report(run)
                 stage = "verification"
                 config = {
-                    "model": "models/fixtures/reference.xml",
+                    "experiment": experiment,
+                    "model": "models/station.xml" if station else "models/fixtures/reference.xml",
                     "mujoco_version": version,
                     "mujoco_archive_sha256": digest,
-                    "steps": summary["steps"],
+                    "steps": round(summary["duration_s"] / summary["timestep_s"]),
                     "timestep_s": summary["timestep_s"],
                     "build_type": "Release",
                     "location": {"provider": "modal", "volume": volume_name, "directory": artifact_id},
                 }
+                if station:
+                    config.update(plate=plate, tool=tool, nodes=48,
+                                  upstream=json.loads(Path("/opt/yam/source.json").read_text()))
                 public_record = register(root, artifact_id, commit, config)
                 if verify(root, artifact_id) != public_record:
                     raise ValueError
                 return public_record
 
             # Seal on the worker's native filesystem before crossing the mount.
-            # Never expose a completion marker until all four files are closed.
+            # Copy the manifest last, after every member has been closed.
             with tempfile.TemporaryDirectory() as work:
                 root = Path(work)
                 public_record = prepare(root)
                 stage = "persistence"
                 destination = Path("/artifacts") / artifact_id
                 destination.mkdir(exist_ok=False)
-                for name in ("ctest.log", "trajectory.csv", "summary.json", "report.html", "private.json"):
+                files = sorted(p.name for p in (root / artifact_id).iterdir() if p.name != "private.json")
+                for name in files + ["private.json"]:
                     shutil.copyfile(root / artifact_id / name, destination / name)
                 volume.commit()
                 return public_record
-        except Exception:
-            raise RuntimeError(f"reference stage: {stage}") from None
+        except subprocess.CalledProcessError as exc:
+            # Only local build and simulation processes enter this path.
+            # Neither the SDK nor the networked image builder feeds this stream.
+            detail = exc.stdout.decode("utf-8", errors="replace")[-1600:]
+            detail = re.sub(r"/tmp/[^/ ]+/", "build/", detail)
+            return {"failure": stage, "detail": " ".join(detail.split())[:1200]}
+        except Exception as exc:
+            return {"failure": stage, "detail": type(exc).__name__}
 
-    return app, reference
+    return app, run_job

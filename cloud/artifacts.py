@@ -1,4 +1,4 @@
-"""Reference bundles on a private volume and their reviewed public JSONL index."""
+"""Experiment bundles on a private volume and their reviewed public JSONL index."""
 
 import argparse
 import hashlib
@@ -13,7 +13,8 @@ from pathlib import Path
 
 MANIFEST = Path("artifacts/manifest.jsonl")
 _REQUIRED = {"summary.json", "trajectory.csv", "report.html"}
-_ALLOWED = _REQUIRED | {"ctest.log"}
+_REFERENCE_FILES = _REQUIRED | {"ctest.log"}
+_STATION_FILES = _REFERENCE_FILES | {"validation.csv", "views.mp4", "preview.jpg"}
 _METADATA_LIMIT = 256 * 1024
 _BUNDLE_LIMIT = 16 * 1024 * 1024
 _FIXED = {
@@ -25,6 +26,19 @@ _FIXED = {
     "access": "private",
 }
 _ID = re.compile(r"art_[0-9a-f]{32}")
+_STATION = {
+    **_FIXED,
+    "name": "Dual YAM inspection",
+    "description": "Arm approach, five camera views and separate ring recovery tests.",
+}
+MEMBERS = sorted(_STATION_FILES)
+
+
+def _check_files(names, station):
+    if station and names != _STATION_FILES:
+        raise ValueError("Unexpected or missing station files")
+    if not station and not _REQUIRED <= names <= _REFERENCE_FILES:
+        raise ValueError("Unexpected or missing reference files")
 
 
 def new_id() -> str:
@@ -40,7 +54,7 @@ def validate_public(record: dict) -> dict:
         raise ValueError("Expected string metadata")
     stamp = record["created_at"]
     if (
-        any(record[k] != v for k, v in _FIXED.items())
+        not any(all(record[k] == v for k, v in kind.items()) for kind in (_FIXED, _STATION))
         or not _ID.fullmatch(record["artifact_id"])
         or not re.fullmatch(r"exp_[0-9a-f]{32}", record["experiment_id"])
         or not re.fullmatch(r"[0-9a-f]{40}", record["git_commit"])
@@ -80,17 +94,16 @@ def _run(root, artifact_id: str) -> Path:
     return run
 
 
-def _inventory(run: Path, *, registered: bool) -> dict:
+def _inventory(run: Path, *, registered: bool, station: bool) -> dict:
     names = {p.name for p in run.iterdir()}
     if registered:
         names.discard("private.json")
-    if not _REQUIRED <= names <= _ALLOWED:
-        raise ValueError("Unexpected or missing bundle files")
+    _check_files(names, station)
     files = {}
     for name in sorted(names):
         path = run / name
         size = _plain(path).st_size
-        if not size and name in _REQUIRED:
+        if not size and (station or name in _REQUIRED):
             raise ValueError("Empty required file")
         with path.open("rb") as src:
             digest = hashlib.file_digest(src, "sha256").hexdigest()
@@ -103,9 +116,10 @@ def register(root, artifact_id: str, git_commit: str, config: dict) -> dict:
     if not isinstance(config, dict):
         raise ValueError("Expected a configuration object")
     run = _run(root, artifact_id)
-    files = _inventory(run, registered=False)
+    station = config.get("experiment") == "station"
+    files = _inventory(run, registered=False, station=station)
     public = validate_public({
-        **_FIXED,
+        **(_STATION if station else _FIXED),
         "artifact_id": artifact_id,
         "experiment_id": "exp_" + secrets.token_hex(16),
         "git_commit": git_commit,
@@ -125,14 +139,16 @@ def _parse_private(raw: bytes, artifact_id: str) -> tuple[dict, dict]:
         raise ValueError("Invalid private manifest")
     public = validate_public(private["public"])
     files = private["files"]
-    if not isinstance(files, dict) or not _REQUIRED <= files.keys() <= _ALLOWED:
+    if not isinstance(files, dict):
         raise ValueError("Unexpected or missing inventory members")
+    station = public["name"] == _STATION["name"]
+    _check_files(files.keys(), station)
     for name, entry in files.items():
         if (
             not isinstance(entry, dict)
             or entry.keys() != {"size_bytes", "sha256"}
             or type(entry["size_bytes"]) is not int
-            or entry["size_bytes"] < (1 if name in _REQUIRED else 0)
+            or entry["size_bytes"] < (1 if station or name in _REQUIRED else 0)
             or not isinstance(entry["sha256"], str)
             or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
         ):
@@ -149,14 +165,14 @@ def verify(root, artifact_id: str) -> dict:
     path = run / "private.json"
     _plain(path)
     public, files = _parse_private(path.read_bytes(), artifact_id)
-    if files != _inventory(run, registered=True):
+    if files != _inventory(run, registered=True, station=public["name"] == _STATION["name"]):
         raise ValueError("Artifact integrity check failed")
     return public
 
 
 def resolve(root, artifact_id: str, filename: str) -> Path:
     """Return one verified member to an authenticated worker. Never expose private.json."""
-    if filename not in _ALLOWED:
+    if filename not in MEMBERS:
         raise ValueError("Invalid bundle member")
     verify(root, artifact_id)
     path = Path(root) / artifact_id / filename
@@ -167,12 +183,12 @@ def resolve(root, artifact_id: str, filename: str) -> Path:
 def read_remote(
     volume_name: str, artifact_id: str, filename: str | None = None
 ) -> tuple[dict, bytes | None]:
-    """Read one verified member or check the entire reference bundle without starting a worker."""
+    """Read one verified member or check the entire bundle without starting a worker."""
     if not isinstance(volume_name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", volume_name):
         raise ValueError("Invalid volume name")
     if not isinstance(artifact_id, str) or not _ID.fullmatch(artifact_id):
         raise ValueError("Invalid artifact ID")
-    if filename is not None and (not isinstance(filename, str) or filename not in _ALLOWED):
+    if filename is not None and (not isinstance(filename, str) or filename not in MEMBERS):
         raise ValueError("Invalid bundle member")
 
     import modal
