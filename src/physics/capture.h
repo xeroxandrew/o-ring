@@ -52,13 +52,16 @@ struct Script {
 constexpr auto columns="plate,tool,experiment,case,nodes,dt_s,shallow_um,radial_um,target_um,"
     "picker_hold_m,picker_slip_m,receiver_start_m,receiver_radius_m,left_release_ms,right_load_ms,"
     "shared_ms,right_outer_n,right_inner_n,right_up_n,left_residual_n,held_m,slip_m,left_gap_m,"
-    "right_gap_m,overlap_m,tracking_m,strain,bend_m,transfer_min_m,plate_steps,rigid_pair,faults,valid,captured";
+    "right_gap_m,overlap_m,tracking_m,strain,bend_m,transfer_min_m,peak_ms,peak_surface,"
+    "plate_steps,rigid_pair,faults,valid,captured";
 
 struct Result {
   Trial run;
   double picker_hold=1,picker_slip=0,start=0,radius_at_start=0,release=-1,load=-1,shared=0;
   double outer=0,inner=0,up=0,residual=0,held=1,slip=0;
   double left_gap=0,right_gap=0,overlap=0,tracking=0,strain=0,bend=0,minimum=1;
+  double peak_ms=-1;
+  std::string surface="none";
   int strikes=0;
   std::string pair="none";
   int faults=0;
@@ -78,7 +81,8 @@ struct Result {
        <<','<<run.dt<<','<<run.shallow()<<','<<run.radial()<<','<<run.target()<<','<<picker_hold
        <<','<<picker_slip<<','<<start<<','<<radius_at_start<<','<<release<<','<<load<<','<<shared
        <<','<<outer<<','<<inner<<','<<up<<','<<residual<<','<<held<<','<<slip<<','<<left_gap
-       <<','<<right_gap<<','<<overlap<<','<<tracking<<','<<strain<<','<<bend<<','<<minimum<<','<<strikes
+       <<','<<right_gap<<','<<overlap<<','<<tracking<<','<<strain<<','<<bend<<','<<minimum
+       <<','<<peak_ms<<','<<surface<<','<<strikes
        <<','<<pair<<','<<faults<<','<<(!faults)<<','<<captured()<<'\n';
     return out.str();
   }

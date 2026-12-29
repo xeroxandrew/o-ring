@@ -196,13 +196,18 @@ def make_job(volume_name: str, experiment: str):
                         raise CaseFailure(step) from exc
 
                 try:
-                    simulate(0)  # Finish the recorded stroke and its replay first.
+                    if not capture:
+                        simulate(0)
                     remaining = range(1, len(cases))
                     if blades:
-                        # Start the finest steps first. Preserve the review order.
+                        # Only case zero writes to the run directory and frames.
+                        # Overlap its replay with the finest capture refinements.
                         order = sorted(remaining, key=lambda i: cases[i][1] / cases[i][0])
                         with ThreadPoolExecutor(max_workers=cores) as pool:
+                            recording = pool.submit(simulate, 0) if capture else None
                             results = {i: pool.submit(simulate, i) for i in order}
+                            if recording is not None:
+                                recording.result()
                             rows = [results[i].result() for i in remaining]
                         stage = "validation"
                         with (run / "validation.csv").open("ab") as stream:

@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 
@@ -34,7 +35,7 @@ class LaunchTests(unittest.TestCase):
     def test_estimate_matches_parallel_worker(self):
         cfg = dict(self.cfg, phase="extraction")
         self.assertEqual(launch.estimate(cfg), (1920, 6802))
-        for experiment in ("bend", "depth", "refine", "damping", "threshold", "capture", "handoff"):
+        for experiment in ("bend", "depth", "refine", "damping", "threshold", "capture", "handoff", "timing"):
             with self.subTest(experiment=experiment):
                 self.assertEqual(launch.estimate(cfg, experiment), (1920, 6802))
                 with self.assertRaisesRegex(launch.Blocked, "Reservation below"):
@@ -43,12 +44,17 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(launch.estimate(cfg, "margin"), (1200, 4270))
         self.assertEqual(launch.check(cfg, [], 0, 0, "margin"), 5000)
 
-    def test_parallel_worker_limits(self):
-        from cloud.worker import make_job
+    def mock_modal(self):
         sdk = Mock()
         image = sdk.Image.debian_slim.return_value
         for method in ("apt_install", "run_commands", "add_local_file", "env"):
             getattr(image, method).return_value = image
+        sdk.App.return_value.function.return_value = lambda func: func
+        return sdk
+
+    def test_parallel_worker_limits(self):
+        from cloud.worker import make_job
+        sdk = self.mock_modal()
         with patch.dict("sys.modules", {"modal": sdk}):
             for name in ("bend", "margin", *SHALLOW, *CAPTURE):
                 with self.subTest(experiment=name):
@@ -123,23 +129,58 @@ class LaunchTests(unittest.TestCase):
 
     def test_capture_recordings_and_handoff_controls(self):
         from cloud.trials import extraction_cases
-        for experiment in ("capture", "handoff"):
-            with self.subTest(experiment=experiment):
-                cases = extraction_cases(experiment, "hook")
-                self.assertEqual(cases[0], (96, 50, "nominal"))
-                self.assertEqual(len(cases), len(set(cases)))
-                for mode in ("open", "smooth", "supported"):
-                    self.assertIn((96, 12.5, mode), cases)
-                    if experiment == "handoff":
-                        self.assertIn((96, 6.25, mode), cases)
-                for mode in ("limit", "edge"):
-                    self.assertIn((96, 50, mode), cases)
-        handoff = extraction_cases("handoff", "hook")
-        for mode in ("nominal", "limit", "edge"):
-            for nodes, step in ((192, 50), (96, 25), (96, 12.5), (96, 6.25)):
-                self.assertIn((nodes, step, mode), handoff)
-        for mode in ("half", "limit_half", "edge_half"):
-            self.assertIn((96, 50, mode), handoff)
+        poses = ("nominal", "limit", "edge")
+        controls = ("open", "smooth", "supported", "nominal")
+        self.assertEqual(extraction_cases("capture", "hook"),
+                         [(96, 50, mode) for mode in (*poses, "lower", "higher", "inward")]
+                         + [(96, 12.5, mode) for mode in controls])
+        self.assertEqual(extraction_cases("handoff", "hook"),
+                         [(n, dt, mode) for mode in poses for n, dt in ((96, 50), (192, 50), (96, 25))]
+                         + [(96, 50, mode) for mode in ("half", "limit_half", "edge_half")]
+                         + [(96, 6.25, mode) for mode in controls])
+        self.assertEqual(extraction_cases("timing", "hook"),
+                         [(96, dt, mode) for mode in poses for dt in (50, 12.5, 6.25)])
+
+    @patch("cloud.scene.make_station")
+    def test_capture_replay_overlaps_isolated_trials(self, station):
+        from cloud.worker import extraction_cases, make_job
+
+        def command(args, cwd, **kwargs):
+            if args[:2] == ("cmake", "--build"):
+                args[2].mkdir()
+            elif Path(args[0]).name == "oring_capture":
+                if args[1] == "--review":
+                    reviewed.extend((args[2] / "validation.csv").read_text().splitlines())
+                    raise StopIteration  # Stop before report generation and persistence.
+                i = int(cwd.name.removeprefix("case-"))
+                csv = args[2] / "validation.csv"
+                if i == 0:
+                    self.assertEqual(args[7:], (cwd.parent / "frames",))
+                    self.assertEqual((args[2] / "ctest.log").read_bytes(), b"log")
+                    self.assertFalse(csv.exists())
+                    self.assertTrue(other.wait(timeout=5))
+                    if fail:
+                        raise ValueError("Replay failed")
+                else:
+                    self.assertEqual(len(args), 7)
+                    self.assertEqual(args[2], cwd)
+                    self.assertEqual(csv.read_bytes(), b"")
+                    other.set()
+                csv.write_text(f"{i}\n")
+            return Mock(stdout=b"log")
+
+        with patch.dict("sys.modules", {"modal": self.mock_modal()}), patch("subprocess.run", side_effect=command):
+            for experiment in CAPTURE:
+                _, run = make_job("example", experiment)
+                for fail in (False, True):
+                    with self.subTest(experiment=experiment, replay_failed=fail):
+                        other, reviewed = Event(), []
+                        result = run(artifacts.new_id(), "a"*40, "B", "hook", "station-unit")
+                        expected = f"{experiment}-nominal-96-50" if fail else "review"
+                        self.assertEqual(result["failure"], expected)
+                        self.assertEqual(result["detail"], "ValueError" if fail else "StopIteration")
+                        rows = len(extraction_cases(experiment, "hook"))
+                        self.assertEqual(reviewed, [] if fail else list(map(str, range(rows))))
 
     @patch("cloud.launch.draft_id")
     def test_extraction_requires_separate_allocation_and_supported_geometry(self, draft):

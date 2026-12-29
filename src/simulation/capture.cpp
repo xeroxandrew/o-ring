@@ -70,6 +70,27 @@ std::array<double,3> material(const mjModel* m,const mjData* d,const Script& s,R
 }
 
 using Sample=std::pair<std::string,std::string>;
+
+// Classify the actual pair at peak penetration. A failed drop can also
+// hit a side wall or load a pad while sliding out of the clip.
+std::string surface(const mjModel* m,const mjData* d,double peak) {
+  for (int i=0;i<d->ncon;++i) {
+    const auto& contact=d->contact[i];
+    if (contact.efc_address<0 || -contact.dist!=peak) continue;
+    if (contact.flex[0]<0 && contact.flex[1]<0) return "rigid";
+    const int g=contact.geom[contact.flex[0]==0?1:0];
+    if (g<0) return "other";
+    const char* name=mj_id2name(m,mjOBJ_GEOM,g);
+    const std::string_view id=name?name:"";
+    if (id=="groove_floor") return "floor";
+    if (id=="island" || id.starts_with("rim_")) return "wall";
+    if (id=="left_terminal" || id=="left_heel") return "picker";
+    if (id=="right_terminal" || id=="right_heel") return "receiver";
+    return "other";
+  }
+  throw std::runtime_error("Missing peak contact");
+}
+
 Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& s,
                 bool record,oring::ContactViews* views,const fs::path& frames) {
   mj_resetData(m,d);
@@ -111,7 +132,11 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
     if (l.other || v.other) r.faults|=2;
     r.strikes+=l.strike;
     r.tracking=std::max({r.tracking,le,re});
-    r.overlap=std::max(r.overlap,l.overlap);
+    if (l.overlap>r.overlap) {
+      r.overlap=l.overlap;
+      r.peak_ms=t*1000;
+      r.surface=surface(m,d,r.overlap);
+    }
     const auto [arc,local,radial]=material(m,d,s,r);
     const double z=arm.point(d)[2]+.000070,rz=arm.receiver_point(d)[2];
     transfer.sample(t,l,v,z,rz,arc,local,radial);
@@ -133,18 +158,20 @@ using Key=std::tuple<std::string,int,double>;
 std::set<Key> cases(const std::string& experiment) {
   std::set<Key> keys;
   for (auto name:{"nominal","limit","edge"}) keys.emplace(name,96,50e-6);
-  for (auto name:{"open","smooth","supported"}) {
-    keys.emplace(name,96,12.5e-6);
-    if (experiment=="handoff") keys.emplace(name,96,6.25e-6);
-  }
+  if (experiment!="timing")
+    for (auto name:{"open","smooth","supported","nominal"})
+      keys.emplace(name,96,experiment=="capture"?12.5e-6:6.25e-6);
   if (experiment=="capture") {
     for (auto name:{"lower","higher","inward"}) keys.emplace(name,96,50e-6);
   } else if (experiment=="handoff") {
     for (auto name:{"nominal","limit","edge"}) {
       keys.emplace(name,192,50e-6);
-      for (double dt:{25e-6,12.5e-6,6.25e-6}) keys.emplace(name,96,dt);
+      keys.emplace(name,96,25e-6);
     }
     for (auto name:{"half","limit_half","edge_half"}) keys.emplace(name,96,50e-6);
+  } else if (experiment=="timing") {
+    for (auto name:{"nominal","limit","edge"})
+      for (double dt:{12.5e-6,6.25e-6}) keys.emplace(name,96,dt);
   } else throw std::runtime_error("Unknown experiment");
   return keys;
 }
@@ -166,7 +193,8 @@ void review(const fs::path& dir) {
     if (!(stream>>c.plate>>tool>>c.experiment>>c.mode>>c.nodes>>c.dt>>shallow>>radial>>target
           >>r.picker_hold>>r.picker_slip>>r.start>>r.radius_at_start>>r.release>>r.load>>r.shared
           >>r.outer>>r.inner>>r.up>>r.residual>>r.held>>r.slip>>r.left_gap>>r.right_gap>>r.overlap
-          >>r.tracking>>r.strain>>r.bend>>r.minimum>>r.strikes>>r.pair>>r.faults>>valid>>captured) ||
+          >>r.tracking>>r.strain>>r.bend>>r.minimum>>r.peak_ms>>r.surface
+          >>r.strikes>>r.pair>>r.faults>>valid>>captured) ||
         stream>>extra || tool!="hook" || (c.plate!="A" && c.plate!="B") || shallow!=c.shallow() ||
         radial!=c.radial() || target!=c.target() || valid!=!r.faults || captured!=r.captured())
       throw std::runtime_error("Inconsistent result");
@@ -185,16 +213,16 @@ void review(const fs::path& dir) {
   const auto& first=results.front();
   const auto& run=first.run;
   double worst=0;
-  const bool refine=run.experiment=="handoff";
-  if (refine) for (const auto& row:results) {
+  for (const auto& row:results) {
     const auto& c=row.run;
     if (c.mode=="open" || c.mode=="smooth") continue;
-    // Compare the faster floor response with a matched supported stroke.
+    // Compare the faster plate response with a matched supported stroke.
     const bool impact=c.mode=="supported";
     const auto base=c.mode=="half" || impact?"nominal":c.mode.substr(0,c.mode.find("_half"));
     const auto reference=std::find_if(results.begin(),results.end(),[&](const auto& trial) {
       return trial.run.mode==base && trial.run.nodes==96 && trial.run.dt==(impact?c.dt:50e-6);
     });
+    if (reference==results.end()) throw std::runtime_error("Missing reference trial");
     worst=std::max(worst,change(*reference,row));
     if (c.dt==6.25e-6) for (const auto& prior:results)
       if (prior.run.mode==c.mode && prior.run.dt==12.5e-6)
@@ -209,7 +237,7 @@ void review(const fs::path& dir) {
      <<mj_versionString()<<"\",\"replay_identical\":true,\"passed\":"<<passed
      <<",\"qualified\":"<<(passed && qualified && worst<.1)<<",\"outcome\":\""
      <<outcome<<"\",\"max_change\":";
-  if (refine && std::isfinite(worst)) out<<worst;
+  if (std::isfinite(worst)) out<<worst;
   else out<<"null";
   out<<"}\n";
   out.close();
@@ -257,14 +285,17 @@ int main(int argc,char** argv) try {
   if ((c.plate!="A" && c.plate!="B") || !cases(c.experiment).contains({c.mode,c.nodes,c.dt}) ||
       std::abs(center+section-(c.plate=="A"?.00883:.00833))>1e-9 ||
       std::abs(m->flex_radius[0]-section)>1e-10) throw std::runtime_error("Wrong trial or fixture");
-  // The free drop reaches the floor too quickly for the quasi-static
-  // contact setting. Pair each falling trial with the same supported
-  // motion and floor response. Keep the original fixture for all others.
+  // Match the response across the machined groove. A loose ring can
+  // strike the walls as well as the floor. Compare the control group
+  // against an unmodified fixture at the same step.
   if (c.mode=="open" || c.mode=="smooth" || c.mode=="supported") {
-    if (c.dt>12.5e-6 || m->geom_priority[floor]!=0)
+    const int plate=mj_name2id(m,mjOBJ_BODY,"plate");
+    if (c.dt>12.5e-6 || plate<=0 || m->geom_bodyid[floor]!=plate)
       throw std::runtime_error("Unexpected impact settings");
-    m->geom_priority[floor]=1;
-    m->geom_solref[2*floor]=35e-6;
+    for (int g=0;g<m->ngeom;++g) if (m->geom_bodyid[g]==plate) {
+      m->geom_priority[g]=1;
+      m->geom_solref[mjNREF*g]=35e-6;
+    }
   }
   Clip left(m,false,false,"left_"),right(m,true,c.mode=="smooth","right_");
   std::unique_ptr<mjData,decltype(&mj_deleteData)> d(mj_makeData(m),mj_deleteData);

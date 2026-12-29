@@ -15,11 +15,12 @@ TRACE = ("time_s,left_outer_n,left_inner_n,right_outer_n,right_inner_n,left_tip_
 CHECKS = ("plate,tool,experiment,case,nodes,dt_s,shallow_um,radial_um,target_um,picker_hold_m,"
           "picker_slip_m,receiver_start_m,receiver_radius_m,left_release_ms,right_load_ms,"
           "shared_ms,right_outer_n,right_inner_n,right_up_n,left_residual_n,held_m,slip_m,"
-          "left_gap_m,right_gap_m,overlap_m,tracking_m,strain,bend_m,transfer_min_m,plate_steps,rigid_pair,"
-          "faults,valid,captured").split(",")
+          "left_gap_m,right_gap_m,overlap_m,tracking_m,strain,bend_m,transfer_min_m,peak_ms,"
+          "peak_surface,plate_steps,rigid_pair,faults,valid,captured").split(",")
 _FAULTS = ("slide stop", "unintended contact", "plate or tool strike", "clearance", "overlap",
            "strain", "tracking", "bend", "picker preload", "premature receiver load")
-_EVENTS = ("left_release_ms", "right_load_ms")
+_EVENTS = ("left_release_ms", "right_load_ms", "peak_ms")
+_SURFACES = ("none", "rigid", "floor", "wall", "picker", "receiver", "other")
 
 
 def _trials(path, plate, experiment, duration):
@@ -40,7 +41,11 @@ def _trials(path, plate, experiment, duration):
         mask = int(faults)
         if not 0 <= mask < 1 << len(_FAULTS):
             raise ValueError("Invalid fault mask")
-        values = dict(zip(CHECKS[6:-4], _numbers(raw), strict=True))
+        fields = dict(zip(CHECKS[6:-4], raw, strict=True))
+        surface = fields.pop("peak_surface")
+        values = dict(zip(fields, _numbers(fields.values()), strict=True))
+        if surface not in _SURFACES or (surface == "none") != (values["peak_ms"] == -1):
+            raise ValueError("Invalid peak contact surface or time")
         for name in (*_EVENTS, "shared_ms"):
             if name in _EVENTS and values[name] == -1:
                 continue
@@ -48,7 +53,7 @@ def _trials(path, plate, experiment, duration):
                 raise ValueError("Event time outside the trial")
         if not values["plate_steps"].is_integer() or values["plate_steps"] < 0:
             raise ValueError("Invalid step count")
-        values.update(rigid_pair=pair, captured="Yes" if captured == "1" else "No",
+        values.update(peak_surface=surface, rigid_pair=pair, captured="Yes" if captured == "1" else "No",
                       faults=", ".join(label for i, label in enumerate(_FAULTS) if mask & (1 << i)) or "—")
         trials.append((key, values, "Valid" if valid == "1" else "Failed"))
     if expected:
@@ -122,12 +127,27 @@ def render_report(run: Path, tag: str) -> Path:
         "picker_slip_m": "Slip<br>µm"})
     checks = _table(trials, "Clearance and contact checks", {
         "left_gap_m": "Picker gap<br>µm", "right_gap_m": "Receiver gap<br>µm",
-        "overlap_m": "Overlap<br>µm", "tracking_m": "Tracking error<br>µm",
+        "overlap_m": "Peak overlap<br>µm", "peak_ms": "Peak time<br>ms",
+        "peak_surface": "Peak surface", "tracking_m": "Tracking error<br>µm",
         "strain": "Strain", "bend_m": "Bend<br>µm", "plate_steps": "Plate steps",
         "rigid_pair": "Rigid pair", "faults": "Faults"})
-    title = "Second-arm capture" if experiment == "capture" else "Handoff refinement"
-    variants = ("Lower and higher vary the receiver height. Inward uses a −50 µm radial offset."
-                if experiment == "capture" else "The three half cases rotate the mesh by half an edge.")
+    if experiment == "capture":
+        title = "Second-arm capture"
+        variants = "Lower and higher vary the receiver height. Inward uses a −50 µm radial offset."
+    elif experiment == "handoff":
+        title = "Handoff refinement"
+        variants = ("Each placement is repeated with 192 nodes, a 25 µs step and a half-edge "
+                    "mesh rotation in separate trials.")
+    else:
+        title = "Handoff timestep sensitivity"
+        variants = "All three placements use 96 nodes at 50, 12.5 and 6.25 µs."
+    controls = ""
+    if experiment != "timing":
+        control_step = next(key[2] for key, _, _ in trials if key[0] == "supported")
+        controls = f"""<p>Open keeps the receiver clear. Smooth removes friction at the receiver.
+Supported repeats the nominal motion. These three controls use {control_step*1e6:g} µs steps
+and a 35 µs response for plate contact. Compare Supported with the nominal trial at the
+same timestep to isolate the effect of the faster contact response.</p>"""
     replay = "identical" if summary["replay_identical"] else "mismatch"
     status = "Passed" if summary["passed"] else "Failed"
     qualified = "Passed" if summary["qualified"] else "Failed"
@@ -152,13 +172,13 @@ Load and release mark the start of the final uninterrupted state. A dash means i
 Shared time counts continuous contact on all four pads up to the opening command at 850 ms,
 provided the receiver stays loaded. Tables use every simulation step.</p>
 {transfer}{loads}
-<h2>Insertion and controls</h2>
+<h2>Insertion and receiver height</h2>
 <p>The picker targets 180 µm of insertion. A 35 µm shallow error leaves 145 µm at the limit.
-Edge combines that error with a +50 µm radial offset. Target height places the receiver pad center
-relative to the initial ring center. {variants} Smooth removes friction at the receiver.
-Open keeps the receiver clear. Supported repeats the nominal motion at the same step as Open and Smooth.
-Only these three controls use a faster floor response (35 µs) to resolve a drop.</p>
-{setup}{checks}</body></html>
+Edge combines that error with a +50 µm radial offset. The nominal receiver pad center targets
+{nominal["target_um"]:g} µm above the initial ring center. {variants}</p>
+{controls}{setup}
+<p>Peak time and surface identify the largest overlap during each trial.</p>
+{checks}</body></html>
 """
     output = run / "report.html"
     output.write_text(page, encoding="utf-8")
