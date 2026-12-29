@@ -12,7 +12,7 @@ class ContactDrive {
   Arms arms;
   const mjModel* m;
   int edge;
-  double pitch, level;
+  double pitch, level, hold_extension;
   bool clear;
   Vec offset{};  // Terminal surface relative to the left grasp site.
   std::function<Vec(double)> path;
@@ -63,9 +63,9 @@ class ContactDrive {
 
  public:
   ContactDrive(const mjModel* model, mjData* d, double top, double degrees, bool miss,
-               std::function<Vec(double)> motion = {})
+               std::function<Vec(double)> motion = {}, double extension=0)
       : arms(model, d), m(model), edge(arms.find(mjOBJ_GEOM, "left_terminal")),
-        pitch(degrees*std::numbers::pi/180), level(top), clear(miss), path(motion),
+        pitch(degrees*std::numbers::pi/180), level(top), hold_extension(extension), clear(miss), path(motion),
         acceleration(m->nv), velocity(m->nv), effort(m->nv), jacobian(3*m->nv) {
     // The last hook segment lies horizontally. Track the rounded end at
     // the named site even when the other end is fractionally lower.
@@ -123,7 +123,7 @@ class ContactDrive {
         const double rate = velocity[v];
         const double e = desired - d->qpos[m->jnt_qposadr[k]];
         // Soften pitch-plane tracking for the loaded part of the stroke.
-        const double loaded = ramp(d->time,.04,.07) - ramp(d->time,.24,.28);
+        const double loaded = ramp(d->time,.04,.07) - ramp(d->time-hold_extension,.24,.28);
         const double gain = !i && j>0 && j<=3 ? std::lerp(20.,3.,loaded) : 20.;
         const double feedback = std::clamp(gain*e + 2*kv*(rate-d->qvel[v])/kp, -.004, .004);
         const double feed = (effort[v]+d->qfrc_bias[v]-d->qfrc_gravcomp[v]+kv*rate)/kp;

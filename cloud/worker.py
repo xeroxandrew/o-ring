@@ -114,9 +114,9 @@ def make_job(volume_name: str, experiment: str):
             passive = blades or experiment in ("seat", "clasp")
             cases = trials.get(tool, ())
 
-            def execute(*args):
+            def execute(*args, cwd="/root"):
                 return subprocess.run(
-                    args, cwd="/root", check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+                    args, cwd=cwd, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
                 ).stdout
 
             def test_contact(build, run):
@@ -149,20 +149,59 @@ def make_job(volume_name: str, experiment: str):
 
             def test_extraction(build, run):
                 nonlocal stage
+                from concurrent.futures import ThreadPoolExecutor
                 from cloud.scene import make_station
 
-                ring, scene = build / "ring.xml", build / "station.xml"
                 program = build / "oring_extraction"
-                for i, (nodes, dt, mode) in enumerate(cases):
-                    stage = "fixture"
-                    execute(build / "oring_fixture", plate, str(nodes), f"{dt}e-6", ring,
-                            *(["half"] if mode == "half" else []))
-                    make_station(Path("/opt/yam"), scene, ring, tool=tool,
-                                 pads=(tool == "hook" and not passive), clip=passive,
-                                 flexible=blades and mode != "rigid")
-                    stage = f"{experiment}-{mode}-{nodes}-{dt}"
-                    execute(program, scene, run, plate, tool, experiment, mode,
-                            *([build / "frames"] if i == 0 else []))
+
+                class CaseFailure(Exception):
+                    pass
+
+                def simulate(i):
+                    nodes, dt, mode = cases[i]
+                    work = build / f"case-{i}" if blades else build
+                    output = work if blades and i else run
+                    ring, scene = work / "ring.xml", work / "station.xml"
+                    step = "fixture"
+                    try:
+                        if blades:
+                            work.mkdir()
+                        execute(build / "oring_fixture", plate, str(nodes), f"{dt}e-6", ring,
+                                *(["half"] if mode == "half" else []), cwd=work)
+                        make_station(Path("/opt/yam"), scene, ring, tool=tool,
+                                     pads=(tool == "hook" and not passive), clip=passive,
+                                     flexible=blades and mode != "rigid")
+                        step = f"{experiment}-{mode}-{nodes}-{dt}"
+                        if output != run:
+                            # The native append path requires an existing file.
+                            csv = output / "validation.csv"
+                            csv.touch(exist_ok=False)
+                        execute(program, scene, output, plate, tool, experiment, mode,
+                                *([build / "frames"] if i == 0 else []), cwd=work)
+                        if output != run:
+                            row = csv.read_bytes()
+                            if not row.strip() or not row.endswith(b"\n") or row.count(b"\n") != 1:
+                                raise ValueError("Expected one validation row")
+                            return row
+                    except Exception as exc:
+                        # Only the caller updates the job's diagnostic stage.
+                        raise CaseFailure(step) from exc
+
+                try:
+                    simulate(0)  # Finish the recorded stroke and its replay first.
+                    remaining = range(1, len(cases))
+                    if blades:
+                        with ThreadPoolExecutor(max_workers=2) as pool:
+                            rows = list(pool.map(simulate, remaining))
+                        stage = "validation"
+                        with (run / "validation.csv").open("ab") as stream:
+                            stream.writelines(rows)
+                    else:
+                        for i in remaining:
+                            simulate(i)
+                except CaseFailure as exc:
+                    stage = str(exc)
+                    raise exc.__cause__
                 stage = "review"
                 execute(program, "--review", run)
 

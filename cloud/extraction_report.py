@@ -121,7 +121,7 @@ def _table(trials, caption, fields):
 <tbody>{''.join(rows)}</tbody></table></div>"""
 
 
-def _blade_tables(trials, lift):
+def _blade_tables(trials, lift, preload):
     fields = (*_SETUP, "shape_gap_m")
     note = ""
     if lift:
@@ -133,8 +133,8 @@ def _blade_tables(trials, lift):
 depth offsets move down. Pitch is relative to the nominal angle. The rigid reference disables
 blade bending. The corrected gap is the minimum clearance after the beam correction."""
             + note + "</p>" + _table(trials, "Offsets and clearance", fields)
-            + """<p>Peak values use the largest absolute bend of each blade. The means use absolute
-deflections during the 150–180 ms preload. The beam model estimates peak bending stress.</p>"""
+            + f"""<p>Peak values use the largest absolute bend of each blade. The means use absolute
+deflections during the {preload} preload. The beam model estimates peak bending stress.</p>"""
             + _table(trials, "Blade deflection and stress", _BENDING) + "</section>")
 
 
@@ -173,13 +173,15 @@ def render_report(run: Path, tag: str) -> Path:
     plate, tool, experiment = summary["plate"], summary["tool"], summary["experiment"]
     version, outcome = summary["mujoco_version"], summary["outcome"]
     duration, dt = _numbers([summary["duration_s"], summary["timestep_s"]])
+    lift_start = summary.get("lift_start_s", .18)
     blade = experiment in _BLADE
     lift = experiment not in _NO_LIFT
     clip = blade or experiment in ("seat", "clasp")
     if (plate not in ("A", "B") or tool not in ("hook", "probe") or experiment not in _TITLES
             or (experiment not in ("lift", "replay") and tool != "hook") or (experiment == "replay" and tool != "probe")
             or (blade and type(summary.get("qualified")) is not bool)
-            or (lift and duration <= .28) or type(summary["passed"]) is not bool
+            or type(lift_start) not in (int, float) or not .03 <= lift_start < duration
+            or (lift and duration <= lift_start + .1) or type(summary["passed"]) is not bool
             or type(summary["replay_identical"]) is not bool or dt != 50e-6 or duration <= 0
             or not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
             or outcome not in ("validated", "invalid", "miss", "slip", "temporary", "retained", "strike", "unstable")):
@@ -200,6 +202,8 @@ def render_report(run: Path, tag: str) -> Path:
     if blade:
         qualification = ('<b class="Passed">Core qualification · Passed</b>' if summary["qualified"]
                          else '<b class="Failed">Core qualification · Failed</b>')
+    lift_ms = lift_start * 1000
+    preload = f"{lift_ms - 30:g}–{lift_ms:g} ms"
     hold = ""
     if lift:
         control = ("The nominal hook rolls inward. The vertical case repeats the lift without the roll."
@@ -208,13 +212,13 @@ def render_report(run: Path, tag: str) -> Path:
             control = "Both pads must stay loaded to count the lift and the full hold."
             if experiment == "clasp":
                 control = "The shallow control stops at the equator. " + control
-        hold = (_HOLD_NOTE.format(start=duration * 1000 - 100, end=duration * 1000, control=control)
+        hold = (_HOLD_NOTE.format(lift=lift_ms, start=duration * 1000 - 100, end=duration * 1000, control=control)
                 + _table(trials, "Load loss and force on the ring", _ASCENT)
                 + _table(trials, "Lift and retention", _HOLD))
     page = _PAGE.substitute(
         policy=_policy(tag), player=player(run.name, tag), version=version, plate=plate, tool=tool,
         title=_TITLES[experiment], qualification=qualification,
-        blades=_blade_tables(trials, lift) if blade else "",
+        blades=_blade_tables(trials, lift, preload) if blade else "", preload=preload,
         geometry=("The orange outer pad is the tip. The teal inner finger is the heel. "
                   "Tip error follows the fixed midpoint of the two slides." if clip else ""),
         valid=len(trials) - len(failed), total=len(trials),
@@ -235,12 +239,12 @@ def render_report(run: Path, tag: str) -> Path:
 
 
 _HOLD_NOTE = """<h2>Ascent and hold</h2>
-<p>The tool rises from 180 to {start:g} ms, then holds until {end:g} ms. {control}</p>
+<p>The tool rises from {lift:g} to {start:g} ms, then holds until {end:g} ms. {control}</p>
 <p>The peak and mean vertical forces are signed and cover the ascent. Peak radial force is
-the largest absolute value from 180 ms through the hold. First loss and last load use
+the largest absolute value from {lift:g} ms through the hold. First loss and last load use
 elapsed time from the start of the trial. A dash means the event did not occur.</p>
 <p>
-Peak lift counts only loaded samples from 180 ms onward. Held lift is the minimum rise
+Peak lift counts only loaded samples from {lift:g} ms onward. Held lift is the minimum rise
 throughout the hold. Retained time requires at least 0.5 mm of lift and continuous contact.
 Slip measures the largest loss in ring height relative to the tool since the start of the hold.</p>"""
 
@@ -276,7 +280,7 @@ caption{padding-bottom:6px;font-size:16px;font-weight:650}
 </style></head><body>
 <header><b>O-RING ROBOTICS</b><span>MuJoCo $version · Plate $plate · $tool</span></header>
 <h1>$title</h1>
-<p>$duration ms simulated · 96 nodes · 50 µs timestep · 1 ms samples · Replay after reset <b>$replay</b></p>
+<p>$duration ms simulated · 96 nodes · 50 µs timestep · Plotted every 1 ms · Replay after reset <b>$replay</b></p>
 <div class="results"><b class="$status">Numerical screen · $status</b><span>Recorded trial · $outcome</span>
 <span>$valid of $total cases valid</span>$qualification</div>
 $failures
@@ -287,7 +291,7 @@ $blades
 <p>Maximum changes were <strong>$mesh</strong> from 96 to 192 nodes, <strong>$step</strong> from
 50 to 25 µs and <strong>$rotation</strong> after rotating the mesh by half an edge.</p>
 <p>Tip and heel are separate normal loads. Radial and vertical show the resultant force on the ring.
-Positive values point inward and upward, respectively. The first four force columns average 150–180 ms.
+Positive values point inward and upward, respectively. The first four force columns average the $preload preload.
 $geometry Peaks include the steps between plotted samples. Lift tracks the largest local rise of the ring
 centerline near the tool from its starting height.</p>
 $loads$hold

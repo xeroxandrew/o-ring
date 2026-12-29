@@ -32,8 +32,20 @@ struct Trial {
   bool roll() const { return !clip() && lift() && hook() && mode!="vertical"; }
   double pitch() const { return blades()?79+setting(mode).pitch:!hook() && experiment=="lift"?83:79; }
   bool clear() const { return mode=="clear"; }
-  double duration() const { return lift() ? .4 : .26; }
+  double delay() const { return blades()?.30:0.; }
+  double duration() const { return delay()+(lift() ? .4 : .26); }
 };
+
+// Integrate the quintic velocity ramps analytically. Constant speed
+// through first touch avoids the original peak speed at mid insertion.
+double insertion_fraction(double t,double finish) {
+  constexpr double brake=.020;
+  const double span=finish-.005,u=std::clamp(t-.005,0.,span);
+  auto area=[](double x){return x*x*x*x*(2.5+x*(-3+x));};
+  if (u<brake) return brake*area(u/brake)/(span-brake);
+  if (u>span-brake) return 1-brake*area((span-u)/brake)/(span-brake);
+  return (u-brake/2)/(span-brake);
+}
 
 // A spherical pad meets the unloaded torus at a specified bearing.
 struct Stroke {
@@ -49,8 +61,9 @@ struct Stroke {
       // Extra approach height keeps even the deepest combined error clear at reset.
       const double start=run.blades()?.00116:.00106;
       const double depth=start+(run.mode=="shallow"?0.:.00018);
-      const double insertion=run.clear()?0:depth*ramp(t,.005,.15);
-      const double travel=run.lift()?.0015*ramp(t,.18,.30):0.;
+      const double progress=run.blades()?insertion_fraction(t,.15+run.delay()):ramp(t,.005,.15);
+      const double insertion=run.clear()?0:depth*progress;
+      const double travel=run.lift()?.0015*ramp(t-run.delay(),.18,.30):0.;
       return {-radius-(run.blades()?placement.radial*1e-6:offset),placement.tangent*1e-6,
               center+start-.00007-insertion+travel-placement.depth*1e-6};
     }
@@ -139,7 +152,7 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Blades& blades,const
   mj_resetData(m,d);
   Stroke path{run,center};
   Clearance clearance(m);
-  oring::ContactDrive arm(m,d,center+section,run.pitch(),run.clear(),std::ref(path));
+  oring::ContactDrive arm(m,d,center+section,run.pitch(),run.clear(),std::ref(path),run.delay());
   if (run.clip()) {
     const auto q=arm.point(d);
     for (int sign:{-1,1}) {
@@ -182,7 +195,7 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Blades& blades,const
     // Sample the endpoint from the same discrete solver as every other step.
     arm.command(d);
     mj_step1(m,d);
-    const double bend=blades.sample(m,d,r.bend,k>=ticks(.15) && k<ticks(.18));
+    const double bend=blades.sample(m,d,r.bend,k>=ticks(.15+run.delay()) && k<ticks(.18+run.delay()));
     pads.prepare(d);
     mj_step2(m,d);
     clearance.sample(m,d,t);
@@ -196,7 +209,7 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Blades& blades,const
     r.overlap=std::max(r.overlap,f.overlap);
     r.strikes+=f.strike;
     other|=f.other;
-    if (k>=ticks(.15) && k<ticks(.18)) {
+    if (k>=ticks(.15+run.delay()) && k<ticks(.18+run.delay())) {
       r.tip+=f.tip;
       r.heel+=f.heel;
       r.radial+=f.radial;
@@ -208,8 +221,8 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Blades& blades,const
         const double q=d->qpos[m->jnt_qposadr[j]];
         if (!(q>m->jnt_range[2*j] && q<m->jnt_range[2*j+1])) r.faults|=1;
       }
-      if (!run.lift() && !run.clear() && k>=ticks(.18)) late|=std::min(f.tip,f.heel)<=loaded;
-    } else if (!run.lift() && k>=ticks(.25)) late|=f.normal()>loaded;
+      if (!run.lift() && !run.clear() && k>=ticks(.18+run.delay())) late|=std::min(f.tip,f.heel)<=loaded;
+    } else if (!run.lift() && k>=ticks(.25+run.delay())) late|=f.normal()>loaded;
     double height=-1;
     for (int i=0;i<run.nodes;++i) {
       const double h=d->flexvert_xpos[3*i+2]-center;
@@ -219,21 +232,21 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Blades& blades,const
       // Follow the original material within 30 degrees of -X.
       if (std::abs(i-anchor)*12<=run.nodes) height=std::max(height,h);
     }
-    if (run.clip() && k<=ticks(.18) && height>=retention) r.faults|=2;
+    if (run.clip() && k<=ticks(.18+run.delay()) && height>=retention) r.faults|=2;
     const bool carrying=(run.clip()?std::min(f.tip,f.heel):f.normal())>loaded;
-    if (run.lift() && k>=ticks(.18)) {
+    if (run.lift() && k>=ticks(.18+run.delay())) {
       if (carrying) {
         r.last=t*1000;
         r.lift=std::max(r.lift,height);
       } else if (r.loss<0 && (r.last>=0 || !run.clear())) r.loss=t*1000;
       r.peak_radial=std::max(r.peak_radial,std::abs(f.radial));
-      if (k<ticks(.30)) {
-        r.peak_up=k==ticks(.18) ? f.vertical : std::max(r.peak_up,f.vertical);
+      if (k<ticks(.30+run.delay())) {
+        r.peak_up=k==ticks(.18+run.delay()) ? f.vertical : std::max(r.peak_up,f.vertical);
         r.mean_up+=f.vertical;
       }
     }
-    if (run.lift() && k>=ticks(.30)) {
-      if (k==ticks(.30)) { r.held=height; at_hold=height-z; }
+    if (run.lift() && k>=ticks(.30+run.delay())) {
+      if (k==ticks(.30+run.delay())) { r.held=height; at_hold=height-z; }
       r.held=std::min(r.held,height);
       r.slip=std::max(r.slip,at_hold-(height-z));
       if (height>=retention && carrying) {
@@ -245,21 +258,22 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Blades& blades,const
       trace<<t<<','<<f.tip<<','<<f.heel<<','<<f.radial<<','<<f.vertical<<','<<z<<','<<height
            <<','<<f.overlap<<'\n';
     if (views && k<steps && k%ticks(.01)==0) {
-      const char* phase=t<.065?"ALIGN":t<.18?"PRESS":!run.lift()?"RELEASE":t<.30?"LIFT":"HOLD";
-      if (run.clip() && (!run.lift() || t<.18)) phase=t<.15?"INSERT":"SEAT";
+      const double local=t-run.delay();
+      const char* phase=local<.065?"ALIGN":local<.18?"PRESS":!run.lift()?"RELEASE":local<.30?"LIFT":"HOLD";
+      if (run.clip() && (!run.lift() || local<.18)) phase=local<.15?"INSERT":"SEAT";
       views->save_extraction(m,d,frames/(std::to_string(k/ticks(.01))+".ppm"),
           run.plate,run.clip()?"clip":run.tool,run.experiment,phase,t,f.tip,f.heel,height,f.overlap,
           run.blades()?bend:-1.);
     }
     path.update(t,f);
   }
-  r.mean_up/=ticks(.30)-ticks(.18);
+  r.mean_up/=ticks(.30+run.delay())-ticks(.18+run.delay());
   r.cap=clearance.tip;
   r.shaft=clearance.shaft;
   r.hit=clearance.time;
   r.pair=clearance.pair;
   r.reaction=clearance.force;
-  const int count=ticks(.18)-ticks(.15);
+  const int count=ticks(.18+run.delay())-ticks(.15+run.delay());
   for (auto& value:r.bend.mean) value/=count;
   r.bend.gap=std::min(r.cap,r.shaft)-Beam::allowance(r.bend.maximum());
   for (auto* x:{&r.tip,&r.heel,&r.radial,&r.vertical}) *x/=count;
@@ -396,7 +410,7 @@ void review(const fs::path& dir) {
         }
       }
     }
-    out<<",\"qualified\":"<<qualified;
+    out<<",\"lift_start_s\":"<<.18+c.delay()<<",\"qualified\":"<<qualified;
   }
   out<<",\"passed\":"<<passed<<",\"outcome\":\""<<base.outcome()<<"\"}\n";
 }
@@ -453,6 +467,9 @@ void bench(const fs::path& tool) {
 void test() {
   test_clearance();
   test_blade();
+  if (insertion_fraction(0,.45)!=0 || insertion_fraction(.46,.45)!=1 ||
+      std::abs(insertion_fraction(.2275,.45)-.5)>1e-10)
+    throw std::runtime_error("Bad insertion profile");
   Result a{{"A","hook","lift","nominal",96,50e-6}};
   auto straight=a.run;
   straight.mode="vertical";

@@ -37,13 +37,17 @@ class ExtractionReportTests(unittest.TestCase):
                 csv.writer(f).writerows([columns, *rows])
         return render_report(self.run, tag).read_text(encoding="utf-8")
 
-    def blades(self, experiment):
+    def blades(self, experiment, lift_ms=None):
         lift = experiment != "bend"
         self.columns = BLADE_CHECKS
         self.summary.update(experiment=experiment, qualified=True)
-        if lift:
-            self.summary.update(duration_s=.4, outcome="retained")
-            self.trace = [[i*50e-6, 0, 0, 0, 0, .009, 19e-6, 0] for i in range(8001)]
+        if lift_ms is not None:
+            self.summary["lift_start_s"] = lift_ms / 1000
+        duration_ms = (180 if lift_ms is None else lift_ms) + (220 if lift else 80)
+        self.summary.update(duration_s=duration_ms / 1000, outcome="retained" if lift else "validated")
+        frequency = 20 if lift else 1
+        self.trace = [[i/(frequency*1000), 0, 0, 0, 0, .009, 19e-6, 0]
+                      for i in range(duration_ms * frequency + 1)]
         template = self.trials[0]
         self.trials = []
         for nodes, us, case in extraction_cases(experiment, "hook"):
@@ -139,12 +143,40 @@ class ExtractionReportTests(unittest.TestCase):
     def test_bend_measures_seating_without_claiming_a_lift(self):
         self.blades("bend")
         page = self.render("station-bend")
-        for text in ("Blade compliance during seating", "Core qualification · Passed",
+        for text in ("Blade compliance during seating", "Core qualification · Passed", "150–180 ms preload",
                      "<td>Rigid</td>", "soft", "stiff", "Peak stress<br>MPa",
                      "<td>1.2</td><td>2.3</td><td>1.1</td><td>2</td><td>12.5</td>"):
             self.assertIn(text, page)
         self.assertNotIn("Ascent and hold", page)
         self.assertNotIn("Retained", page)
+
+    def test_longer_seating_preload(self):
+        self.blades("bend", lift_ms=480)
+        page = self.render("station-bend")
+        self.assertIn("560 ms simulated", page)
+        self.assertEqual(page.count("450–480 ms preload"), 2)
+        self.assertNotIn("150–180 ms", page)
+        self.assertNotIn("Ascent and hold", page)
+
+    def test_longer_lift_lead_in(self):
+        self.blades("tolerance", lift_ms=480)
+        page = self.render("station-tolerance")
+        self.assertEqual(page.count("450–480 ms preload"), 2)
+        self.assertNotIn("from 180", page)
+        for text in ("700 ms simulated", "Plotted every 1 ms", "from 480 to 600 ms",
+                     "holds until 700 ms", "from 480 ms through the hold", "from 480 ms onward"):
+            self.assertIn(text, page)
+        points = page.split('<polyline points="', 1)[1].split('"', 1)[0]
+        self.assertEqual(len(points.split()), 701)
+
+    def test_margin_uses_run_specific_preload(self):
+        self.blades("margin", lift_ms=365)
+        page = self.render("station-margin")
+        self.assertIn("335–365 ms preload", page)
+        self.assertIn("from 365 to 485 ms", page)
+        self.summary["lift_start_s"] = .5
+        with self.assertRaises(ValueError):
+            self.render()
 
     def test_tolerance_separates_individual_retention_and_core_qualification(self):
         self.blades("tolerance")
@@ -173,7 +205,10 @@ class ExtractionReportTests(unittest.TestCase):
     def test_bend_schema_and_measurements(self):
         self.blades("bend")
         first = self.trials[0]
+        self.summary["lift_start_s"] = .18
         for row, key, bad in ((self.summary, "qualified", 1), (first, 3, "unlisted"),
+                              (self.summary, "lift_start_s", .015), (self.summary, "lift_start_s", None),
+                              (self.summary, "lift_start_s", float("nan")),
                               (first, -2, 4096), (first, -3, 1), (first, -3, 2),
                               (first, -4, "nan"), (first, -5, -1), (first, -10, -1)):
             old, row[key] = row[key], bad
