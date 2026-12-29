@@ -1,5 +1,8 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+import hashlib
+import json
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -59,3 +62,69 @@ class LaunchTests(unittest.TestCase):
             for metered, expected in ((3, 6), (6, 6), (7, 7)):
                 summary.metered_cost = metered
                 self.assertEqual(launch.usage(), (expected, 0, metered, 6))
+
+
+class VideoDraftTests(unittest.TestCase):
+    def setUp(self):
+        self.tag = "station-v2"
+        self.origin = b"https://github.com/xeroxandrew/o-ring.git"
+        self.draft = dict(isDraft=True, tagName=self.tag, databaseId=42)
+        self.clip = b"\0\0\0\x18ftypisom"
+        digest = hashlib.sha256(self.clip).hexdigest()
+        self.key = "art_" + "a" * 32
+        self.public = dict(artifact_id=self.key, video=dict(tag=self.tag, sha256=digest,
+                                                           size_bytes=len(self.clip)))
+        asset = dict(name=self.key + ".mp4", size=len(self.clip), state="uploaded",
+                     digest="sha256:" + digest)
+        self.release = dict(draft=True, tag_name=self.tag, assets=[asset])
+
+    @patch("cloud.launch.current_source")
+    @patch("cloud.launch.command")
+    def test_block_before_reserving(self, command, source):
+        for tag in (None, "--help", "station-../tag", "station-UPPER"):
+            with self.subTest(tag=tag), self.assertRaises(launch.Blocked):
+                launch.launch({"phase": "station"}, "station", "A", "hook", tag)
+        with self.assertRaises(launch.Blocked):
+            launch.launch({}, "reference", "A", "hook", self.tag)
+        command.assert_not_called()
+        for origin, fields in ((b"https://github.com/other/o-ring", {}),
+                               (self.origin, {"isDraft": False}),
+                               (self.origin, {"tagName": "station-other"})):
+            command.side_effect = [origin, json.dumps({**self.draft, **fields})]
+            with self.assertRaises(launch.Blocked):
+                launch.launch({"phase": "station"}, "station", "A", "hook", self.tag)
+        source.assert_not_called()
+
+    @patch("cloud.launch.command")
+    def test_changed_video_or_draft_blocks_upload(self, command):
+        with self.assertRaises(launch.Blocked):
+            launch.upload_video(self.tag, 42, self.public, self.clip + b"changed")
+        command.assert_not_called()
+        command.side_effect = [self.origin, json.dumps(self.draft)]
+        with self.assertRaises(launch.Blocked):
+            launch.upload_video(self.tag, 43, self.public, self.clip)
+        self.assertEqual(command.call_count, 2)
+
+    @patch("cloud.launch.command")
+    def test_only_upload_to_draft_and_verify_remote_digest(self, command):
+        def gh(*args):
+            if args[0] == "git":
+                return self.origin
+            if args[1:3] == ("release", "view"):
+                return json.dumps(self.draft)
+            if args[1:3] == ("release", "upload"):
+                self.path = Path(args[4])
+                self.assertEqual(self.path.name, self.key + ".mp4")
+                self.assertEqual(self.path.read_bytes(), self.clip)
+                self.assertEqual(args[3:], (self.tag, str(self.path), "--repo", "github.com/xeroxandrew/o-ring"))
+                return b""
+            self.assertEqual(args, ("gh", "api", "--hostname", "github.com", "repos/xeroxandrew/o-ring/releases/42"))
+            return json.dumps(self.release)
+
+        command.side_effect = gh
+        launch.upload_video(self.tag, 42, self.public, self.clip)
+        self.assertFalse(self.path.exists())
+        self.release["assets"][0]["digest"] = "sha256:" + "b" * 64
+        with self.assertRaises(launch.Blocked):
+            launch.upload_video(self.tag, 42, self.public, self.clip)
+        self.assertFalse(self.path.exists())

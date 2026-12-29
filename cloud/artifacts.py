@@ -14,7 +14,9 @@ from pathlib import Path
 MANIFEST = Path("artifacts/manifest.jsonl")
 _REQUIRED = {"summary.json", "trajectory.csv", "report.html"}
 _REFERENCE_FILES = _REQUIRED | {"ctest.log"}
-_STATION_FILES = _REFERENCE_FILES | {"validation.csv", "views.mp4", "preview.jpg"}
+_STATION_FILES = _REFERENCE_FILES | {"validation.csv", "preview.jpg"}
+VIDEO_TAG = re.compile(r"station-[a-z0-9][a-z0-9-]{0,47}")
+VIDEO_LIMIT = 16 * 1024 * 1024
 _METADATA_LIMIT = 256 * 1024
 _BUNDLE_LIMIT = 16 * 1024 * 1024
 _FIXED = {
@@ -31,11 +33,12 @@ _STATION = {
     "name": "Dual YAM inspection",
     "description": "Arm approach, five camera views and separate ring recovery tests.",
 }
-MEMBERS = sorted(_STATION_FILES)
+_LINKED = {**_STATION, "version": "2"}
+MEMBERS = sorted(_STATION_FILES | {"views.mp4"})
 
 
-def _check_files(names, station):
-    if station and names != _STATION_FILES:
+def _check_files(names, station, linked=False):
+    if station and names != (_STATION_FILES if linked else set(MEMBERS)):
         raise ValueError("Unexpected or missing station files")
     if not station and not _REQUIRED <= names <= _REFERENCE_FILES:
         raise ValueError("Unexpected or missing reference files")
@@ -48,13 +51,23 @@ def new_id() -> str:
 def validate_public(record: dict) -> dict:
     """Reject unknown fields, free text, paths and provider identifiers."""
     fields = _FIXED.keys() | {"artifact_id", "experiment_id", "git_commit", "created_at", "size_bytes"}
-    if not isinstance(record, dict) or record.keys() != fields:
+    if not isinstance(record, dict):
         raise ValueError("Invalid public artifact fields")
+    linked = record.get("version") == "2"
+    if record.keys() != (fields | {"video"} if linked else fields):
+        raise ValueError("Invalid public artifact fields")
+    if linked:
+        video = record["video"]
+        if (not isinstance(video, dict) or video.keys() != {"tag", "sha256", "size_bytes"}
+                or not isinstance(video["tag"], str) or not VIDEO_TAG.fullmatch(video["tag"])
+                or not isinstance(video["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", video["sha256"])
+                or type(video["size_bytes"]) is not int or not 0 < video["size_bytes"] <= VIDEO_LIMIT):
+            raise ValueError("Invalid GitHub video metadata")
     if any(type(record[k]) is not str for k in fields - {"size_bytes"}):
         raise ValueError("Expected string metadata")
     stamp = record["created_at"]
     if (
-        not any(all(record[k] == v for k, v in kind.items()) for kind in (_FIXED, _STATION))
+        not any(all(record[k] == v for k, v in kind.items()) for kind in (_FIXED, _STATION, _LINKED))
         or not _ID.fullmatch(record["artifact_id"])
         or not re.fullmatch(r"exp_[0-9a-f]{32}", record["experiment_id"])
         or not re.fullmatch(r"[0-9a-f]{40}", record["git_commit"])
@@ -94,11 +107,11 @@ def _run(root, artifact_id: str) -> Path:
     return run
 
 
-def _inventory(run: Path, *, registered: bool, station: bool) -> dict:
+def _inventory(run: Path, *, registered: bool, station: bool, linked=False) -> dict:
     names = {p.name for p in run.iterdir()}
     if registered:
         names.discard("private.json")
-    _check_files(names, station)
+    _check_files(names, station, linked)
     files = {}
     for name in sorted(names):
         path = run / name
@@ -117,9 +130,11 @@ def register(root, artifact_id: str, git_commit: str, config: dict) -> dict:
         raise ValueError("Expected a configuration object")
     run = _run(root, artifact_id)
     station = config.get("experiment") == "station"
-    files = _inventory(run, registered=False, station=station)
+    linked = station and "video" in config
+    files = _inventory(run, registered=False, station=station, linked=linked)
     public = validate_public({
-        **(_STATION if station else _FIXED),
+        **(_LINKED if linked else _STATION if station else _FIXED),
+        **({"video": config["video"]} if linked else {}),
         "artifact_id": artifact_id,
         "experiment_id": "exp_" + secrets.token_hex(16),
         "git_commit": git_commit,
@@ -142,7 +157,7 @@ def _parse_private(raw: bytes, artifact_id: str) -> tuple[dict, dict]:
     if not isinstance(files, dict):
         raise ValueError("Unexpected or missing inventory members")
     station = public["name"] == _STATION["name"]
-    _check_files(files.keys(), station)
+    _check_files(files.keys(), station, "video" in public)
     for name, entry in files.items():
         if (
             not isinstance(entry, dict)
@@ -165,7 +180,8 @@ def verify(root, artifact_id: str) -> dict:
     path = run / "private.json"
     _plain(path)
     public, files = _parse_private(path.read_bytes(), artifact_id)
-    if files != _inventory(run, registered=True, station=public["name"] == _STATION["name"]):
+    if files != _inventory(run, registered=True, station=public["name"] == _STATION["name"],
+                            linked="video" in public):
         raise ValueError("Artifact integrity check failed")
     return public
 

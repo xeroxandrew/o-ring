@@ -42,6 +42,28 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual(artifacts.read_remote("example", self.key, "views.mp4"), (record, b"example"))
         self.assertEqual(artifacts.verify(self.root, self.key), record)
 
+    def test_release_video_is_separate_from_private_files(self):
+        video = dict(tag="station-v1", sha256="f" * 64, size_bytes=100)
+        cfg = {"experiment": "station", "video": video}
+        for name in ("preview.jpg", "validation.csv", "ctest.log"):
+            (self.run / name).write_bytes(b"test")
+        clip = self.run / "views.mp4"
+        clip.write_bytes(b"test")
+        with self.assertRaises(ValueError):
+            artifacts.register(self.root, self.key, "a" * 40, cfg)
+        clip.unlink()
+        record = artifacts.register(self.root, self.key, "a" * 40, cfg)
+        self.assertEqual(artifacts.verify(self.root, self.key), record)
+        self.assertEqual((record["version"], record["size_bytes"], record["video"]), ("2", 24, video))
+        self.mock_volume()
+        self.assertEqual(artifacts.read_remote("example", self.key), (record, None))
+        with self.assertRaises(ValueError):
+            artifacts.read_remote("example", self.key, "views.mp4")
+        for field in (dict(tag="../untrusted"), dict(sha256="x"), dict(size_bytes=False),
+                      dict(url="untrusted"), dict(size_bytes=artifacts.VIDEO_LIMIT+1)):
+            with self.assertRaises(ValueError):
+                artifacts.validate_public({**record, "video": {**video, **field}})
+
     def test_verified_lookup_and_projection(self):
         (self.run / "ctest.log").write_bytes(b"OK")
         public = self.register()

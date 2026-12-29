@@ -76,7 +76,8 @@ def make_job(volume_name: str, experiment: str):
         retries=0,
         scaledown_window=2,
     )
-    def run_job(artifact_id: str, commit: str, plate: str, tool: str) -> dict:
+    def run_job(artifact_id: str, commit: str, plate: str, tool: str, video_draft=None) -> dict:
+        import hashlib
         import json
         import re
         import shutil
@@ -86,10 +87,12 @@ def make_job(volume_name: str, experiment: str):
 
         stage = "inputs"
         try:
-            from cloud.artifacts import register, verify
+            from cloud.artifacts import VIDEO_LIMIT, VIDEO_TAG, register, verify
             if not re.fullmatch(r"art_[0-9a-f]{32}", artifact_id) or not re.fullmatch(
                 r"[0-9a-f]{40}", commit
             ):
+                raise ValueError
+            if station and not VIDEO_TAG.fullmatch(video_draft or ""):
                 raise ValueError
 
             def execute(*args):
@@ -116,7 +119,7 @@ def make_job(volume_name: str, experiment: str):
                 stage = "encode"
                 encode = ("ffmpeg", "-v", "error", "-nostdin")
                 execute(*encode, "-framerate", "20", "-i", frames / "%d.ppm", "-an", "-c:v",
-                        "libx264", "-threads", "2", "-crf", "17", "-pix_fmt", "yuv420p", run / "views.mp4")
+                        "libx264", "-threads", "2", "-crf", "17", "-pix_fmt", "yuv420p", build / "views.mp4")
                 execute(*encode, "-i", frames / "29.ppm", "-q:v", "2", run / "preview.jpg")
 
             def prepare(root):
@@ -147,7 +150,10 @@ def make_job(volume_name: str, experiment: str):
                 if station and (summary["replay_identical"] is not True or
                                 (summary["plate"], summary["tool"]) != (plate, tool)):
                     raise ValueError
-                render_report(run)
+                if station:
+                    render_report(run, tag=video_draft)
+                else:
+                    render_report(run)
                 stage = "verification"
                 config = {
                     "experiment": experiment,
@@ -160,18 +166,27 @@ def make_job(volume_name: str, experiment: str):
                     "location": {"provider": "modal", "volume": volume_name, "directory": artifact_id},
                 }
                 if station:
+                    # The movie stays outside the volume inventory. Return it once to the launcher.
+                    movie = build / "views.mp4"
+                    if not 0 < movie.stat().st_size <= VIDEO_LIMIT:
+                        raise ValueError
+                    clip = movie.read_bytes()
+                    if clip[4:8] != b"ftyp":
+                        raise ValueError
+                    config["video"] = {"tag": video_draft, "sha256": hashlib.sha256(clip).hexdigest(),
+                                       "size_bytes": len(clip)}
                     config.update(plate=plate, tool=tool, nodes=48,
                                   upstream=json.loads(Path("/opt/yam/source.json").read_text()))
                 public_record = register(root, artifact_id, commit, config)
                 if verify(root, artifact_id) != public_record:
                     raise ValueError
-                return public_record
+                return {"record": public_record, "video": clip} if station else public_record
 
             # Seal on the worker's native filesystem before crossing the mount.
             # Copy the manifest last, after every member has been closed.
             with tempfile.TemporaryDirectory() as work:
                 root = Path(work)
-                public_record = prepare(root)
+                result = prepare(root)
                 stage = "persistence"
                 destination = Path("/artifacts") / artifact_id
                 destination.mkdir(exist_ok=False)
@@ -179,7 +194,7 @@ def make_job(volume_name: str, experiment: str):
                 for name in files + ["private.json"]:
                     shutil.copyfile(root / artifact_id / name, destination / name)
                 volume.commit()
-                return public_record
+                return result
         except subprocess.CalledProcessError as exc:
             # Only local build and simulation processes enter this path.
             # Neither the SDK nor the networked image builder feeds this stream.

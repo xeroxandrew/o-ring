@@ -1,4 +1,4 @@
-"""Self-contained replay of a dual-arm approach and separate ring tests."""
+"""Dual-arm inspection report with a GitHub-hosted replay."""
 
 import base64
 import csv
@@ -15,6 +15,37 @@ from cloud.fixture import DEVELOPMENT, MESHES, TIMESTEPS
 TRACE = ["time_s", *(f"{c}{i}" for c in "qu" for i in range(14)), "ring_height_m"]
 CHECKS = ("plate,nodes,timestep_s,settled_height_m,peak_lift_m,residual_lift_m,"
           "peak_strain,peak_penetration_m,final_speed_m_s,contacts,valid").split(",")
+_OLD_POLICY = """<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">"""
+
+
+def _release(tag: str) -> str:
+    if not isinstance(tag, str) or not re.fullmatch(r"station-[a-z0-9][a-z0-9-]{0,47}", tag):
+        raise ValueError("Invalid station release tag")
+    return f"https://github.com/xeroxandrew/o-ring/releases/download/{tag}/"
+
+
+def _policy(tag: str) -> str:
+    return f"""<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src {_release(tag)} https://release-assets.githubusercontent.com; style-src 'unsafe-inline'; script-src 'unsafe-inline'">"""
+
+
+def player(artifact_id: str, tag: str = "station-v1") -> str:
+    if not isinstance(artifact_id, str) or not re.fullmatch(r"art_[a-f0-9]{32}", artifact_id):
+        raise ValueError("Invalid station artifact ID")
+    url = f"{_release(tag)}{artifact_id}.mp4"
+    return f"""<video controls muted playsinline preload="none" aria-label="Five synchronized simulation views"
+src="{url}"></video>
+<p>If playback is unavailable, <a href="{url}" rel="noreferrer">download the MP4 from GitHub</a>.</p>"""
+
+
+def detach_video(html: str, artifact_id: str, clip: bytes, tag: str = "station-v1") -> str:
+    """Replace only the original player containing the exact release asset."""
+    original = f"""<video controls muted playsinline preload="auto" aria-label="Five synchronized simulation views"
+src="data:video/mp4;base64,{base64.b64encode(clip).decode('ascii')}"></video>"""
+    if (clip[4:8] != b"ftyp" or html.count(_OLD_POLICY) != 1 or html.count("<video") != 1
+            or html.count("data:video/") != 1 or original not in html):
+        raise ValueError("Legacy report or embedded clip mismatch")
+    return html.replace(_OLD_POLICY, _policy(tag)).replace(original, player(artifact_id, tag))
 
 
 def _rows(path, columns):
@@ -100,7 +131,7 @@ def _elbows(path, duration):
     return "".join(plots), trace[-1][-1]
 
 
-def render_report(run: Path) -> Path:
+def render_report(run: Path, tag: str = "station-v1") -> Path:
     summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
     arms = summary["arms"]
     version, plate, tool = summary["mujoco_version"], summary["plate"], summary["tool"]
@@ -113,9 +144,6 @@ def render_report(run: Path) -> Path:
         raise ValueError("Invalid simulation clock")
     plots, height = _elbows(run / "trajectory.csv", duration)
     checks, sensitivity = _ring_table(run / "validation.csv")
-    clip = (run / "views.mp4").read_bytes()
-    if clip[4:8] != b"ftyp":
-        raise ValueError("Expected an MP4 file")
     error, travel, rate, contacts, force, left, right, mismatch = _numbers(arms[k] for k in (
         "final_error_m", "travel_m", "peak_joint_speed_rad_s", "arm_contact_steps",
         "peak_arm_contact_n", "left_open", "right_open", "max_finger_mismatch_m"))
@@ -126,7 +154,7 @@ def render_report(run: Path) -> Path:
         error=f"{error*1e3:.3f}", travel=f"{travel*1e3:.2f}", rate=f"{rate:.3f}",
         contacts=f"{contacts:g}", force=f"{force:.3g}", left=f"{left:.1%}", right=f"{right:.1%}",
         mismatch=f"{mismatch*1e3:.3f}", height=f"{height*1e3:.4f}", plots=plots,
-        checks=checks, sensitivity=sensitivity, movie=base64.b64encode(clip).decode("ascii"))
+        checks=checks, sensitivity=sensitivity, policy=_policy(tag), player=player(run.name, tag))
     output = run / "report.html"
     output.write_text(page, encoding="utf-8")
     return output
@@ -135,7 +163,7 @@ def render_report(run: Path) -> Path:
 _PAGE = Template("""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+$policy
 <title>Dual YAM approach · Plate $plate</title>
 <style>
 *{box-sizing:border-box}body{margin:0 auto;padding:28px 4vw;max-width:1230px;color:#152f3a;
@@ -167,8 +195,7 @@ th{background:#ecf4f3;vertical-align:bottom}aside{font-size:14px;background:#f1f
 <h1>Dual YAM approach</h1>
 <p>Plate $plate · $tool · $duration s simulated. Both arms move to inspection poses above the fixture.
 This trial ends before tool engagement.</p>
-<video controls muted playsinline preload="auto" aria-label="Five synchronized simulation views"
-src="data:video/mp4;base64,$movie"></video>
+$player
 <div class="row"><span>Overview · Below, from left to right, overhead, left wrist, right wrist and groove</span>
 <label>Playback speed <select><option value=".25">0.25×</option><option selected value=".5">0.5×</option>
 <option value="1">1×</option></select></label></div>

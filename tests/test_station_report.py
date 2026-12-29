@@ -7,14 +7,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from cloud.station_report import CHECKS, TRACE, render_report
+from cloud.station_report import CHECKS, TRACE, detach_video, player, render_report
 
 
 class StationReportTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.run = Path(tmp.name)
+        self.run = Path(tmp.name) / ("art_" + "a1" * 16)
+        self.run.mkdir()
         self.summary = dict(plate="A", tool="hook", mujoco_version="4.2.0", duration_s=1.5,
                             timestep_s=0.0001, replay_identical=True, private="omit me",
                             arms=dict(passed=True, final_error_m=.001, travel_m=.1,
@@ -25,21 +26,25 @@ class StationReportTests(unittest.TestCase):
         self.checks = [[p, n, dt, .0065, .00012, .00001, .0001, .000001, .0001, 12, 1]
                        for p in "AB" for n in (48, 96, 192) for dt in (.0001, .00005, .000025)]
         self.check = self.checks[0]
-        self.movie = b"\x00\x00\x00\x18ftypisom"
 
     def render(self):
         (self.run / "summary.json").write_text(json.dumps(self.summary), encoding="utf-8")
-        (self.run / "views.mp4").write_bytes(self.movie)
         for name, rows in (("trajectory", [TRACE, *self.trace]), ("validation", [CHECKS, *self.checks])):
             with (self.run / f"{name}.csv").open("w", newline="", encoding="utf-8") as f:
                 csv.writer(f).writerows(rows)
         return render_report(self.run).read_text(encoding="utf-8")
 
-    def test_offline_report(self):
+    def test_report_without_local_movie(self):
         html = self.render()
-        self.assertIn("data:video/mp4;base64," + base64.b64encode(self.movie).decode(), html)
+        url = f"https://github.com/xeroxandrew/o-ring/releases/download/station-v1/{self.run.name}.mp4"
+        self.assertIn(f'src="{url}"', html)
+        self.assertIn(f'href="{url}" rel="noreferrer"', html)
+        self.assertIn('name="referrer" content="no-referrer"', html)
+        self.assertIn("https://release-assets.githubusercontent.com;", html)
+        self.assertNotIn("data:video/", html)
+        self.assertNotIn("media-src data:", html)
         self.assertNotIn("omit me", html)
-        self.assertNotIn("https://", html)
+        self.assertIn("video.onplay=cursor", html)
         self.assertEqual(html.count("<polyline"), 4)
         self.assertIn("1.000 mm", html)
         self.assertIn("<td>120.00</td>", html)
@@ -76,6 +81,31 @@ class StationReportTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.render()
             obj[key] = old
-        self.movie = b"invalid"
-        with self.assertRaises(ValueError):
-            self.render()
+
+    def test_release_name_validation(self):
+        for key in (None, "../clip", "art_" + "A"*32, "art_" + "0"*31, self.run.name + ".mp4"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                player(key)
+        for tag in (None, "v1", "station-A", "station-../", "station--", "station-" + "a"*49):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                player(self.run.name, tag)
+        self.render()
+        page = render_report(self.run, tag="station-v2-rc1").read_text(encoding="utf-8")
+        self.assertEqual(page.count("/download/station-v2-rc1/"), 3)
+        self.assertNotIn("station-v1", page)
+
+    def test_replace_only_matching_embedded_mp4(self):
+        clip = b"\x00\x00\x00\x18ftypisom"
+        original = f"""<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<video controls muted playsinline preload="auto" aria-label="Five synchronized simulation views"
+src="data:video/mp4;base64,{base64.b64encode(clip).decode()}"></video><p>Measurements</p>"""
+        updated = detach_video(original, self.run.name, clip)
+        self.assertIn(player(self.run.name), updated)
+        self.assertIn("no-referrer", updated)
+        self.assertIn("https://release-assets.githubusercontent.com", updated)
+        self.assertNotIn("data:", updated)
+        self.assertTrue(updated.endswith("<p>Measurements</p>"))
+        for document, data in ((original, clip+b"x"), (original*2, clip), (updated, clip),
+                               (original.replace("media-src", "img-src"), clip)):
+            with self.assertRaises(ValueError):
+                detach_video(document, self.run.name, data)

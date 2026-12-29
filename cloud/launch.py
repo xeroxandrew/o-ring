@@ -4,6 +4,7 @@ import argparse
 import contextlib
 from datetime import UTC, datetime
 from decimal import Decimal
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
 import warnings
 
 from cloud import artifacts
@@ -19,6 +21,7 @@ PRIVATE = Path(".private")
 LEDGER = PRIVATE / "ledger.jsonl"
 SETTINGS = PRIVATE / "limits.json"
 VOLUME = PRIVATE / "volume.txt"
+REPO = "xeroxandrew/o-ring"
 
 
 class Blocked(Exception):
@@ -89,13 +92,53 @@ def usage():
     return max(total, line_items), amount(summary.billed_cost), total, line_items
 
 
-def current_source():
-    def git(*args):
-        return subprocess.run(["git", *args], capture_output=True, check=True).stdout.strip()
+def command(*args):
+    # Never stream Git or GitHub diagnostics, which can include private URLs.
+    return subprocess.run(args, capture_output=True, check=True, timeout=120,
+                          stdin=subprocess.DEVNULL).stdout.strip()
 
-    if git("status", "--porcelain", "--untracked-files=normal"):
+
+def current_source():
+    if command("git", "status", "--porcelain", "--untracked-files=normal"):
         raise Blocked("Review and commit the source before launching.")
-    return git("rev-parse", "HEAD").decode("ascii")
+    return command("git", "rev-parse", "HEAD").decode("ascii")
+
+
+def draft_id(tag):
+    if not artifacts.VIDEO_TAG.fullmatch(tag or ""):
+        raise Blocked("Station runs require --video-draft with an existing station release tag.")
+    origin = command("git", "remote", "get-url", "origin").decode("ascii")
+    if not re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+                        + re.escape(REPO) + r"(?:\.git)?", origin):
+        raise Blocked("Unexpected Git origin for station video.")
+    release = json.loads(command("gh", "release", "view", tag, "--repo", "github.com/" + REPO,
+                                 "--json", "databaseId,isDraft,tagName"))
+    if (release["isDraft"] is not True or release["tagName"] != tag
+            or type(release["databaseId"]) is not int or release["databaseId"] <= 0):
+        raise Blocked("Expected a draft release for this tag.")
+    return release["databaseId"]
+
+
+def upload_video(tag, draft, public, clip):
+    if not isinstance(clip, bytes) or len(clip) > artifacts.VIDEO_LIMIT or clip[4:8] != b"ftyp":
+        raise Blocked("Invalid station video.")
+    digest = hashlib.sha256(clip).hexdigest()
+    if public.get("video") != {"tag": tag, "sha256": digest, "size_bytes": len(clip)}:
+        raise Blocked("Station video differs from the verified record.")
+    name = public["artifact_id"] + ".mp4"
+    with tempfile.TemporaryDirectory() as work:
+        path = Path(work) / name
+        path.write_bytes(clip)
+        if draft_id(tag) != draft:
+            raise Blocked("Draft release changed during simulation.")
+        command("gh", "release", "upload", tag, str(path), "--repo", "github.com/" + REPO)
+    release = json.loads(command("gh", "api", "--hostname", "github.com",
+                                 f"repos/{REPO}/releases/{draft}"))
+    matches = [a for a in release["assets"] if a["name"] == name]
+    if (release["draft"] is not True or release["tag_name"] != tag or len(matches) != 1
+            or matches[0]["state"] != "uploaded" or matches[0]["size"] != len(clip)
+            or matches[0].get("digest") != "sha256:" + digest):
+        raise Blocked("GitHub draft video verification failed.")
 
 
 def volume_name(create=False):
@@ -112,11 +155,16 @@ def reconcile():
     print(f"Workspace metered {total:.8f}, items {items:.8f}, billed {billed:.8f}. Provider readings may lag.")
 
 
-def launch(cfg, experiment, plate, tool):
+def launch(cfg, experiment, plate, tool, video_draft=None):
     from cloud.worker import make_job
 
     if cfg.get("phase", "reference") != experiment:
         raise Blocked("Experiment differs from the approved allocation.")
+    station = experiment == "station"
+    if station:
+        draft = draft_id(video_draft)
+    elif video_draft is not None:
+        raise Blocked("Only station runs produce release videos.")
     commit = current_source()
     # Exclusive creation prevents two launches reserving the same headroom.
     lock = PRIVATE / "launch.lock"
@@ -134,18 +182,20 @@ def launch(cfg, experiment, plate, tool):
         print(f"Run reserved for {key}", flush=True)
         try:
             with app.run():
-                result = job.remote(key, commit, plate, tool)
+                result = job.remote(key, commit, plate, tool, video_draft)
             if "failure" in result:
                 record("failed", artifact_id=key, stage=result["failure"])
                 print("Native diagnostic", result["detail"])
                 raise Blocked("Run incomplete at " + result["failure"] + ". Reservation retained.")
-            public = artifacts.validate_public(result)
+            public = artifacts.validate_public(result["record"] if station else result)
             if public["artifact_id"] != key or public["git_commit"] != commit:
                 raise Blocked("Run provenance mismatch.")
-            # Read back the bounded reference bundle without saving local files.
+            # Verify the private bundle before sending any recording to GitHub.
             persisted, _ = artifacts.read_remote(volume, key)
             if persisted != public:
                 raise Blocked("Persisted metadata mismatch.")
+            if station:
+                upload_video(video_draft, draft, public, result["video"])
             artifacts.merge(public)
             record("complete", artifact_id=key)
             print(f"Verified {key}. Review the public index before committing.")
@@ -196,6 +246,7 @@ def main():
     run.add_argument("experiment", choices=("reference", "station"), nargs="?", default="reference")
     run.add_argument("--plate", choices=("A", "B"), default="A")
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
+    run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")
     cmds.add_parser("verify").add_argument("artifact_id")
     fetch = cmds.add_parser("fetch")
     fetch.add_argument("artifact_id")
@@ -209,7 +260,7 @@ def main():
     expected, upper = estimate(cfg)
     print(f"Worker estimate {expected:.6f}, conservative planning estimate {upper:.6f}.")
     if args.cmd == "run":
-        launch(cfg, args.experiment, args.plate, args.tool)
+        launch(cfg, args.experiment, args.plate, args.tool, args.video_draft)
 
 
 if __name__ == "__main__":
