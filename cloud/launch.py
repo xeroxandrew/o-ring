@@ -125,8 +125,8 @@ def launch(cfg):
                 public = artifacts.validate_public(job.remote(key, commit))
             if public["artifact_id"] != key or public["git_commit"] != commit:
                 raise Blocked("Run provenance mismatch.")
-            # A fresh read by ID verifies remote persistence and the compact summary.
-            persisted, _ = artifacts.read_remote(volume, key, "summary.json")
+            # Read back the bounded reference bundle without saving local files.
+            persisted, _ = artifacts.read_remote(volume, key)
             if persisted != public:
                 raise Blocked("Persisted metadata mismatch.")
             artifacts.merge(public)

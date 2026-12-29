@@ -61,6 +61,7 @@ def reference_job(volume_name: str):
     def reference(artifact_id: str, commit: str) -> dict:
         import json
         import re
+        import shutil
         import subprocess
         import tempfile
         from pathlib import Path
@@ -74,15 +75,16 @@ def reference_job(volume_name: str):
                 r"[0-9a-f]{40}", commit
             ):
                 raise ValueError
-            root = Path("/artifacts")
-            run = root / artifact_id
 
             def execute(*args):
                 return subprocess.run(
                     args, cwd="/root", check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
                 ).stdout
 
-            with tempfile.TemporaryDirectory() as build:
+            def prepare(root):
+                nonlocal stage
+                run = root / artifact_id
+                build = root / "build"
                 stage = "build"
                 execute("cmake", "-S", ".", "-B", build, "-DCMAKE_BUILD_TYPE=Release",
                         "-DMUJOCO_ROOT=/opt/mujoco")
@@ -94,26 +96,38 @@ def reference_job(volume_name: str):
                 (run / "ctest.log").write_bytes(log)
                 execute(Path(build) / "oring_reference", "--output-dir", run)
 
-            stage = "report"
-            summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
-            if summary["mujoco_version"] != version or summary["passed"] is not True:
-                raise ValueError
-            render_report(run)
-            stage = "verification"
-            config = {
-                "model": "models/fixtures/reference.xml",
-                "mujoco_version": version,
-                "mujoco_archive_sha256": digest,
-                "steps": summary["steps"],
-                "timestep_s": summary["timestep_s"],
-                "build_type": "Release",
-            }
-            public_record = register(root, artifact_id, commit, config)
-            if verify(root, artifact_id) != public_record:
-                raise ValueError
-            stage = "persistence"
-            volume.commit()
-            return public_record
+                stage = "report"
+                summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
+                if summary["mujoco_version"] != version or summary["passed"] is not True:
+                    raise ValueError
+                render_report(run)
+                stage = "verification"
+                config = {
+                    "model": "models/fixtures/reference.xml",
+                    "mujoco_version": version,
+                    "mujoco_archive_sha256": digest,
+                    "steps": summary["steps"],
+                    "timestep_s": summary["timestep_s"],
+                    "build_type": "Release",
+                    "location": {"provider": "modal", "volume": volume_name, "directory": artifact_id},
+                }
+                public_record = register(root, artifact_id, commit, config)
+                if verify(root, artifact_id) != public_record:
+                    raise ValueError
+                return public_record
+
+            # Seal on the worker's native filesystem before crossing the mount.
+            # Never expose a completion marker until all four files are closed.
+            with tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                public_record = prepare(root)
+                stage = "persistence"
+                destination = Path("/artifacts") / artifact_id
+                destination.mkdir(exist_ok=False)
+                for name in ("ctest.log", "trajectory.csv", "summary.json", "report.html", "private.json"):
+                    shutil.copyfile(root / artifact_id / name, destination / name)
+                volume.commit()
+                return public_record
         except Exception:
             raise RuntimeError(f"reference stage: {stage}") from None
 
