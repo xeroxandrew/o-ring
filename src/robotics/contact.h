@@ -14,7 +14,7 @@ class ContactDrive {
   double pitch, level;
   bool clear;
   Vec offset{};  // Terminal surface relative to the left grasp site.
-  std::vector<mjtNum> acceleration, velocity, effort;
+  std::vector<mjtNum> acceleration, velocity, effort, jacobian;
   static constexpr double radius = .01426, base = .34;
 
   static double ramp(double t, double a, double b) {
@@ -24,7 +24,7 @@ class ContactDrive {
 
   Vec target(double t) const {
     const double stroke = ramp(t, .02, .09) - ramp(t, .22, .29);
-    const double gap = std::lerp(.00035, clear ? .00015 : -.00004, stroke);
+    const double gap = std::lerp(.00035, clear ? .00015 : 0., stroke);
     return {-radius, .00030*ramp(t, .14, .20), level + gap};
   }
 
@@ -56,7 +56,7 @@ class ContactDrive {
   ContactDrive(const mjModel* model, mjData* d, double top, double degrees, bool miss)
       : arms(model, d), m(model), edge(arms.find(mjOBJ_GEOM, "left_terminal")),
         pitch(degrees*std::numbers::pi/180), level(top), clear(miss),
-        acceleration(m->nv), velocity(m->nv), effort(m->nv) {
+        acceleration(m->nv), velocity(m->nv), effort(m->nv), jacobian(3*m->nv) {
     // The last hook segment lies horizontally. Track the rounded end at
     // the named site even when the other end is fractionally lower.
     reset(d, Arms::solve(.06, .06, pitch));
@@ -88,6 +88,14 @@ class ContactDrive {
     // Feed forward the inertia and bounded dry friction of the drives.
     // Exclude contact forces so the ring can resist the motion.
     mj_mulM(m,d,effort.data(),acceleration.data());
+    // Arrive at the unloaded crown at rest. Ramp the requested downward
+    // force through the arm's position servos using tau = J_tip^T F.
+    // The measured contact load may differ due to friction and feedback.
+    if (!clear && d->time > .09 && d->time < .22) {
+      const double load = .008*(ramp(d->time,.09,.11) - ramp(d->time,.20,.22));
+      mj_jacSite(m,d,jacobian.data(),nullptr,arms.tip);
+      for (int v=0; v<m->nv; ++v) effort[v] -= load*jacobian[2*m->nv+v];
+    }
     for (int row=0; row<d->nefc; ++row) {
       if (d->efc_type[row]!=mjCNSTR_FRICTION_DOF) continue;
       const int v=d->efc_id[row];
