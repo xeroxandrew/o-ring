@@ -1,13 +1,13 @@
 # Artifacts
 
-[Mesh convergence](https://github.com/xeroxandrew/o-ring/releases/tag/station-convergence) · [Original contact sweep](https://github.com/xeroxandrew/o-ring/releases/tag/station-contact) · [Free-space inspection](https://github.com/xeroxandrew/o-ring/releases/tag/station-v2) · [All releases](https://github.com/xeroxandrew/o-ring/releases)
+[Side contact and lift](https://github.com/xeroxandrew/o-ring/releases/tag/station-retention) · [Mesh convergence](https://github.com/xeroxandrew/o-ring/releases/tag/station-convergence) · [Original contact sweep](https://github.com/xeroxandrew/o-ring/releases/tag/station-contact) · [Free-space inspection](https://github.com/xeroxandrew/o-ring/releases/tag/station-v2) · [All releases](https://github.com/xeroxandrew/o-ring/releases)
 
 Recordings live on GitHub Releases. Append `.mp4` to the recording name in `artifact_id`. The `video` field records the release tag, SHA-256 and byte count. The contact runs use descriptive names. Older station videos use opaque names.
 
 The [index](artifacts/manifest.jsonl) points to each recording's source. For the first five contact recordings, we checked that the published simulation, models, build files, tests and worker match the originals byte for byte. The private inventory retains each original run revision.
 
 ```powershell
-$id = 'hook-a-7c748ff942de'
+$id = 'hook-a-2777ab6833cb'
 .\.venv\Scripts\python.exe -B -m cloud.artifacts list
 .\.venv\Scripts\python.exe -B -m cloud.artifacts inspect $id
 ```
@@ -23,7 +23,9 @@ Use a [signed-in Modal client](docs/cloud.md) with access to the original worksp
 
 `verify` streams each file and checks its size and SHA-256 against the private inventory. `fetch` checks just the requested member and writes it to `.private/previews/<artifact_id>/`. The reader checks the original inventory first. In the local HTML copy it changes only the two video links to the public filename. Neither command starts a worker.
 
-The sphere bundle contains `report.html`, `summary.json`, `trajectory.csv` and `ctest.log`. Inspection runs add `preview.jpg` and `validation.csv`. Loaded runs add `preview.jpg`, `contact.csv`, `friction.csv` and `squeeze.csv` to the four common files. Their trajectory samples the recorded stroke every millisecond. The contact table also includes peaks measured between samples. The HTML player reads the published MP4 from GitHub. Use the download link if the browser cannot play the stream. The private reader caps a bundle at 16 MiB.
+The sphere bundle contains `report.html`, `summary.json`, `trajectory.csv` and `ctest.log`. Inspection runs add `preview.jpg` and `validation.csv`. Press and slide runs add `preview.jpg`, `contact.csv`, `friction.csv` and `squeeze.csv` to the four common files. Their trajectory samples the recorded stroke every millisecond. The contact table also includes peaks measured between samples. The HTML player reads the published MP4 from GitHub. Use the download link if the browser cannot play the stream. The private reader caps a bundle at 16 MiB.
+
+The `flank` and `lift` bundles use `validation.csv` for the six or eight trial summaries. Their `trajectory.csv` contains signed forces, tip height, ring rise and overlap at 1 ms intervals. The [side-load report](cloud/extraction_report.py) reads the numerical result and the recorded outcome separately. A failed measurement stays in the bundle.
 
 ## Register a run
 
