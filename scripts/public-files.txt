@@ -24,9 +24,12 @@ docs/cloud.md
 docs/groove.svg
 models/fixtures/reference.xml
 models/station.xml
+models/tools/hook.xml
+models/tools/probe.xml
 scripts/install-scanner.ps1
 scripts/public-files.txt
 scripts/publication.py
+src/physics/fixture.cpp
 src/physics/validation.cpp
 src/robotics/arms.h
 src/simulation/reference.cpp

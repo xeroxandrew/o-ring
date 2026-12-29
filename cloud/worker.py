@@ -18,7 +18,7 @@ SOURCES = (
 STATION = (
     "cloud/scene.py", "cloud/fixture.py", "cloud/station_report.py",
     "src/simulation/station.cpp", "src/physics/validation.cpp", "src/robotics/arms.h",
-    "models/station.xml", "tests/test_fixture.py",
+    "src/physics/fixture.cpp", "models/station.xml", "models/tools/hook.xml", "models/tools/probe.xml",
 )
 
 
@@ -102,7 +102,7 @@ def make_job(volume_name: str, experiment: str):
 
             def inspect_station(build, run):
                 nonlocal stage
-                from cloud.fixture import DEVELOPMENT, MESHES, TIMESTEPS, validation_xml
+                from cloud.fixture import DEVELOPMENT, MESHES, TIMESTEPS
                 from cloud.scene import make_station
 
                 stage = "ring"
@@ -110,10 +110,11 @@ def make_job(volume_name: str, experiment: str):
                     for nodes in MESHES:
                         for dt in TIMESTEPS:
                             scene = build / "ring.xml"
-                            scene.write_text(validation_xml(label, nodes, dt))
+                            execute(build / "oring_fixture", label, str(nodes), str(dt), scene)
                             execute(build / "oring_validation", label, scene, run / "validation.csv")
                 stage = "station"
-                scene = make_station(Path("/opt/yam"), build / "station.xml", plate=plate, tool=tool)
+                execute(build / "oring_fixture", plate, "48", "0.0001", build / "ring.xml")
+                scene = make_station(Path("/opt/yam"), build / "station.xml", build / "ring.xml", tool=tool)
                 frames = build / "frames"
                 execute(build / "oring_station", scene, run, frames, plate, tool)
                 stage = "encode"

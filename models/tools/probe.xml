@@ -1,0 +1,7 @@
+<!-- Fixed to link_6. All lengths in metres. Name the distal capsule for contact measurements. -->
+<body name="tool">
+  <geom type="cylinder" size=".004 .015" pos="0 0 .0785" density="2700" rgba=".94 .52 .12 1"/>
+  <geom type="capsule" fromto="0 0 .0935 0 0 .175" size=".00125" density="7800" rgba=".78 .82 .83 1" friction=".70 .0001 .00001"/>
+  <geom name="terminal" type="capsule" fromto="0 0 .175 0 0 .192" size=".00016" density="7800" rgba=".78 .82 .83 1" friction=".70 .0001 .00001"/>
+  <site name="tool_tip" pos="0 0 .192" size=".00016" group="4"/>
+</body>
