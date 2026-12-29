@@ -54,22 +54,20 @@ class ContactDrive {
   ContactDrive(const mjModel* model, mjData* d, double top, double degrees, bool miss)
       : arms(model, d), m(model), edge(arms.find(mjOBJ_GEOM, "left_terminal")),
         pitch(degrees*std::numbers::pi/180), level(top), clear(miss) {
-    // Account for the hook bend using the actual forward kinematics. Use
-    // the lowest cap surface, which can differ from the named end site.
+    // The last hook segment lies horizontally. Track the rounded end at
+    // the named site even when the other end is fractionally lower.
     reset(d, Arms::solve(.06, .06, pitch));
     offset = point(d);
     mju_subFrom3(offset.data(), d->site_xpos + 3*arms.sides[0].site);
     reset(d, pose(0));
-    if (error(d, 0) > 1e-7) throw std::runtime_error("Incorrect initial tool pose");
+    if (error(d, 0) > 1e-7)
+      throw std::runtime_error("Initial tip error in micrometers: " + std::to_string(error(d,0)*1e6));
     command(d, true);
   }
 
   Vec point(const mjData* d) const {
-    const auto* r = d->geom_xmat + 9*edge;
-    const auto* x = d->geom_xpos + 3*edge;
-    const auto* size = m->geom_size + 3*edge;
-    const double h = r[8] < 0 ? size[1] : -size[1];
-    return {x[0]+h*r[2], x[1]+h*r[5], x[2]+h*r[8]-size[0]};
+    const auto* x = d->site_xpos + 3*arms.tip;
+    return {x[0], x[1], x[2]-m->geom_size[3*edge]};
   }
 
   double error(const mjData* d, double t) const {
