@@ -32,29 +32,32 @@ struct Trial {
 // the hook chord tangentially with the two pad centres at equal radii.
 struct Stroke {
   const Trial& run;
-  double center, correction=0;
+  double center, correction=0, rate=0, stamp=0;
   std::array<double,3> operator()(double t) const {
     const double half=run.hook() ? .001 : 0.;
-    const double yaw=std::asin(-half/.34);
     const double offset=run.mode=="inward" ? -50e-6 : run.mode=="outward" ? 50e-6 : 0.;
     const double sine=std::sin(61*std::numbers::pi/180)+offset/(section+pad);
     const double rise=run.lift() ? ramp(t,.18,.30) : 0.;
     const double release=run.lift() ? rise : ramp(t,.18,.245);
     // Approach vertically so the shaft stays in the annulus on plate B.
     const double gap=std::lerp(.00035,run.clear() ? .00015 : .000002,ramp(t,.005,.065));
-    const double distance=section+pad-correction*(1-release);
+    // Extrapolate over the servo's centred difference stencil. Without
+    // velocity feedforward the small corrections stick in joint friction.
+    const double distance=section+pad-(correction+rate*(t-stamp))*(1-release);
     const double r=radius+distance*sine;
     const double x=-std::sqrt(r*r-half*half);
-    return {x*std::cos(yaw)+half*std::sin(yaw),x*std::sin(yaw)-half*std::cos(yaw),
+    return {x,-half,
             center+distance*std::sqrt(1-sine*sine)-pad+gap+(run.lift()?.0015:.00035)*release};
   }
 
   void update(double time,double force) {
-    if (run.clear() || time<.065 || time>=.18) return;
+    if (run.clear() || time<.065 || time>=.18) { rate=0; return; }
     // Integrate measured force error into a bounded tip displacement. Use
     // only the combined reading, never the mesh or individual pad balance.
-    const double speed=std::clamp(.060*(press*ramp(time,.065,.095)-force),-.0006,.0006);
-    correction=std::clamp(correction+run.dt*speed,-.00005,.00009);
+    const double speed=std::clamp(.14*(press*ramp(time,.065,.095)-force),-.0009,.0009);
+    rate+=(speed-rate)*run.dt/.003;
+    stamp=time+run.dt;
+    correction=std::clamp(correction+run.dt*rate,-.00005,.00009);
   }
 };
 
@@ -94,7 +97,7 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Trial& run,double ce
                 oring::ContactViews* views,const fs::path& frames) {
   mj_resetData(m,d);
   Stroke path{run,center};
-  oring::ContactDrive arm(m,d,center+section,79,run.clear(),std::ref(path));
+  oring::ContactDrive arm(m,d,center+section,90,run.clear(),std::ref(path));
   if (run.hook()) {
     const int heel=mj_name2id(m,mjOBJ_GEOM,"left_heel");
     const auto* p=d->geom_xpos+3*heel;
