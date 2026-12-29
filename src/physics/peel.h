@@ -217,13 +217,16 @@ inline void test() {
   for (int fault=0;fault<6;++fault) {
     Hold h;
     for (int i=0;i<=5000;++i) {
-      const bool fail=i==3537;
+      // Sample 4000 begins the hold. A one-step slip during the stroke
+      // is outside the stationary slip window.
+      const bool fail=i==4357;
       h.sample(.85+i*.0001,fail && fault==1?a:Arc{1,.001},
                fail && fault==2?Load{}:grip,grip,fail && fault==3?-.00011:0,0);
     }
     r.faults=fault==4?16:0;
     if (fault==5) h.gap=.0001;
-    if (h.cleared(r)!=(fault==0)) throw std::runtime_error("Bad peel classification");
+    if (h.cleared(r)!=(fault==0))
+      throw std::runtime_error("Bad peel classification for case "+std::to_string(fault));
   }
 }
 }  // namespace oring::peel
