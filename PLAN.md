@@ -96,11 +96,31 @@ Measure first loss of load and last contact from the start of the trial. A gap b
 
 ### Passive opposing finger
 
-The [clip](models/tools/clip.xml) puts a 70 µm radius pad on either side of the cross section. Each finger slides against a 51 N/m spring and a 0.18 N·s/m damper. The drive commands only the arm. Contact spreads the pads from their 3.12 mm rest spacing. The springs push them back toward the center after they pass the equator. Treat the 76 µm blades as rigid. Their bending and manufacturing tolerances remain untested.
+The [clip](models/tools/clip.xml) puts a 70 µm radius pad on either side of the cross section. Each finger slides against a 51 N/m spring and a 0.18 N·s/m damper. The drive commands only the arm. Contact spreads the pads from their 3.12 mm rest spacing. The springs push them back toward the center after they pass the equator. The baseline treats the 76 µm blades as rigid. The [next test](#blade-compliance) lets them bend.
 
 From 5 to 150 ms, lower the pad centers from 1.06 mm above the ring centerline to 0.18 mm below it. Reject early rise of 0.5 mm, slide limits, blade contact with the ring or nonpositive swept clearance. Use the same overlap, tracking, strain and separate minimum pad-load limits as the fixed hook. Require net radial force below 15% of combined normal load. The opposing forces can cancel, so normalize the changes in net radial and vertical components by the combined reference load. Compare each pad against its own reference.
 
 Check seating on both plates through 260 ms. Only then test the same 1.5 mm rise and 100 ms hold. Count a sample as loaded only when both pads exceed 0.1 µN. Repeat with no tool friction, a clear pass, a 50 µm radial shift in each direction and a shallow stroke that stops at the equator. For retained lifts, compare held height and mean upward force under refinement too. Limit slip differences to 10 µm, one tenth of the slip allowance.
+
+### Blade compliance
+
+The [blade model](models/tools/blade.xml) keeps both 51 N/m slides. Each blade has one passive hinge about its weak axis. Assume a 2.30 mm free length `L`, 720 µm width `b`, 76 µm thickness `t` and 200 GPa Young’s modulus `E`. The 180 and 220 GPa cases bracket that assumption. The rigid control uses the [original clip](models/tools/clip.xml).
+
+For transverse tip force `F`, the small-deflection cantilever has `I = bt³/12`, tip displacement `FL³/(3EI)` and slope `FL²/(2EI)`. Set the hinge lever to `2L/3` and its torsional stiffness to `4EI/(3L)` to match both. The [C++ model](src/physics/blade.h) adds a small hinge armature to approximate the distributed blade mass. For the damped mount, set the modal damping ratio to one for the isolated leaf. This assumes a damper at the root. The first two blade recordings used 0.03. Neither value comes from a hardware test. The separate bench test loads both pads at 7 and 14 mN, then unloads them. It measures displacement relative to the slides and checks recovery to 0.1 µm.
+
+The contact model accounts for the bending joint’s contribution to [MuJoCo’s discrete effective inertia](https://mujoco.readthedocs.io/en/stable/computation/index.html#numerical-integration) when setting pad impedance. The spring acts inside the contact solve. Measure blade motion independently of carriage travel. Estimate peak root bending stress as `3Etδ/(2L²)` from peak deflection `δ`. For an end-loaded beam the maximum difference between its cubic shape and this hinged approximation is `4δ/27`. Subtract that allowance from the minimum swept tool clearance. Reject a nonpositive result or a blade rotation of 35 mrad or more.
+
+Check the mean deflection against the measured normal force divided by tip stiffness, allowing 10% for the loading direction and dynamics. Apply the existing 10% refinement limit to mean and peak bend as well. Compare the nominal stroke at 50, 25, 12.5 and 6.25 µs. Check the last halving separately. Repeat the frictionless seating trial at 12.5 µs. The hinge omits higher bending modes, torsion, plasticity and fatigue.
+
+### Placement errors
+
+Start 1.16 mm above the centerline to avoid initial overlap at combined offsets. Use 20 ms acceleration and braking ramps with a 3.153 mm/s cruise speed. Seat 180 µm below the centerline at 450 ms. Measure preload until 480 ms. For the lift, command 1.5 mm by 600 ms and hold until 700 ms. Apply wrist errors from reset through hold. Positive radial error moves outward, tangential error along +Y, depth error downward and pitch error toward vertical. Require both blades to clear the plate, no contact outside the pads and uninterrupted load **from lift onset**, including the entire 100 ms hold.
+
+- `bend` checks seating on both plates before either lift sweep.
+- `tolerance` checks ±50 µm radial and tangential shifts separately, ±25 µm depth and all four combinations of ±25 µm radial and depth error.
+- `margin` checks ±0.5° pitch, ±50 µm depth and all four combinations of ±50 µm radial and depth error. Repeat the 50 µm outward case at 192 nodes and at 25 µs.
+
+A numerical pass records valid measurements. Qualification also requires retention for every loaded lift case, excluding clear and frictionless controls. Report each failed case. The finite samples do not establish a continuous tolerance region.
 
 ## Planned extraction trial
 

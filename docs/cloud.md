@@ -72,6 +72,23 @@ Run `seat` on both plates before `clasp`. The launcher checks the seating result
 .\.venv\Scripts\python.exe -B -m cloud.launch run clasp --plate B --tool hook --video-draft $tag
 ```
 
+### Blade compliance and placement
+
+Use the same `extraction` phase and a new draft. Run one command at a time. Review the new recording and commit its index entry before continuing. Both plates must pass `bend` on the same source before either lift sweep.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run bend --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run bend --plate B --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run tolerance --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run tolerance --plate B --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run margin --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run margin --plate B --tool hook --video-draft $tag
+```
+
+Expect 12 seating trials, 21 placement trials and 18 margin trials per plate in `validation.csv`. See the [case list](../cloud/trials.py) and [offset conventions](../PLAN.md#placement-errors). The worker runs up to two independent cases at once and writes them in list order. The video shows the first row.
+
+Check `passed` for numerical validity and `qualified` for the load, bend and retention tests. The `outcome` field describes only the recorded trial. Review `retained_ok` and `faults` on each offset. The [early runs](../STATUS.md#blade-compliance) have a different damping assumption and fewer cases. Use their linked revisions for reproduction.
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.

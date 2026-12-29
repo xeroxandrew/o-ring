@@ -12,13 +12,13 @@ Start with the [C++20 lift trial](src/simulation/extraction.cpp). It drives a [m
 
 Both grooves are 4 mm wide. Cut the second groove half a millimeter deeper and the hook has 60% less rubber above the surface.
 
-[A · passive hook (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/hook-a-1cd0403e41e7.mp4) · [B · passive hook (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/hook-b-dce198f09b21.mp4) · [A · inward roll (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/hook-a-8c0e01d1f525.mp4) · [B · probe (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-roll/probe-b-45a1a50030e5.mp4)
+With a [damped mount](src/physics/blade.h), the flexible clip held the ring on A and B for 100 ms. Seating 50 µm too shallow exceeded the slip limit on both plates. The damping is an assumption. Second-arm capture remains untested. [Measurements and limits](STATUS.md#blade-compliance).
 
-A [passive opposing finger](models/tools/clip.xml) held the ring on both plates for 100 ms in simulation. The original hook still slipped after rolling inward. A steeper probe cleared the rim on B. We stopped before second-arm capture. [Measurements and recordings](STATUS.md#loaded-rise).
+[A · flexible blades (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-blades/hook-a-e727b528cd20.mp4) · [B · flexible blades (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-blades/hook-b-db1dde83e2a0.mp4) · [All blade recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-blades)
 
 ## Run the station
 
-Follow the [side contact and lift instructions](docs/cloud.md#side-contact-and-lift) to reproduce the full comparison. For the earlier press and slide test, use a draft release and run the following command.
+Follow the [blade test instructions](docs/cloud.md#blade-compliance-and-placement) to reproduce the full comparison. For the earlier press and slide test, use a draft release and run the following command.
 
 ```sh
 python -m cloud.launch run contact --plate A --tool hook --video-draft station-example

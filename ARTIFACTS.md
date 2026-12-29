@@ -1,13 +1,13 @@
 # Artifacts
 
-[Loaded rise](https://github.com/xeroxandrew/o-ring/releases/tag/station-roll) · [Side contact and lift](https://github.com/xeroxandrew/o-ring/releases/tag/station-retention) · [Mesh convergence](https://github.com/xeroxandrew/o-ring/releases/tag/station-convergence) · [Original contact sweep](https://github.com/xeroxandrew/o-ring/releases/tag/station-contact) · [Free-space inspection](https://github.com/xeroxandrew/o-ring/releases/tag/station-v2) · [All releases](https://github.com/xeroxandrew/o-ring/releases)
+[Blade compliance](https://github.com/xeroxandrew/o-ring/releases/tag/station-blades) · [Loaded rise](https://github.com/xeroxandrew/o-ring/releases/tag/station-roll) · [Side contact and lift](https://github.com/xeroxandrew/o-ring/releases/tag/station-retention) · [Mesh convergence](https://github.com/xeroxandrew/o-ring/releases/tag/station-convergence) · [Original contact sweep](https://github.com/xeroxandrew/o-ring/releases/tag/station-contact) · [Free-space inspection](https://github.com/xeroxandrew/o-ring/releases/tag/station-v2) · [All releases](https://github.com/xeroxandrew/o-ring/releases)
 
 Recordings live on GitHub Releases. Append `.mp4` to the recording name in `artifact_id`. The `video` field records the release tag, SHA-256 and byte count. The contact runs use descriptive names. Older station videos use opaque names.
 
 The [index](artifacts/manifest.jsonl) points to each recording's source. For the first five contact recordings, we checked that the published simulation, models, build files, tests and worker match the originals byte for byte. The private inventory retains each original run revision.
 
 ```powershell
-$id = 'hook-a-1cd0403e41e7'
+$id = 'hook-a-e727b528cd20'
 .\.venv\Scripts\python.exe -B -m cloud.artifacts list
 .\.venv\Scripts\python.exe -B -m cloud.artifacts inspect $id
 ```
@@ -25,7 +25,9 @@ Use a [signed-in Modal client](docs/cloud.md) with access to the original worksp
 
 The sphere bundle contains `report.html`, `summary.json`, `trajectory.csv` and `ctest.log`. Inspection runs add `preview.jpg` and `validation.csv`. Press and slide runs add `preview.jpg`, `contact.csv`, `friction.csv` and `squeeze.csv` to the four common files. Their trajectory samples the recorded stroke every millisecond. The contact table also includes peaks measured between samples. The HTML player reads the published MP4 from GitHub. Use the download link if the browser cannot play the stream. The private reader caps a bundle at 16 MiB.
 
-See `validation.csv` for all cases, including the controls. The [report](cloud/extraction_report.py) separates numerical validity from retention. The original lift traces sample every millisecond. For the loaded rise series, `trajectory.csv` records every 50 µs step of the nominal lift. Plots and seating traces use 1 ms intervals. First loss and last load are measured from trial start. A value of −1 means the event never occurred.
+See `validation.csv` for all cases, including the controls. The [report](cloud/extraction_report.py) separates numerical validity from retention. The original lift traces sample every millisecond. For the loaded rise and blade series, `trajectory.csv` records every 50 µs step of the nominal lift. Plots and seating traces use 1 ms intervals. First loss and last load are measured from trial start. A value of −1 means the event never occurred.
+
+The [blade sweeps](STATUS.md#blade-compliance) add wrist offsets, per-blade peaks and preload means, estimated root stress, corrected clearance and retention to `validation.csv`. The damped trials report the assumed modal damping ratio and extra refinement checks in `summary.json`.
 
 ## Register a run
 

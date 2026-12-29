@@ -1,5 +1,61 @@
 # Results
 
+## Blade compliance
+
+**Seating depth limited retention on both plates.** With a damped mount the clip passed all ten placement checks per plate. Seating 50 µm too shallow exceeded the 100 µm slip limit. We stopped before second-arm capture.
+
+### What changed under load
+
+The [simulated bench test](src/simulation/extraction.cpp) applied 7 and 14 mN to each pad. The blade tips moved 5.390 and 10.782 µm relative to their slides and returned within 0.1 µm after unloading. The [one-hinge approximation](PLAN.md#blade-compliance) matches the end-loaded cantilever by construction. This check verifies the implementation.
+
+On A, the original stroke with 3% modal damping reached 14.08 µm of overlap at 50 µs. Slowing insertion brought that down to 3.54 µm, but at 12.5 µs overlap rose to 23.63 µm and the refinement error reached 48.92%. Both sweeps failed the 5 µm limit.
+
+We kept the slower stroke and modeled a critically damped mount. Both plates passed all 12 seating checks. The two blades averaged about 10.1 and 9.9 µm of deflection during preload. The combined pad load fell from 27.01 mN with rigid blades to 26.00 mN. Peak bend ranged from 9.20 to 11.16 µm across the 220 and 180 GPa cases. Halving the timestep from 12.5 to 6.25 µs changed the nominal seating metrics by less than 0.013% on either plate.
+
+### Placement and hold
+
+Each of the ten [placement commands](PLAN.md#placement-errors) kept both pads loaded on both plates from lift onset through the 100 ms hold. We shifted the wrist ±50 µm radially or tangentially, changed depth by ±25 µm, then tested all four combinations of ±25 µm radial and depth error.
+
+| Plate | Nominal held rise (mm) | Nominal slip (µm) | Lowest held rise (mm) | Most slip (µm) | Smallest corrected clearance (µm) |
+|---|---:|---:|---:|---:|---:|
+| A | 1.355 | 77.50 | 1.331 | 90.29 | 31.69 |
+| B | 1.355 | 77.50 | 1.331 | 90.29 | 14.04 |
+
+The last three columns cover the ten offsets at 96 nodes and 50 µs. Moving 25 µm outward and 25 µm up gave the most slip. Moving 50 µm outward gave the least clearance. Slip measures the drop in local ring height relative to the clip midpoint during the hold. Required rise is 0.5 mm and allowable slip is 100 µm.
+
+The clear control never touched the ring. Without friction the pads lost their grip 74.65 ms into the lift. Both stiffness variants and the rigid reference retained the ring. For the nominal lift, the largest changes on either plate were 0.35% with 192 nodes, 1.43% with a half-edge rotation and 2.60% at 6.25 µs. Slip changes use the 100 µm limit as their scale.
+
+### Where the clip slipped
+
+Pitch changes of ±0.5° passed. Seating 50 µm deeper also passed at all three radial positions. Seating 50 µm shallower left both pads loaded and at least 1.306 mm of rise, but exceeded the slip limit in all six cases.
+
+| Radial command | A slip (µm) | B slip (µm) |
+|---|---:|---:|
+| 50 µm inward | 100.421 | 100.419 |
+| Centered | 101.889 | 101.888 |
+| 50 µm outward | 103.005 | 103.005 |
+
+For the 50 µm outward command at nominal depth, the smallest corrected clearance on B fell from 14.04 to 13.61 µm at 192 nodes. At 96 nodes and 25 µs it was 13.86 µm. All three passed. On both plates the change in the checked load, bend and lift metrics stayed below 2% for these repeats.
+
+The six sweeps for the damped mount passed the numerical checks in all 102 trials, including controls and repeats. The maximum overlap was 3.87 µm. Mean preload deflection agreed with load divided by blade stiffness within 0.36%. The largest estimated bending stress was 48.02 MPa. The six slip failures disqualify the wider placement range. All eight recorded strokes replayed identically after reset and passed 14 native tests.
+
+Treat the offsets as commands at the clip midpoint. Tracking error reached 21.08 µm and the jaws moved passively. The shallow trials used a 50 µs step. The smallest slip excess was 0.42 µm, less than the 2.60 µm change in nominal slip under timestep refinement. Repeat the shallow cases at finer steps before assigning a depth limit. The model assumes a damped mount and a ring with a fixed circular section. Measure the actual damping and local rubber compression before relying on these clearances.
+
+### Blade recordings
+
+Each [recording](ARTIFACTS.md) shows the nominal stroke at one fifth speed. The other cases share its measurement bundle. A failed sweep can have a successful nominal stroke.
+
+| Sweep | Recording | Source |
+|---|---|---|
+| A - original approach, excess overlap | [hook-a-582c13e3b6a3 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-blades/hook-a-582c13e3b6a3.mp4) | [22604ff](https://github.com/xeroxandrew/o-ring/commit/22604ff1b4d54331f2e37d2a0eabe6942f106b36) |
+| A - slow approach, fine step failure | [hook-a-2bbf8d9cb35a (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-blades/hook-a-2bbf8d9cb35a.mp4) | [61fcfd9](https://github.com/xeroxandrew/o-ring/commit/61fcfd9afaeb79e4f91e3ae8033ce5416e41a77d) |
+| A - damped mount, seated | [hook-a-3fab9a4b1298 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-blades/hook-a-3fab9a4b1298.mp4) | [96458ae](https://github.com/xeroxandrew/o-ring/commit/96458ae49991a8cee02b298772cf429096accc34) |
+| B - damped mount, seated | [hook-b-dc3bf641dadf (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-blades/hook-b-dc3bf641dadf.mp4) | [5dcf66c](https://github.com/xeroxandrew/o-ring/commit/5dcf66c789791d2562b9f71f60835b750a092348) |
+| A - placement, retained | [hook-a-e727b528cd20 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-blades/hook-a-e727b528cd20.mp4) | [0642969](https://github.com/xeroxandrew/o-ring/commit/06429698eb6f2117403b4d42c83bbad3ad53976f) |
+| B - placement, retained | [hook-b-db1dde83e2a0 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-blades/hook-b-db1dde83e2a0.mp4) | [023c9c6](https://github.com/xeroxandrew/o-ring/commit/023c9c6e1547929598316d0e8bd18493de45346e) |
+| A - margin, three slip failures | [hook-a-1057ba2ddfa8 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-blades/hook-a-1057ba2ddfa8.mp4) | [04c4209](https://github.com/xeroxandrew/o-ring/commit/04c42099989892ae0d1891d49ceb67d257da7e67) |
+| B - margin, three slip failures | [hook-b-e00eda374bb0 (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-blades/hook-b-e00eda374bb0.mp4) | [510f765](https://github.com/xeroxandrew/o-ring/commit/510f765e9d6f7e36c9980fe9f8ae38817839c32a) |
+
 ## Loaded rise
 
 A [passive opposing finger](models/tools/clip.xml) held the ring on both plates for 100 ms in simulation. The original hook still slipped after rolling inward. A steeper probe cleared the rim on B. We stopped before second-arm capture.
@@ -17,7 +73,7 @@ On both plates, the 180 µm seat passed with 96 and 192 nodes, a 25 µs step, a 
 
 The clear pass missed. Removing tool friction eliminated the lift. Stopping at the equator left about 167 µm of slip. On A, inserting 100 µm below center gave 122 µm of slip. Deeper seats at 260 and 380 µm failed the frictionless seating control before lift testing. Both runs registered contact outside the two pads.
 
-All 16 recorded trials reproduced after reset and passed 13 CTests. The model assumes rigid 76 µm blades and a rod with a fixed cross section. In the final clip trials the smallest swept clearance was 15.51 µm on B with the clip shifted 50 µm outward. Check blade flex and positioning tolerances before relying on that margin in hardware.
+All 16 recorded trials reproduced after reset and passed 13 CTests. The model assumes rigid 76 µm blades and a rod with a fixed cross section. In the final clip trials the smallest swept clearance was 15.51 µm on B with the clip shifted 50 µm outward. The [flexible blade tests](#blade-compliance) revisit that gap.
 
 ### Fixed hook
 
