@@ -12,9 +12,9 @@ Start with the [C++20 contact test](src/simulation/contact.cpp). It drives a [mo
 
 Both grooves are 4 mm wide. Cut the second groove half a millimeter deeper and the hook has 60% less rubber above the surface.
 
-[A · hook (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-contact/hook-a-load.mp4) · [B · hook (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-contact/hook-b-load.mp4) · [B · probe (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-contact/probe-b-load.mp4)
+[A · hook (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-convergence/hook-a-7c748ff942de.mp4) · [B · hook (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-convergence/hook-b-a7a507e2aa5f.mp4) · [A · probe (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-convergence/probe-a-6593662d78ba.mp4) · [B · probe (MP4)](https://github.com/xeroxandrew/o-ring/releases/download/station-convergence/probe-b-879fc6c73d3b.mp4)
 
-The hook held contact through a 0.30 mm slide on the reference mesh. Doubling the node count changed its hold force by 16% on both plates. [Why that prevents a tool comparison](STATUS.md#loaded-contact).
+Doubling the ring mesh changed the measured forces and diameter by at most 0.45% across both tools and both plates. The stroke tests pressing, sliding and withdrawal. Retention is still untested. [Measurements and limits](STATUS.md#mesh-convergence).
 
 ## Run the station
 

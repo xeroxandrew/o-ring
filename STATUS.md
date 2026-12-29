@@ -1,8 +1,44 @@
 # Results
 
+## Mesh convergence
+
+**Both tools passed on A and B.** In [#9](https://github.com/xeroxandrew/o-ring/issues/9), refining the ring from 96 to 192 nodes changed hook hold force by 16.3%. It now changes by less than 0.002% on either plate. The largest mesh effect was a 0.45% change in peak diameter deflection with the hook on B.
+
+| Video | Source | Mesh | Step | Rotation | Hold at 96 → 192 nodes (mN) | Peak diameter change at 96 → 192 nodes (µm) |
+|---|---|---:|---:|---:|---:|---:|
+| [A · hook](https://github.com/xeroxandrew/o-ring/releases/download/station-convergence/hook-a-7c748ff942de.mp4) | [e0513ff](https://github.com/xeroxandrew/o-ring/commit/e0513ff6f3689106d8b20c3232e9171ba3828763) | 0.30% | 1.95% | 0.53% | 5.2550 → 5.2549 | 20.860 → 20.840 |
+| [B · hook](https://github.com/xeroxandrew/o-ring/releases/download/station-convergence/hook-b-a7a507e2aa5f.mp4) | [47a6a34](https://github.com/xeroxandrew/o-ring/commit/47a6a34b0a54877f0d977053a8d76c459dfd6ca1) | 0.45% | 1.92% | 0.53% | 5.2538 → 5.2537 | 20.870 → 20.777 |
+| [A · probe](https://github.com/xeroxandrew/o-ring/releases/download/station-convergence/probe-a-6593662d78ba.mp4) | [c6943ab](https://github.com/xeroxandrew/o-ring/commit/c6943ab638325a13cc714fe67db6f3e5a46c6dd9) | 0.35% | 1.95% | 0.68% | 5.2393 → 5.2408 | 20.762 → 20.689 |
+| [B · probe](https://github.com/xeroxandrew/o-ring/releases/download/station-convergence/probe-b-879fc6c73d3b.mp4) | [7c74b73](https://github.com/xeroxandrew/o-ring/commit/7c74b7393bfa77d7e97023fcc601dbfa9e73cdf5) | 0.33% | 1.92% | 0.67% | 5.2381 → 5.2396 | 20.771 → 20.704 |
+
+Each percentage is the largest [relative change](src/physics/review.cpp) in a comparison. Double the nodes from 96 to 192 or halve the timestep from 50 to 25 µs, changing one at a time. Compare hold force, slide force, drag, peak diameter change and both squeeze responses against the finer run. Rotate the 96-node mesh by half an edge and compare the four tool measurements with the unrotated run. All must stay below 10%. The 48-node and 100 µs trials check stability separately.
+
+All four runs used the same C++ sources. Each passed 11 CTests, reproduced the recorded stroke after reset and passed 9 arm, 20 floor and 10 squeeze cases. Neither tool struck the plate or lost contact during a loaded hold or slide. The last loaded sample was at 224.9 ms or earlier. Peak overlap reached 1.74 µm against a 5 µm limit.
+
+The videos show the 96-node, 50 µs runs. An 8 mN request gave 5.238–5.255 mN during the hold and 8.14–8.15 mN during the slide. Drag averaged 5.24 mN. Relative travel during the 300 µm stroke was 235–237 µm. Removing tool friction gave zero drag and 300 µm of relative travel. The clearance passes never touched the ring.
+
+In the separate floor test, a drive of 0.8 times the ring’s weight gave resistance of 0.445, 0.201 and 0.000 times its weight at friction coefficients of 0.45, 0.20 and 0. Opposing loads of 4 and 12 mN per side reduced the diameter by 56.8 and 227.0 µm. The 12 mN squeeze accounted for the largest mesh change on A with the hook.
+
+The [C++ contact model](src/simulation/contact.cpp) scales tool impedance with node mass and shares the tip stiffness and damping across overlapping segments. The hook shared load on all 1,200 slide steps in each reference run. The segment carrying the most load changed eight times on A and six times on B. The first hook run stopped because the probe model allowed only two neighboring contacts. The hook loaded up to five on the fine mesh.
+
+These results cover a rigid tool pressing down on an unfolded ring. The fixed-radius rod cannot flatten locally. The model treats the working end as a single contact region. Check separate heel, tip and side loads before using it to study retention. Plate C remains held out.
+
+### What changed on the B probe?
+
+The first three revisions brought mesh sensitivity under 10% but failed at least one other check. Each recording shows the same stroke with 96 nodes at 50 µs.
+
+| Video | Source | Mesh | Step | Rotation | Observation |
+|---|---|---:|---:|---:|---|
+| [Mass scaling, elliptic cone, earlier preload](https://github.com/xeroxandrew/o-ring/releases/download/station-convergence/probe-b-a24b4bafd4d8.mp4) | [cfab618](https://github.com/xeroxandrew/o-ring/commit/cfab6183acf0e2f38d3d7be13f6992485faf4ef2) | 0.40% | 1.26% | 15.31% | Lost contact for 14.4 ms during the reference slide |
+| [4 kN/m tip, lower damping](https://github.com/xeroxandrew/o-ring/releases/download/station-convergence/probe-b-a5d4d89c552e.mp4) | [4c66052](https://github.com/xeroxandrew/o-ring/commit/4c6605222b7a2381f8ee872c7de80f6b2062fb5f) | 1.92% | 55.03% | 53.65% | Continuous contact, unstable diameter estimate |
+| [Share stiffness, damping ratio 0.8](https://github.com/xeroxandrew/o-ring/releases/download/station-convergence/probe-b-30962a7039e1.mp4) | [772e2bf](https://github.com/xeroxandrew/o-ring/commit/772e2bf8aebe405ff56d4353fba33e09d3116c79) | 0.75% | 5.92% | 15.44% | Rotating the mesh still changes deformation |
+| [Share damping by depth, damping ratio 1](https://github.com/xeroxandrew/o-ring/releases/download/station-convergence/probe-b-da90f852c3e0.mp4) | [8e095f0](https://github.com/xeroxandrew/o-ring/commit/8e095f0a62172724edb7625627205214310cca0d) | 0.33% | 1.92% | 0.67% | All checks passed |
+
+At the successful revision the reference probe shared load between two contacts on 450 of 1,200 slide steps. The segment carrying the most load changed four times. Near ties can count as changes. The [patch model](PLAN.md#how-the-tip-crosses-a-vertex) keeps total nominal stiffness and damping constant across the transition. Damping settings and load sharing changed together, so the runs do not isolate either effect.
+
 ## Loaded contact
 
-**Hold off on extraction.** Doubling the node count changed the hook's mean hold force by 16.3% on both plates. The [limit](https://github.com/xeroxandrew/o-ring/issues/7) is 10%. On A the change was 6.29 to 5.41 mN. Halving the timestep from 50 to 25 µs changed the checked responses by at most 1.8% on A and 2.0% on B.
+**Earlier results from [#8](https://github.com/xeroxandrew/o-ring/pull/8).** Doubling the node count changed the hook's mean hold force by 16.3% on both plates. The [limit](https://github.com/xeroxandrew/o-ring/issues/7) is 10%. On A the change was 6.29 to 5.41 mN. Halving the timestep from 50 to 25 µs changed the checked responses by at most 1.8% on A and 2.0% on B.
 
 ### Press and slide
 
@@ -16,7 +52,7 @@ The [controller](src/robotics/contact.h) requested 8 mN down and a 300 µm strok
 
 The hook maintained contact through the 20 ms hold and 60 ms slide on both plates at the reference settings. Removing tool friction reduced drag to zero and increased relative travel to 300 µm. The clearance passes never touched the ring. Changing pitch to 50° still passed on both plates.
 
-Seven of nine hook trials passed on A and six on B. The 48-node and half-segment rotation trials failed on both plates. B also failed at 100 µs. With the mesh rotated, peak diameter change rose by 14.0% on A and 9.7% on B. The [test](src/simulation/contact.cpp) combines continuity and withdrawal checks into one flag. Record the first missed contact and the last loaded timestep next.
+Seven of nine hook trials passed on A and six on B. The 48-node and half-segment rotation trials failed on both plates. B also failed at 100 µs. With the mesh rotated, peak diameter change rose by 14.0% on A and 9.7% on B. The original test combined continuity and withdrawal in one flag.
 
 The probe on B passed eight of nine trials, failing at 48 nodes. From 96 to 192 nodes its peak diameter change fell from 8.29 to 3.84 µm. That is a 115.9% difference relative to the [finer result](PLAN.md#press-and-slide). Half a segment of rotation changed it by 13.8%. The largest timestep effect was 3.2%. We did not run the probe on A.
 
@@ -42,7 +78,7 @@ The first run stopped before motion. The horizontal hook has two equally low end
 
 Commanding 40 µm past the crown caused an impact. The [original stroke](https://github.com/xeroxandrew/o-ring/releases/download/station-contact/hook-a-position.mp4) at [440a241](https://github.com/xeroxandrew/o-ring/commit/440a241da84685a5d2ea36853ed06fcfdf3ccef7) reached 59.00 µm overlap and 193.32 µm tracking error. Its video is missing the numeric readouts. [Compensating inertia and joint friction](https://github.com/xeroxandrew/o-ring/releases/download/station-contact/hook-a-compensated.mp4) at [b2d3fea](https://github.com/xeroxandrew/o-ring/commit/b2d3feac69ab5eb56e55d7e019de973fe8d3c63e) reduced those peaks to 19.24 and 91.79 µm. Both had zero mean normal force during the hold. Only the clearance pass met the contact checks in either sweep.
 
-The [current controller](src/robotics/contact.h) stops at the unloaded crown and ramps the load through the servos. On A, the hook's peak overlap fell to 0.77 µm and peak tracking error to 1.23 µm. These are simulated tracking errors with a rigid tool. They exclude shaft bending.
+The [previous controller](https://github.com/xeroxandrew/o-ring/blob/49a367c8484cc99632299193d7ca660ace89c1ba/src/robotics/contact.h) stopped at the unloaded crown and ramped the load through the servos. On A, the hook's peak overlap fell to 0.77 µm and peak tracking error to 1.23 µm. These are simulated tracking errors with a rigid tool. They exclude shaft bending.
 
 ## Holding the inspection pose · 2026-12-29
 
