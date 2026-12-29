@@ -60,6 +60,28 @@ The report counts missed steps during hold and slide separately. It also records
 - [Ring deformation](src/physics/squeeze.cpp) applies opposed forces over two 60° arcs. Measure the change in diameter under 4 and 12 mN per side with the groove intact, then the residual 10 ms after release. The rod has a fixed cross-section. A smaller diameter here means the loop changed shape. It cannot measure local rubber flattening.
 - [Sector seams](src/physics/seams.cpp) use ray casts across the compiled rim meshes at a 17 mm radius. This catches gaps and height errors. A sliding tip can still catch on an edge.
 
+### Side contact
+
+Use the [rounded hook](models/tools/pads.xml) for the flank trials. The 2 mm end has two 0.16 mm radius pads and a 0.09 mm radius bridge. A 0.10 mm radius stem meets the heel. The [original hook](models/tools/hook.xml) has a continuous 0.16 mm radius end. The new geometry separates the contact surfaces while keeping the original span and tip radius. Neither tool bends.
+
+Approach the outside of the ring vertically with the shaft pitched 79° below horizontal. Wrist roll compensates for base yaw along the flank normal. Check the initial skew between the two pads against 0.1 µm. Aim at a bearing of 61° down from the crown. At a fixed contact angle θ the largest possible upward component per unit normal force is `0.70 sin(θ) − cos(θ)` for the assumed friction. This becomes positive above 55°. The friction cone permits an upward component here, but the ring can slide or unload first.
+
+The [controller](src/simulation/extraction.cpp) approaches until 65 ms. Ramp the combined normal load request to 6 mN by 95 ms. Until 180 ms integrate the error between the requested and measured total normal load into a bounded position correction. This uses simulated contact forces, which would require a sensing strategy on hardware. Each servo moves the tool. The controller has no access to individual pad imbalance or mesh alignment.
+
+The [solver](src/physics/extraction.h) shares compliance between segments touching the same pad. The tip and heel have independent springs and dampers. Transform the measured contact forces to world axes and project their reactions onto all six picker joints. Check the projection against the corresponding constraint rows within 10⁻⁹ N·m. Radial force uses the +X direction toward the center at the contact meridian. Positive vertical force lifts the ring.
+
+For the 150–180 ms window, require continuous loading above 0.1 µN on each pad, mean force above 0.5 mN per pad, and combined mean within 10% of 6 mN. The inward and downward components must exceed 45% and 35% of total normal load respectively. Reject unintended contacts, overlap of 5 µm or more, strain of 5% or more and tip tracking error of 150 µm or more. Check a frictionless pass and a separate 150 µm vertical clearance pass. In the flank run, withdraw and require no load from 250 ms onward.
+
+Require less than 10% change in each mean pad load and both signed force components on doubling the mesh, halving the timestep and rotating the mesh half an edge. Use the [same comparisons as the press test](#press-and-slide). The [launcher](cloud/gate.py) checks both private results and their source revisions before starting a lift.
+
+### Scripted lift and retention
+
+From the same preload, raise the tool 1.5 mm over 120 ms, then hold it still for 100 ms. Compare the rounded hook and [straight probe](models/tools/probe.xml). Move the contact radius 50 µm inward and outward in separate trials, adjusting height to stay on the same nominal surface. This varies the bearing. It does not simulate a pure positioning error.
+
+Track the highest centerline point of the original 60° material arc near the picker. Count peak lift only while loaded. A temporary lift reaches 50 µm. Retention requires a rise of at least 0.5 mm and continuous contact throughout the 100 ms hold, with at most 0.1 mm loss in height relative to the tip. This slip measure follows the arc maximum and can switch material points. Repeat the force comparisons and require the same outcome under refinement. Compare loaded lift to the same 10% limit when either reading reaches 5 µm. Below that scale the contact tolerance limits interpretation.
+
+Stop before second-arm capture if the picker cannot retain the ring. Keep C out of all trials.
+
 ## Planned extraction trial
 
 Reset from a recorded seed and let the ring settle. Move the left tool into the groove, lift and hold for a fixed interval. Measure slip. Close the right gripper on the loop, transfer tension gradually and peel the remaining circumference free. Release over the tray. Withdraw the tools, inspect the groove and compare the decision with simulator truth. Bound retries and flag uncertain cases for human review.
