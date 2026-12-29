@@ -26,17 +26,19 @@ class Pads {
     return c.flex[1]==0 ? 1 : c.flex[0]==0 ? 0 : -1;
   }
  public:
-  Pads(mjModel* m, bool hook, bool frictionless)
+  Pads(mjModel* m, bool hook, bool frictionless, bool clip)
       : body(mj_name2id(m,mjOBJ_BODY,"left_tool")),
         plate(mj_name2id(m,mjOBJ_BODY,"plate")),
         tip(mj_name2id(m,mjOBJ_GEOM,"left_terminal")),
         heel(mj_name2id(m,mjOBJ_GEOM,"left_heel")),
         smooth(frictionless), reaction(m->nv), projected(m->nv) {
-    if (body<=0 || plate<=0 || tip<0 || hook!=(heel>=0) || m->geom_bodyid[tip]!=body ||
-        (hook && (m->geom_bodyid[heel]!=body || m->geom_type[heel]!=mjGEOM_SPHERE ||
-          m->geom_type[tip]!=mjGEOM_SPHERE || std::abs(mju_dist3(m->geom_pos+3*tip,
-                                    m->geom_pos+3*heel)-.002)>1e-10)))
+    if (body<=0 || plate<=0 || tip<0 || hook!=(heel>=0))
       throw std::runtime_error("Expected separate working surfaces");
+    if (!clip && m->geom_bodyid[tip]!=body) throw std::runtime_error("Invalid fixed tip");
+    if (!clip && hook && (m->geom_bodyid[heel]!=body || m->geom_type[heel]!=mjGEOM_SPHERE ||
+        m->geom_type[tip]!=mjGEOM_SPHERE ||
+        std::abs(mju_dist3(m->geom_pos+3*tip,m->geom_pos+3*heel)-.002)>1e-10))
+      throw std::runtime_error("Invalid fixed hook");
     for (int i=0;i<6;++i) {
       const auto name="left_joint"+std::to_string(i+1);
       const int j=mj_name2id(m,mjOBJ_JOINT,name.c_str());
@@ -44,6 +46,17 @@ class Pads {
       joints[i]=m->jnt_dofadr[j];
     }
     patch::configure(m,body,smooth);
+    if (clip) {
+      if (!hook || m->geom_bodyid[tip]==m->geom_bodyid[heel])
+        throw std::runtime_error("Missing opposing finger");
+      for (int geom:{tip,heel}) {
+        const int jaw=m->geom_bodyid[geom],j=m->body_jntadr[jaw];
+        if (m->geom_type[geom]!=mjGEOM_SPHERE || m->body_parentid[jaw]!=body ||
+            m->body_jntnum[jaw]!=1 || m->jnt_type[j]!=mjJNT_SLIDE || m->jnt_stiffness[j]<=0)
+          throw std::runtime_error("Invalid passive jaw");
+        patch::configure(m,jaw,smooth);
+      }
+    }
   }
 
   void prepare(mjData* d) {
@@ -94,7 +107,7 @@ class Pads {
       }
       for (int j=0; j<c.dim; ++j) rows[c.efc_address+j]=d->efc_force[c.efc_address+j];
       mju_scl3(world,world,-1);
-      mj_applyFT(m,d,world,nullptr,c.pos,body,reaction.data());
+      mj_applyFT(m,d,world,nullptr,c.pos,m->geom_bodyid[geom],reaction.data());
     }
     if (check) {
       // Independently project just the pad constraint rows onto the six arm

@@ -27,6 +27,7 @@ docs/cloud.md
 docs/groove.svg
 models/fixtures/reference.xml
 models/station.xml
+models/tools/clip.xml
 models/tools/hook.xml
 models/tools/pads.xml
 models/tools/probe.xml

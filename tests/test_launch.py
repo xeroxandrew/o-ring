@@ -54,8 +54,10 @@ class LaunchTests(unittest.TestCase):
         baseline = [(96, 50, "nominal"), (192, 50, "nominal"), (96, 25, "nominal"),
                     (96, 50, "half"), (96, 50, "clear"), (96, 50, "smooth")]
         self.assertEqual(extraction_cases("flank", "hook"), baseline)
+        self.assertEqual(extraction_cases("seat", "hook"), baseline)
         offsets = baseline + [(96, 50, "inward"), (96, 50, "outward")]
         self.assertEqual(extraction_cases("lift", "hook"), offsets + [(96, 50, "vertical")])
+        self.assertEqual(extraction_cases("clasp", "hook"), offsets + [(96, 50, "shallow")])
         for experiment in ("lift", "replay"):
             self.assertEqual(extraction_cases(experiment, "probe"), offsets + [(192, 50, "outward")])
 
@@ -65,6 +67,7 @@ class LaunchTests(unittest.TestCase):
             ("station", "flank", "A", "hook"), ("station", "lift", "B", "probe"),
             ("extraction", "contact", "A", "hook"), ("extraction", "flank", "B", "probe"),
             ("extraction", "flank", "C", "hook"), ("extraction", "lift", "C", "probe"),
+            ("extraction", "seat", "B", "probe"), ("extraction", "clasp", "A", "probe"),
             ("extraction", "replay", "A", "hook"), ("extraction", "replay", "C", "probe"),
         ):
             with self.subTest(experiment=experiment, phase=phase, plate=plate), self.assertRaises(launch.Blocked):
@@ -83,6 +86,9 @@ class LaunchTests(unittest.TestCase):
                     launch.launch(dict(self.cfg, phase="extraction"), experiment, "A", tool, "station-example")
                 gate.check_flanks.assert_called_once_with(source.return_value)
                 gate.reset_mock()
+            with self.assertRaisesRegex(launch.Blocked, "Missing flank validation"):
+                launch.launch(dict(self.cfg, phase="extraction"), "clasp", "B", "hook", "station-example")
+            gate.check_flanks.assert_called_once_with(source.return_value, "seat")
         usage.assert_not_called()
 
     def test_no_unindexed_download(self):

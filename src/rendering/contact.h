@@ -118,12 +118,13 @@ class ContactViews {
                        const std::string& plate, const std::string& tool,
                        const std::string& experiment, const char* phase, double time_s,
                        double tip_N, double heel_N, double lift_m, double overlap_m) {
-    const auto title = (experiment == "flank" ? "Side load" : "Lift test") +
+    const auto title = (experiment == "flank" ? "Side load" : experiment == "seat" ? "Seating" : "Lift test") +
                        std::string("  /  Plate ") + plate + "  /  " + tool;
     const bool loaded = tip_N + heel_N > 1e-7;
     frame(m, d, plate, title, time_s, std::string(phase) + (loaded ? " / LOADED" : " / FREE"), loaded);
-    metric(0, "Tip normal", tip_N * 1000, "mN");
-    if (tool == "hook") metric(1, "Heel normal", heel_N * 1000, "mN");
+    metric(0, tool == "clip" ? "Outer normal" : "Tip normal", tip_N * 1000, "mN");
+    if (tool == "clip") metric(1, "Inner normal", heel_N * 1000, "mN");
+    else if (tool == "hook") metric(1, "Heel normal", heel_N * 1000, "mN");
     else metric(1, "Heel normal", "No heel");
     metric(2, "Ring lift", lift_m * 1e6, "um");
     metric(3, "Max overlap (all)", overlap_m * 1e6, "um");

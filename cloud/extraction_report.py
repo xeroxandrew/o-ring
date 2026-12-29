@@ -13,7 +13,7 @@ TRACE = "time_s,tip_n,heel_n,radial_n,vertical_n,tip_z_m,lift_m,overlap_m".split
 CHECKS = ("plate,tool,experiment,case,nodes,dt_s,tip_n,heel_n,radial_n,vertical_n,peak_n,"
           "overlap_m,tracking_m,plate_steps,missed_steps,peak_lift_m,held_lift_m,retained_ms,"
           "slip_m,tip_gap_m,shaft_gap_m,rigid_time_s,rigid_pair,reaction_n,first_loss_ms,"
-          "last_load_ms,peak_up_n,mean_up_n,peak_radial_n,valid").split(",")
+          "last_load_ms,peak_up_n,mean_up_n,peak_radial_n,faults,valid").split(",")
 _LOADS = ("tip_n", "heel_n", "radial_n", "vertical_n", "peak_n")
 _CHECKS = ("overlap_m", "tracking_m", "plate_steps", "missed_steps")
 _HOLD = ("peak_lift_m", "held_lift_m", "retained_ms", "slip_m")
@@ -36,11 +36,12 @@ _UNITS = {"n": ("mN", 1e3), "m": ("µm", 1e6), "ms": ("ms", 1), "s": ("ms", 1e3)
 
 def _trials(path, plate, tool, experiment, duration):
     cases = {"nominal", "half", "clear", "smooth"}
-    if experiment != "flank":
+    if experiment not in ("flank", "seat"):
         cases.update(("inward", "outward"))
     expected = {(case, 96, 50e-6) for case in cases} | {("nominal", 192, 50e-6), ("nominal", 96, 25e-6)}
-    if experiment != "flank":
-        expected.add(("outward", 192, 50e-6) if tool == "probe" else ("vertical", 96, 50e-6))
+    if experiment not in ("flank", "seat"):
+        expected.add(("outward", 192, 50e-6) if tool == "probe" else
+                     ("shallow" if experiment == "clasp" else "vertical", 96, 50e-6))
     trials = []
     for p, t, e, case, n, dt, *raw, valid in _rows(path, CHECKS):
         key = case, int(n), float(dt)
@@ -60,6 +61,8 @@ def _trials(path, plate, tool, experiment, duration):
         for field in ("plate_steps", "missed_steps"):
             if not values[field].is_integer() or values[field] < 0:
                 raise ValueError("Invalid step count")
+        if not values["faults"].is_integer() or not 0 <= values["faults"] < 1024:
+            raise ValueError("Invalid fault mask")
         trials.append((key, values, "Valid" if valid == "1" else "Failed"))
     if expected:
         raise ValueError("Incomplete trial sweep")
@@ -127,33 +130,45 @@ def render_report(run: Path, tag: str) -> Path:
     plate, tool, experiment = summary["plate"], summary["tool"], summary["experiment"]
     version, outcome = summary["mujoco_version"], summary["outcome"]
     duration, dt = _numbers([summary["duration_s"], summary["timestep_s"]])
-    if (plate not in ("A", "B") or tool not in ("hook", "probe") or experiment not in ("flank", "lift", "replay")
-            or (experiment == "flank" and tool != "hook") or (experiment == "replay" and tool != "probe")
-            or (experiment != "flank" and duration <= .28) or type(summary["passed"]) is not bool
+    if (plate not in ("A", "B") or tool not in ("hook", "probe") or experiment not in ("flank", "lift", "replay", "seat", "clasp")
+            or (experiment in ("flank", "seat", "clasp") and tool != "hook") or (experiment == "replay" and tool != "probe")
+            or (experiment not in ("flank", "seat") and duration <= .28) or type(summary["passed"]) is not bool
             or type(summary["replay_identical"]) is not bool or dt != 50e-6 or duration <= 0
             or not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
             or outcome not in ("validated", "invalid", "miss", "slip", "temporary", "retained", "strike", "unstable")):
         raise ValueError("Invalid experiment metadata")
     trace = [_numbers(row) for row in _rows(run / "trajectory.csv", TRACE)]
-    spacing = .001 if experiment == "flank" else dt
+    spacing = .001 if experiment in ("flank", "seat") else dt
     if (len(trace) < 2 or abs(trace[-1][0] - duration) > 1e-8
             or any(abs(row[0] - i*spacing) > 1e-8 for i, row in enumerate(trace))):
         raise ValueError("Incomplete trajectory")
     trace = trace[::round(.001/spacing)]
     trials = _trials(run / "validation.csv", plate, tool, experiment, duration)
-    failed = [f"{case} ({n} nodes, {dt * 1e6:g} µs)" for (case, n, dt), _, flag in trials if flag == "Failed"]
+    faults = ("slide limit", "early lift", "unintended contact", "preload", "late contact state",
+              "rigid contact", "clearance", "overlap", "strain", "tracking")
+    failed = []
+    for (case, n, step), row, flag in trials:
+        if flag == "Failed":
+            labels = [label for i, label in enumerate(faults) if int(row["faults"]) & (1 << i)]
+            failed.append(f"{case} ({n} nodes, {step * 1e6:g} µs) {' / '.join(labels)}".strip())
     title = {"flank": "Hook side contact", "lift": "Scripted lift and retention",
+             "seat": "Passive hook seating", "clasp": "Passive hook lift and retention",
              "replay": "Probe replay at the previous pitch"}[experiment]
     hold = ""
-    if experiment != "flank":
+    if experiment not in ("flank", "seat"):
         control = ("The nominal hook rolls inward. The vertical case repeats the lift without the roll."
                    if tool == "hook" else "The outward offset is repeated at 192 nodes to check mesh sensitivity.")
+        if experiment == "clasp":
+            control = ("The shallow control stops at the equator. Both pads must stay loaded "
+                       "to count the lift and the full hold.")
         hold = (_HOLD_NOTE.format(start=duration * 1000 - 100, end=duration * 1000, control=control)
                 + _table(trials, "Load loss and force on the ring", _ASCENT)
                 + _table(trials, "Lift and retention", _HOLD))
     page = _PAGE.substitute(
         policy=_policy(tag), player=player(run.name, tag), version=version, plate=plate, tool=tool,
-        title=title, valid=len(trials) - len(failed), total=len(trials),
+        title=title, geometry=("The orange outer pad is the tip. The teal inner finger is the heel. "
+                              "Tip error follows the fixed midpoint of the two slides."
+                              if experiment in ("seat", "clasp") else ""), valid=len(trials) - len(failed), total=len(trials),
         failures=f'<p class="Failed">Failed cases include {", ".join(failed)}.</p>' if failed else "",
         duration=f"{duration*1e3:g}", replay="identical" if summary["replay_identical"] else "mismatch",
         status="Passed" if summary["passed"] else "Failed", outcome=outcome,
@@ -223,11 +238,11 @@ $failures
 50 to 25 µs and <strong>$rotation</strong> after rotating the mesh by half an edge.</p>
 <p>Tip and heel are separate normal loads. Radial and vertical show the resultant force on the ring.
 Positive values point inward and upward, respectively. The first four force columns average 150–180 ms.
-Peaks include the steps between plotted samples. Lift tracks the largest local rise of the ring
+$geometry Peaks include the steps between plotted samples. Lift tracks the largest local rise of the ring
 centerline near the tool from its starting height.</p>
 $loads$hold
 <h2>Clearance and tracking</h2>
-<p>Gaps are the smallest signed distances during the stroke. Negative values indicate overlap.
+<p>Gaps are the smallest signed distances during the stroke. A nonpositive bound fails the clearance check.
 The first active rigid contact gives the time from trial start, the pair of surfaces and the
 reaction force at that instant. A dash means no contact was recorded.</p>
 $gaps$checks

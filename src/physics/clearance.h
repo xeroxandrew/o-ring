@@ -77,6 +77,21 @@ struct Groove {
   }
 };
 
+// For linear interpolation the fastest vertex bounds the displacement
+// of every convex combination of vertices. At each instant the gap is
+// at least the larger of the bounds propagated from the two endpoints.
+inline double swept(double& previous,double gap,double travel) {
+  if (!std::isfinite(gap) || !std::isfinite(travel))
+    throw std::runtime_error("Invalid tool clearance");
+  const double bound=std::min({gap,previous,(gap+previous-travel)/2});
+  previous=gap;
+  return bound;
+}
+
+inline double move(Point p,Point q) {
+  return std::hypot(p[0]-q[0],p[1]-q[1],p[2]-q[2]);
+}
+
 struct Sweep {
   int geom;
   double radius,length;
@@ -84,14 +99,52 @@ struct Sweep {
   double previous=std::numeric_limits<double>::infinity();
   double update(const Groove& plate,Point a,Point b) {
     const double gap=plate.distance(a,b)-radius;
-    if (!std::isfinite(gap)) throw std::runtime_error("Invalid tool clearance");
-    // Every point of the linearly swept axis lies within half the
-    // largest endpoint displacement of one of the two sampled axes.
-    auto move=[](Point p,Point q){return std::hypot(p[0]-q[0],p[1]-q[1],p[2]-q[2]);};
     const double travel=std::max(move(a,prev_a),move(b,prev_b));
-    const double bound=std::min({gap,previous,(gap+previous-travel)/2});
-    prev_a=a; prev_b=b; previous=gap;
-    return bound;
+    prev_a=a; prev_b=b;
+    return swept(previous,gap,travel);
+  }
+};
+
+struct Box {
+  int geom;
+  std::array<Point,8> corners{};
+  double previous=std::numeric_limits<double>::infinity();
+  double update(const Groove& plate,const mjtNum* p,const mjtNum* rot,const mjtNum* half) {
+    Point extent{};
+    double travel=0;
+    for (int i=0;i<8;++i) {
+      Point q{p[0],p[1],p[2]};
+      for (int j=0;j<3;++j) {
+        for (int k=0;k<3;++k) q[j]+=rot[3*j+k]*((i&(1<<k)) ? half[k] : -half[k]);
+        extent[j]=std::max(extent[j],std::abs(q[j]-p[j]));
+      }
+      travel=std::max(travel,move(corners[i],q));
+      corners[i]=q;
+    }
+    const double bottom=p[2]-extent[2];
+    double gap=bottom-plate.floor;
+    // The upright bounding box cheaply excludes distant planes. For a
+    // tilted blade the exact projected silhouette is made of box edges.
+    auto test=[&](double nx,double ny,double offset) {
+      const double lower=offset-nx*p[0]-ny*p[1]-std::abs(nx)*extent[0]-std::abs(ny)*extent[1];
+      if (edge(lower,bottom-plate.top)>=gap) return;
+      auto wall=[&](Point a){return offset-nx*a[0]-ny*a[1];};
+      for (int i=0;i<8;++i) for (int bit:{1,2,4}) {
+        if (i&bit) continue;
+        const auto& a=corners[i];
+        const auto& b=corners[i|bit];
+        gap=std::min(gap,segment(wall(a),a[2]-plate.top,wall(b),b[2]-plate.top));
+      }
+    };
+    for (const auto& f:plate.rim) test(f.x,f.y,f.offset);
+    // The tangent plane facing the nearest point of the upright box
+    // encloses the island. The height still comes from the tilted edges.
+    const double x=p[0]-std::clamp(p[0],-extent[0],extent[0]);
+    const double y=p[1]-std::clamp(p[1],-extent[1],extent[1]);
+    const double r=std::hypot(x,y);
+    if (r>0) test(-x/r,-y/r,-plate.inner);
+    else gap=std::min(gap,edge(-plate.inner,bottom-plate.top));
+    return swept(previous,gap,travel);
   }
 };
 }  // namespace clearance
@@ -101,7 +154,8 @@ struct Clearance {
   std::string pair="none";
   clearance::Groove plate;
   std::vector<clearance::Sweep> parts;
-  int site;
+  std::vector<clearance::Box> boxes;
+  int site,tip_geom;
 
   explicit Clearance(const mjModel* m) {
     const int body=mj_name2id(m,mjOBJ_BODY,"left_tool");
@@ -113,13 +167,19 @@ struct Clearance {
       throw std::runtime_error("Missing tool or plate geometry");
     plate={m->geom_pos[3*floor+2]+m->geom_size[3*floor+2],
            m->geom_pos[3*island+2]+m->geom_size[3*island+1],m->geom_size[3*island]};
-    // The probe cap is also part of the full terminal capsule. The
-    // hook terminal is a distinct sphere. Include its heel in the shaft.
-    parts.push_back({-1,m->geom_size[3*terminal],0});
+    // The probe site marks its distal cap. A clip's site stays fixed at
+    // the jaw midpoint, so measure the moving terminal sphere directly.
+    tip_geom=m->geom_type[terminal]==mjGEOM_SPHERE ? terminal : -1;
+    parts.push_back({tip_geom,m->geom_size[3*terminal],0});
     for (int i=0;i<m->ngeom;++i) {
-      if (m->geom_bodyid[i]!=body) continue;
+      int parent=m->geom_bodyid[i];
+      while (parent>0 && parent!=body) parent=m->body_parentid[parent];
+      if (parent!=body || i==tip_geom) continue;
       const int type=m->geom_type[i];
-      if (i==terminal && type==mjGEOM_SPHERE) continue;
+      if (type==mjGEOM_BOX) {
+        boxes.push_back({i});
+        continue;
+      }
       // Enclose the remote cylindrical holder in a capsule.
       if (type!=mjGEOM_CAPSULE && type!=mjGEOM_SPHERE && type!=mjGEOM_CYLINDER)
         throw std::runtime_error("Unsupported tool geometry");
@@ -136,8 +196,12 @@ struct Clearance {
         const double offset=i<0 ? 0 : part.length*d->geom_xmat[9*i+3*j+2];
         a[j]=p[j]-offset; b[j]=p[j]+offset;
       }
-      auto& minimum=i<0 ? tip : shaft;
+      auto& minimum=i==tip_geom ? tip : shaft;
       minimum=std::min(minimum,part.update(plate,a,b));
+    }
+    for (auto& box:boxes) {
+      const int i=box.geom;
+      shaft=std::min(shaft,box.update(plate,d->geom_xpos+3*i,d->geom_xmat+9*i,m->geom_size+3*i));
     }
     if (time>=0) return;
     for (int i=0;i<d->ncon;++i) {
@@ -177,5 +241,20 @@ inline void test_clearance() {
   check(cap.update(plate,p,p),.00004);
   const Point q{.0141,0,.005};
   check(cap.update(plate,q,q),-.00001);
+  const mjtNum blade[]{.000038,.00036,.00115},identity[]{1,0,0,0,1,0,0,0,1};
+  const mjtNum center[]{plate.inner+.000088,0,.0068};
+  Box upright{0};
+  check(upright.update(plate,center,identity,blade),.00005);
+  const double c=std::cos(.01),s=std::sin(.01);
+  const mjtNum tilted[]{c,0,s,0,1,0,-s,0,c};
+  const double gap=.000088-c*blade[0]-s*blade[2];
+  const double travel=2*std::sin(.005)*std::hypot(blade[0],blade[2]);
+  check(Box{0}.update(plate,center,tilted,blade),gap);
+  check(upright.update(plate,center,tilted,blade),(.00005+gap-travel)/2);
+  const mjtNum outer[]{f.x*(f.offset-.000088),f.y*(f.offset-.000088),.0068};
+  const mjtNum aligned[]{f.x,-f.y,0,f.y,f.x,0,0,0,1};
+  check(Box{0}.update(plate,outer,aligned,blade),.00005);
+  const mjtNum low[]{.014,0,plate.floor+blade[2]-.00001};
+  check(Box{0}.update(plate,low,identity,blade),-.00001);
 }
 }  // namespace oring::extraction

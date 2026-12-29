@@ -55,7 +55,18 @@ _REPLAY = {
     "name": "YAM probe replay",
     "description": "Original probe pitch with swept plate clearance.",
 }
-_RECORDINGS = {"contact": _CONTACT, "flank": _FLANK, "lift": _LIFT, "replay": _REPLAY}
+_SEAT = {
+    **_LINKED,
+    "name": "YAM passive jaw seating",
+    "description": "Seat two opposed pads before testing retention.",
+}
+_CLASP = {
+    **_LINKED,
+    "name": "YAM passive jaw lift",
+    "description": "Lift and hold with a passive opposing finger.",
+}
+_RECORDINGS = {"contact": _CONTACT, "flank": _FLANK, "lift": _LIFT, "replay": _REPLAY,
+               "seat": _SEAT, "clasp": _CLASP}
 MEMBERS = sorted(_STATION_FILES | _CONTACT_FILES | {"views.mp4"})
 
 

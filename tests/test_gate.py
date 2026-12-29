@@ -20,19 +20,20 @@ class FlankTests(unittest.TestCase):
                           side_effect=lambda *a, private=False: self.bundles if private else self.index))
         self.remote = self.enterContext(patch.object(artifacts, "read_remote", side_effect=self.read))
 
-    def add_run(self, plate):
+    def add_run(self, plate, experiment="flank"):
         digit = str(len(self.bundles)+1)
         key, commit = "art_" + digit*32, digit*40
-        self.rows.extend([dict(event="reserve", phase="extraction", experiment="flank", tool="hook",
+        self.rows.extend([dict(event="reserve", phase="extraction", experiment=experiment, tool="hook",
                                plate=plate, artifact_id=key, commit=commit),
                           dict(event="complete", artifact_id=key)])
-        bundle = dict(artifacts._FLANK, git_commit=commit, created_at="2026-01-01T00:00:00Z",
+        kind = artifacts._SEAT if experiment == "seat" else artifacts._FLANK
+        bundle = dict(kind, git_commit=commit, created_at="2026-01-01T00:00:00Z",
                       artifact_id=key, experiment_id="exp_" + digit*32, size_bytes=55,
                       video=dict(tag="station-example", sha256=digit*64, size_bytes=42))
         alias = launch.recording_name("hook", plate, bundle)
         self.index[alias] = artifacts.recording(bundle, alias)
         self.bundles[key] = bundle
-        self.summaries[key] = dict(experiment="flank", plate=plate, tool="hook", passed=True, replay_identical=True)
+        self.summaries[key] = dict(experiment=experiment, plate=plate, tool="hook", passed=True, replay_identical=True)
         return key
 
     def read(self, volume, key, member=None):
@@ -48,6 +49,19 @@ class FlankTests(unittest.TestCase):
         for key, args in zip((self.a, self.b), self.git.call_args_list, strict=True):
             self.assertEqual(args.args[3:], (self.bundles[key]["git_commit"], self.head, "--",
                              "src", "models", "CMakeLists.txt", "cloud/worker.py", "cloud/scene.py"))
+
+    def test_opposing_finger_requires_its_own_two_seating_sweeps(self):
+        with self.assertRaises(ValueError):
+            gate.check_flanks(self.head, "seat")
+        self.add_run("A", "seat")
+        with self.assertRaises(ValueError):
+            gate.check_flanks(self.head, "seat")
+        key = self.add_run("B", "seat")
+        gate.check_flanks(self.head, "seat")
+        self.summaries[key]["passed"] = False
+        with self.assertRaises(ValueError):
+            gate.check_flanks(self.head, "seat")
+        gate.check_flanks(self.head)
 
     def test_latest_screen_overrides_older_pass(self):
         latest = self.add_run("B")

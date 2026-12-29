@@ -1,0 +1,43 @@
+<!-- Passive clip, dimensions in metres. The YAM holds a 79 degree pitch.
+     The clip frame axes point along +Y, +X and -Z in the bench frame.
+     tool_tip follows the fixed midpoint of the open jaws. -->
+<body name="tool">
+  <geom type="cylinder" size=".004 .015" pos="0 0 .0785" density="2700" rgba=".94 .52 .12 1"/>
+  <geom type="capsule" fromto="0 0 .0935 0 0 .175" size=".00125" density="7800" rgba=".78 .82 .83 1"/>
+  <geom type="capsule" fromto="0 0 .175 0 0 .1856" size=".00055" density="7800" rgba=".78 .82 .83 1"/>
+  <frame pos="0 0 .192" quat=".995396198367179 .095845752520224 0 0">
+    <site name="tool_tip" pos="0 0 0" size=".000070" group="4"/>
+    <geom name="clip_rail" type="box" pos="0 0 -.00625" size=".002 .00325 .00075"
+          density="2700" rgba=".45 .52 .55 1"/>
+
+    <!-- The slides move away from the midpoint under contact. Each steel
+         carriage weighs about 0.20 g. The 76 um rigid blades sit 52 um
+         outboard of the pad centres, with their lower edges inside the pads
+         at the centre of each blade. -->
+    <body name="outer_jaw" pos="0 -.001560 0" gravcomp="0">
+      <joint name="outer_slide" type="slide" axis="0 -1 0" limited="true"
+             range="-.000040 .000410" ref="0" springref="0" stiffness="51"
+             damping=".18" frictionloss="0" armature="0" margin="0"/>
+      <geom name="outer_carriage" type="box" pos="0 -.000052 -.00390"
+            size=".002 .001 .00160" density="7800" rgba=".66 .70 .71 1"/>
+      <geom name="outer_blade" type="box" pos="0 -.000052 -.00115"
+            size=".00036 .000038 .00115" density="7800" rgba=".80 .83 .85 1"/>
+      <geom name="terminal" type="sphere" pos="0 0 0" size=".000070" density="7800"
+            priority="1" condim="3" friction=".70 .0001 .00001"
+            solref=".0003 1" solimp=".971064814815 .971064814815 .001" rgba="1 .63 .1 1"/>
+    </body>
+
+    <body name="inner_jaw" pos="0 .001560 0" gravcomp="0">
+      <joint name="inner_slide" type="slide" axis="0 1 0" limited="true"
+             range="-.000040 .000410" ref="0" springref="0" stiffness="51"
+             damping=".18" frictionloss="0" armature="0" margin="0"/>
+      <geom name="inner_carriage" type="box" pos="0 .000052 -.00390"
+            size=".002 .001 .00160" density="7800" rgba=".66 .70 .71 1"/>
+      <geom name="inner_blade" type="box" pos="0 .000052 -.00115"
+            size=".00036 .000038 .00115" density="7800" rgba=".80 .83 .85 1"/>
+      <geom name="heel" type="sphere" pos="0 0 0" size=".000070" density="7800"
+            priority="1" condim="3" friction=".70 .0001 .00001"
+            solref=".0003 1" solimp=".971064814815 .971064814815 .001" rgba=".1 .7 .77 1"/>
+    </body>
+  </frame>
+</body>

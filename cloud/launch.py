@@ -24,7 +24,8 @@ VOLUME = PRIVATE / "volume.txt"
 RECORDINGS = PRIVATE / "recordings.jsonl"
 REPO = "xeroxandrew/o-ring"
 PHASE = {"reference": "reference", "station": "station", "contact": "station",
-         "flank": "extraction", "lift": "extraction", "replay": "extraction"}
+         "flank": "extraction", "lift": "extraction", "replay": "extraction",
+         "seat": "extraction", "clasp": "extraction"}
 
 
 class Blocked(Exception):
@@ -172,7 +173,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None):
     if not phase or cfg.get("phase", "reference") != phase:
         raise Blocked("Experiment differs from the approved allocation.")
     if phase == "extraction" and (plate not in ("A", "B") or tool not in ("hook", "probe")
-                                  or (experiment == "flank" and tool != "hook")
+                                  or (experiment in ("flank", "seat", "clasp") and tool != "hook")
                                   or (experiment == "replay" and tool != "probe")):
         raise Blocked("Use A or B, the hook for flank validation and the probe for replay.")
     station = phase != "reference"
@@ -181,11 +182,16 @@ def launch(cfg, experiment, plate, tool, video_draft=None):
     elif video_draft is not None:
         raise Blocked("Only station runs produce release videos.")
     commit = current_source()
-    if experiment in ("lift", "replay"):
+    if experiment in ("lift", "replay", "clasp"):
         from cloud.gate import check_flanks
         try:
-            check_flanks(commit)
+            if experiment == "clasp":
+                check_flanks(commit, "seat")
+            else:
+                check_flanks(commit)
         except ValueError:
+            if experiment == "clasp":
+                raise Blocked("Verify passing seat runs on A and B before clasp.") from None
             raise Blocked("Verify passing flank runs on A and B with the current physics before lift.") from None
     # Exclusive creation prevents two launches reserving the same headroom.
     lock = PRIVATE / "launch.lock"

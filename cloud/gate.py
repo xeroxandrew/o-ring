@@ -7,13 +7,13 @@ import subprocess
 from cloud import artifacts, launch
 
 
-def _latest():
+def _latest(experiment):
     # A failed numerical screen still produces a completed, indexed measurement.
     # Never search backwards for an older pass when that happens.
     reserved, latest = {}, {}
     for line in launch.LEDGER.read_text(encoding="utf-8").splitlines():
         row = json.loads(line)
-        if row["event"] == "reserve" and row.get("experiment") == "flank":
+        if row["event"] == "reserve" and row.get("experiment") == experiment:
             reserved[row["artifact_id"]] = row
         elif row["event"] == "complete" and row["artifact_id"] in reserved:
             trial = reserved.pop(row["artifact_id"])
@@ -21,9 +21,10 @@ def _latest():
     return latest
 
 
-def check_flanks(commit):
+def check_flanks(commit, experiment="flank"):
     try:
-        latest = _latest()
+        kind = {"flank": artifacts._FLANK, "seat": artifacts._SEAT}[experiment]
+        latest = _latest(experiment)
         if set(latest) != {"A", "B"} or not re.fullmatch(r"[a-f0-9]{40}", commit):
             raise ValueError
         local = artifacts.read_manifest(launch.RECORDINGS, private=True)
@@ -34,7 +35,7 @@ def check_flanks(commit):
             bundle = local[key]
             source = bundle["git_commit"]
             if (trial["phase"] != "extraction" or trial["tool"] != "hook" or trial["commit"] != source
-                    or bundle["name"] != artifacts._FLANK["name"]):
+                    or bundle["name"] != kind["name"]):
                 raise ValueError
             alias = launch.recording_name("hook", plate, bundle)
             if index[alias] != artifacts.recording(bundle, alias):
@@ -48,8 +49,8 @@ def check_flanks(commit):
             if inventory != bundle or owner != bundle:
                 raise ValueError
             summary = json.loads(data)
-            if (summary["experiment"] != "flank" or summary["plate"] != plate or summary["tool"] != "hook"
+            if (summary["experiment"] != experiment or summary["plate"] != plate or summary["tool"] != "hook"
                     or summary["passed"] is not True or summary["replay_identical"] is not True):
                 raise ValueError
     except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError):
-        raise ValueError("Could not verify both flank sweeps.") from None
+        raise ValueError("Could not verify both engagement sweeps.") from None

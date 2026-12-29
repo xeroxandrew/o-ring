@@ -24,7 +24,7 @@ STATION = (
     "src/simulation/contact.cpp", "src/robotics/contact.h", "src/rendering/contact.h",
     "src/simulation/extraction.cpp", "src/physics/patch.h", "src/physics/extraction.h",
     "src/physics/clearance.h", "src/robotics/roll.h",
-    "cloud/extraction_report.py", "models/tools/pads.xml",
+    "cloud/extraction_report.py", "models/tools/pads.xml", "models/tools/clip.xml",
 )
 
 
@@ -32,17 +32,18 @@ def extraction_cases(experiment, tool):
     # The first row is the recorded stroke. Change one variable per comparison.
     cases = [(96, 50, "nominal"), (192, 50, "nominal"), (96, 25, "nominal"),
              (96, 50, "half"), (96, 50, "clear"), (96, 50, "smooth")]
-    if experiment in ("lift", "replay"):
+    if experiment in ("lift", "replay", "clasp"):
         cases.extend([(96, 50, "inward"), (96, 50, "outward")])
-        cases.append((96, 50, "vertical") if tool == "hook" else (192, 50, "outward"))
+        control = "shallow" if experiment == "clasp" else "vertical"
+        cases.append((96, 50, control) if tool == "hook" else (192, 50, "outward"))
     return cases
 
 
 def make_job(volume_name: str, experiment: str):
-    if experiment not in {"reference", "station", "contact", "flank", "lift", "replay"}:
+    if experiment not in {"reference", "station", "contact", "flank", "lift", "replay", "seat", "clasp"}:
         raise ValueError("Unknown experiment")
     contact = experiment == "contact"
-    extraction = experiment in {"flank", "lift", "replay"}
+    extraction = experiment in {"flank", "lift", "replay", "seat", "clasp"}
     trials = {tool: extraction_cases(experiment, tool) for tool in ("hook", "probe")} if extraction else {}
     station = experiment != "reference"
     version = "4.2.0"
@@ -114,9 +115,10 @@ def make_job(volume_name: str, experiment: str):
             if station and not VIDEO_TAG.fullmatch(video_draft or ""):
                 raise ValueError
             if extraction and (plate not in ("A", "B") or tool not in ("hook", "probe")
-                               or (experiment == "flank" and tool != "hook")
+                               or (experiment in ("flank", "seat", "clasp") and tool != "hook")
                                or (experiment == "replay" and tool != "probe")):
                 raise ValueError
+            passive = experiment in ("seat", "clasp")
             cases = trials.get(tool, ())
 
             def execute(*args):
@@ -162,7 +164,8 @@ def make_job(volume_name: str, experiment: str):
                     stage = "fixture"
                     execute(build / "oring_fixture", plate, str(nodes), f"{dt}e-6", ring,
                             *(["half"] if mode == "half" else []))
-                    make_station(Path("/opt/yam"), scene, ring, tool=tool, pads=(tool == "hook"))
+                    make_station(Path("/opt/yam"), scene, ring, tool=tool,
+                                 pads=(tool == "hook" and not passive), clip=passive)
                     stage = f"{experiment}-{mode}-{nodes}-{dt}"
                     execute(program, scene, run, plate, tool, experiment, mode,
                             *([build / "frames"] if i == 0 else []))
@@ -272,7 +275,8 @@ def make_job(volume_name: str, experiment: str):
                     config.update(plate=plate, tool=tool, nodes=48 if experiment == "station" else 96,
                                   upstream=json.loads(Path("/opt/yam/source.json").read_text()))
                     if extraction:
-                        config["tool_model"] = "models/tools/pads.xml" if tool == "hook" else "models/tools/probe.xml"
+                        model = "clip" if passive else "pads" if tool == "hook" else "probe"
+                        config["tool_model"] = f"models/tools/{model}.xml"
                         config["cases"] = [dict(nodes=n, timestep_us=dt, mode=mode) for n, dt, mode in cases]
                 public_record = register(root, artifact_id, commit, config)
                 if verify(root, artifact_id) != public_record:

@@ -23,7 +23,7 @@ class ExtractionReportTests(unittest.TestCase):
         self.trace[170][1:5] = [.003, .002, .004, -.001]
         self.trials = [
             ["A", "hook", "flank", case, n, dt, .003, .002, .004, -.001, .006, 2e-6, 3e-6, 0, 0,
-             1e-6, 0, 0, 0, 12e-6, 27e-6, -1, "none", 0, -1, -1, 0, 0, 0, 1]
+             1e-6, 0, 0, 0, 12e-6, 27e-6, -1, "none", 0, -1, -1, 0, 0, 0, 0, 1]
             for case, n, dt in [("nominal", 96, 50e-6), ("nominal", 192, 50e-6), ("nominal", 96, 25e-6),
                                 ("half", 96, 50e-6), ("clear", 96, 50e-6), ("smooth", 96, 50e-6)]
         ]
@@ -43,7 +43,7 @@ class ExtractionReportTests(unittest.TestCase):
             if tool == "probe":
                 row[7] = 0
             row[15:19] = [55e-6, 17e-6, 7, 38e-6]
-            row[-6:-1] = [188.025, 188, .0002, -.00011, .0076]
+            row[-7:-2] = [188.025, 188, .0002, -.00011, .0076]
         for case, nodes in (("inward", 96), ("outward", 96),
                             ("outward", 192) if tool == "probe" else ("vertical", 96)):
             self.trials.append([*self.trials[0][:3], case, nodes, *self.trials[0][5:]])
@@ -81,9 +81,9 @@ class ExtractionReportTests(unittest.TestCase):
         failed = self.trials[-2]
         failed[13] = 2
         failed[19:24] = [-1e-6, 5e-6, .17995, "left_terminal+rim_64", .014]
-        failed[-1] = 0
+        failed[-2:] = [96, 0]
         page = self.render("station-replay")
-        for text in ("previous pitch", "8 of 9 cases valid", "outward (96 nodes, 50 µs)",
+        for text in ("previous pitch", "rigid contact / clearance", "8 of 9 cases valid", "outward (96 nodes, 50 µs)",
                      "<td>-1</td><td>5</td><td>179.95</td><td>left_terminal+rim_64</td><td>14</td>"):
             self.assertIn(text, page)
         failed[22] = "left_terminal/rim_64"
@@ -104,6 +104,17 @@ class ExtractionReportTests(unittest.TestCase):
             row[2] = "replay"
         with self.assertRaises(ValueError):
             self.render()
+
+    def test_clip_rejects_vertical_control_instead_of_shallow_seating(self):
+        self.summary["experiment"] = "seat"
+        for row in self.trials:
+            row[2] = "seat"
+        self.assertIn("Passive hook seating", self.render())
+        self.lift(tool="hook", experiment="clasp")
+        with self.assertRaises(ValueError):
+            self.render()
+        self.trials[-1][3] = "shallow"
+        self.assertIn("Both pads must stay loaded", self.render())
 
     def test_native_failure_remains_visible(self):
         self.summary.update(phase_change=None, passed=False, outcome="invalid")
