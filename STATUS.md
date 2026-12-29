@@ -1,5 +1,68 @@
 # Results
 
+## Coordinated peeling
+
+**The 6 mm lift cleared both plates with opposing grips. Both plates failed the default solver control.** The [script](PLAN.md#coordinated-peeling) seats two clips 180° apart and lifts one side first. It starts from a reset with a different mount from the [handoff](#second-arm-capture). Neither run attempted transfer to the tray.
+
+### Clearance under the ring
+
+The table shows the minimum distance from the bottom of the ring to the top of the plate during the 100 ms hold. A positive value means the whole circumference cleared the lip. We require at least 0.5 mm. The right clip always targeted 180 µm. The left clip used the commands below at 96 nodes, 25 µs and an impedance ratio of 5.
+
+| Left insertion | A gap (mm) | B gap (mm) | A / B picker slip (µm) | A / B right slip (µm) |
+|---|---:|---:|---:|---:|
+| 180 µm | 3.170 | 2.670 | 16.28 / 16.28 | 12.42 / 12.42 |
+| 145 µm | 3.150 | 2.650 | 19.76 / 19.76 | 12.42 / 12.42 |
+| 145 µm, 50 µm outward | 3.146 | 2.646 | 20.04 / 20.04 | 12.41 / 12.41 |
+| 145 µm, 50 µm inward | 3.154 | 2.654 | 19.49 / 19.49 | 12.42 / 12.42 |
+
+The nominal ring stayed above the plate from 1040.05 ms on A and 1057.93 ms on B. The mean combined support during the hold was 9.81 mN on both plates, matching the weight of the 1 g ring. The left and right material points moved down 56.6 and 42.1 µm relative to the clips during the coordinated rise. The table measures additional slip during the stationary hold.
+
+All 30 distinct primary cases cleared the groove at ratio 5. These cover the first three placements above at five settings each. The six sweeps produced 56 rows covering 44 distinct cases including controls. All 12 repeats matched. Moving inward was a separate 25 µs probe.
+
+| Refinement | A | B | Largest change |
+|---|---:|---:|---|
+| 192 nodes or half-edge shift | 1.276% | 1.277% | Blade bend |
+| 25 to 12.5 and 6.25 µs | 0.181% | 0.181% | Picker slip as a fraction of the 100 µm limit |
+
+Across the primary cases, minimum hold clearance was 3.145 mm on A and 2.645 mm on B. Peak overlap reached 3.678 µm and the smallest corrected tool clearance was 31.61 µm. The largest hold slip was 20.22 µm. These comparisons test numerical convergence at a fixed contact setting.
+
+### What changed with the contact model
+
+With MuJoCo's elliptic friction cone, the [impedance ratio](PLAN.md#coordinated-peeling) affects how quickly a loaded contact slides. It applies to the whole scene. Tool and plate friction stayed at 0.70 and 0.45. Only the nominal 96-node placement at 25 µs was tested at all four ratios.
+
+| Ratio | A / B minimum gap (mm) | Picker slip on A / B (µm) | Outcome |
+|---:|---:|---:|---|
+| 1 | −2.700 / −3.200 | Grip lost | Invalid impact |
+| 5 | 3.170 / 2.670 | 16.28 / 16.28 | Clear |
+| 10 | 3.223 / 2.723 | 6.40 / 6.40 | Clear |
+| 20 | 3.244 / 2.744 | 2.85 / 2.85 | Clear |
+
+At the default ratio of 1 the ring rose above the plate, fell back and overlapped the floor by 38.27 µm on A and 40.67 µm on B. The limit is 5 µm. Both ten-case `peel` sweeps failed. The impact fault prevents a reliable comparison after the drop. Physical pad properties and sliding under load still need calibration.
+
+The stationary and 2.25 mm commands left both rings below the lip. At 3.25 mm, A cleared the plate by just 0.420 mm, below the 0.5 mm margin. On B, 12.4% of the ring briefly cleared the plate and none stayed clear through the hold.
+
+### Earlier setups
+
+The first setup used the handoff tools, 22.5° apart. Both clips stayed closed for a vertical stroke. As the near edge rose, the outer pads unloaded and the inner pads took the load. The opposite edge remained in the groove. The 34 mm stroke reached 110.94 µm of overlap on A and 108.13 µm on B, well over the 5 µm limit. Both runs are invalid. In the shorter 6 mm test the contact checks passed, but the clips lost continuous grip. The minimum fractions above the plate during the hold were 56.1% on A and 51.2% on B.
+
+A second attempt used two straight mounts at 79°. The A trial stopped at 0.05 ms when arm speed reached 2.70 rad/s against a 2 rad/s limit. The final setup uses a 55° right wrist and a shorter version of the offset rail. A separate native test initially injected a slip before the measurement window. Moving the test impulse into the hold fixed the test. Neither interrupted build produced peel data.
+
+### Peel recordings
+
+[Run the sweeps](docs/cloud.md#coordinated-peeling) · [GitHub release](https://github.com/xeroxandrew/o-ring/releases/tag/station-peel)
+
+Each MP4 links to the revision that generated it. The last three sweeps film the same nominal stroke per plate. Controls and refinements appear in the [measurement tables](ARTIFACTS.md#open-a-private-report).
+
+| Check | A | B |
+|---|---|---|
+| Initial picker check | [hook-a-c5a777f67884](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-a-c5a777f67884.mp4) · [cc2fb69](https://github.com/xeroxandrew/o-ring/commit/cc2fb69e6b9675f0973f15f3f4e16637c55fb8db) | [hook-b-6718f5840be6](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-b-6718f5840be6.mp4) · [946ca0e](https://github.com/xeroxandrew/o-ring/commit/946ca0ebe7a81b8580dc798d609bffe5bc0aefcf) |
+| Adjacent grips, invalid | [hook-a-9d498aad5f46](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-a-9d498aad5f46.mp4) · [46c201e](https://github.com/xeroxandrew/o-ring/commit/46c201ed8ef0c19fb6200baf64c167787feea321) | [hook-b-d826cc824c01](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-b-d826cc824c01.mp4) · [34b9dfc](https://github.com/xeroxandrew/o-ring/commit/34b9dfc7aad47b38e99bc0e098766b10c16f9079) |
+| Mirrored build, picker check | [hook-a-65189ccbed90](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-a-65189ccbed90.mp4) · [adb5a0e](https://github.com/xeroxandrew/o-ring/commit/adb5a0e28561346053bb48b45cdce2739bdef310) | [hook-b-05f5b483df3b](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-b-05f5b483df3b.mp4) · [08521f4](https://github.com/xeroxandrew/o-ring/commit/08521f4b6bca5b5eb720430f126b533128df9493) |
+| Offset build, picker check | [hook-a-305c5249d000](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-a-305c5249d000.mp4) · [13796d3](https://github.com/xeroxandrew/o-ring/commit/13796d38f1b3b2844b18420d890987ee23db90f7) | [hook-b-3541cb6d64e6](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-b-3541cb6d64e6.mp4) · [033ce15](https://github.com/xeroxandrew/o-ring/commit/033ce1537951a80953cac7e8cfe31de418cc4736) |
+| Opposed lift | [hook-a-797287543a80](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-a-797287543a80.mp4) · [c8c859c](https://github.com/xeroxandrew/o-ring/commit/c8c859cae09df539d3b2ebee9a82ebe4d91489a5) | [hook-b-2786a04073a7](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-b-2786a04073a7.mp4) · [4baa9b0](https://github.com/xeroxandrew/o-ring/commit/4baa9b0e9fd5c5dbb9a0820c0a1910e75f847180) |
+| Mesh comparison | [hook-a-3a9a75e3d186](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-a-3a9a75e3d186.mp4) · [f72b232](https://github.com/xeroxandrew/o-ring/commit/f72b232ea4ce0557eb9922c6d7af1f89718a0f46) | [hook-b-7e553c5228ca](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-b-7e553c5228ca.mp4) · [e9bd7ab](https://github.com/xeroxandrew/o-ring/commit/e9bd7abf4edaedf6881eda3045a36c6a058f2c49) |
+| Timestep comparison | [hook-a-0ead1095ce04](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-a-0ead1095ce04.mp4) · [d37a07c](https://github.com/xeroxandrew/o-ring/commit/d37a07ce768b0ba2a006963d0d592065722a9b91) | [hook-b-87d70455e079](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-b-87d70455e079.mp4) · [b1466ad](https://github.com/xeroxandrew/o-ring/commit/b1466ad27f219659a090d34ac1ec4e1525067931) |
+
 ## Receiver contact and timestep
 
 **Both plates passed the [handoff checks](PLAN.md#second-arm-capture) at 25 µs.** The receiver held the raised arc for 100 ms after the picker unloaded. Without friction the ring slipped free and peak overlap stayed below 5 µm. This resolves [#21](https://github.com/xeroxandrew/o-ring/issues/21) and [#22](https://github.com/xeroxandrew/o-ring/issues/22) in simulation. The rest of the ring stayed in the groove.

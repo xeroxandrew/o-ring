@@ -1,13 +1,13 @@
 # Artifacts
 
-[Receiver contact and timestep](https://github.com/xeroxandrew/o-ring/releases/tag/station-slip) · [Original capture](https://github.com/xeroxandrew/o-ring/releases/tag/station-capture) · [Shallow insertion](https://github.com/xeroxandrew/o-ring/releases/tag/station-depth) · [Blade compliance](https://github.com/xeroxandrew/o-ring/releases/tag/station-blades) · [Loaded rise](https://github.com/xeroxandrew/o-ring/releases/tag/station-roll) · [Side contact and lift](https://github.com/xeroxandrew/o-ring/releases/tag/station-retention) · [Mesh convergence](https://github.com/xeroxandrew/o-ring/releases/tag/station-convergence) · [Original contact sweep](https://github.com/xeroxandrew/o-ring/releases/tag/station-contact) · [Free-space inspection](https://github.com/xeroxandrew/o-ring/releases/tag/station-v2) · [All releases](https://github.com/xeroxandrew/o-ring/releases)
+[Coordinated peel](https://github.com/xeroxandrew/o-ring/releases/tag/station-peel) · [Receiver contact and timestep](https://github.com/xeroxandrew/o-ring/releases/tag/station-slip) · [Original capture](https://github.com/xeroxandrew/o-ring/releases/tag/station-capture) · [Shallow insertion](https://github.com/xeroxandrew/o-ring/releases/tag/station-depth) · [Blade compliance](https://github.com/xeroxandrew/o-ring/releases/tag/station-blades) · [Loaded rise](https://github.com/xeroxandrew/o-ring/releases/tag/station-roll) · [Side contact and lift](https://github.com/xeroxandrew/o-ring/releases/tag/station-retention) · [Mesh convergence](https://github.com/xeroxandrew/o-ring/releases/tag/station-convergence) · [Original contact sweep](https://github.com/xeroxandrew/o-ring/releases/tag/station-contact) · [Free-space inspection](https://github.com/xeroxandrew/o-ring/releases/tag/station-v2) · [All releases](https://github.com/xeroxandrew/o-ring/releases)
 
 Recordings live on GitHub Releases. Append `.mp4` to the recording name in `artifact_id`. The `video` field records the release tag, SHA-256 and byte count. The contact runs use descriptive names. Older station videos use opaque names.
 
 The [index](artifacts/manifest.jsonl) points to each recording's source. For the first five contact recordings, we checked that the published simulation, models, build files, tests and worker match the originals byte for byte. The private inventory retains each original run revision.
 
 ```powershell
-$id = 'hook-a-d1df60d41e98'
+$id = 'hook-a-797287543a80'
 .\.venv\Scripts\python.exe -B -m cloud.artifacts list
 .\.venv\Scripts\python.exe -B -m cloud.artifacts inspect $id
 ```
@@ -32,6 +32,8 @@ The [blade sweeps](STATUS.md#blade-compliance) add wrist offsets, per-blade peak
 The [depth sweeps](STATUS.md#shallow-insertion-limit) record the first offset case through the 700 ms endpoint. The CSV includes `damping_ratio`. The summary reports the largest refinement change, the number of changed retention decisions and the measured depth brackets when available.
 
 The [capture report](cloud/capture_report.py) plots the filmed case from `trajectory.csv` at 50 µs intervals. The [receiver runs](STATUS.md#receiver-recordings) film `smooth` for `slipout` and `nominal` for the other capture sweeps. Version 3 records receiver parameters in `validation.csv`. For `slipout` and the three matched controls in `capture` and `handoff`, `release.csv` records each slide's velocity, pad overlap and normal force at every solver step from 850 to 940 ms. See the [original capture series](STATUS.md#handoff-recordings) for the earlier schema.
+
+The [peel reports](cloud/peel_report.py) link to [these recordings](STATUS.md#peel-recordings). The worker saves the filmed case at 0.5 ms intervals in `trajectory.csv`. See `validation.csv` for the minimum gap, fraction clear, mean tool loads and slip during the hold. The C++ checks use every solver step. A filmed `clear` can coexist with a failed sweep when another case fails.
 
 ## Register a run
 

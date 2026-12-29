@@ -159,6 +159,25 @@ In `slipout`, vary stiffness, time constant and picker opening duration independ
 
 Require the same capture decision and less than 10% change in picker height and slip, peak bend, minimum height during transfer, receiver hold height and slip, each receiver pad load and mean upward force. Normalize force, bend and height errors to the refined value and slip error to the 100 µm allowance.
 
+### Coordinated peeling
+
+Both arms start a fresh trial with [spring clips](models/tools/blade.xml) on opposite sides of the ring. The left wrist uses 79° pitch. The right uses 55° with an 82.57 mm horizontal extension. Both use 51 N/m slides and 4000 N/m pads with a 300 µs time constant. The handoff uses a different tool mount. Switching setups requires a reset. The [C++ script](src/physics/capture.h) commands the arm servos. It never writes a ring position or attaches the ring to a tool.
+
+| Time (ms) | Command |
+|---|---|
+| 0–480 | Seat both clips. Target 180 µm below the centerline. Vary the left clip alone for placement tests. |
+| 480–850 | Lift the left clip 1.5 mm in 120 ms. Measure its first 100 ms hold. Keep the opposite side seated. |
+| 850–1250 | Raise both clips to a total 6 mm above their seated poses. The right clip catches up as the left continues. |
+| 1250–1350 | Hold still. Track the same material point at each clip and measure slip, loads and clearance. |
+
+The [clearance test](src/physics/peel.h) intersects each edge of the loop with a plane one tube radius above the plate. It counts the fraction of the original circumference above that plane, interpolating where an edge crosses it. The signed gap is the lowest point of the whole tube relative to the plate top. The 0.5 mm margin must hold at every solver step for the final 100 ms. A temporary lift or partial peel cannot pass.
+
+Keep the handoff limits on strain, overlap, tracking, blade bend, slide travel and corrected tool clearance. Check for contact on both pads of each clip, at least 10 ms of shared load before the second lift, continuous grip during the peel, positive combined mean support and no more than 100 µm of downward slip relative to either wrist during the final hold. Also check the initial picker hold against its original limits.
+
+Use 6 mm at a ratio of 5 for the primary trials. Vary the stroke and the [frictional impedance ratio](https://mujoco.readthedocs.io/en/stable/XMLreference.html#option-impratio) in separate controls. The elliptic solver can allow slow sliding under load. Increasing the ratio stiffens the tangential response. Both friction coefficients stay fixed. Treat any dependence on this setting as a simulation limitation.
+
+Repeat the target, shallow and shallow outward placements with 192 nodes and with a half-edge shift at 25 µs. At 96 nodes compare 25, 12.5 and 6.25 µs, including the last halving. Require clearance in each trial and less than 10% change. Normalize time to the 400 ms stroke, force to the 9.81 mN ring weight, slip to the 100 µm allowance, and height, gap and bend to the refined values.
+
 ## Planned extraction trial
 
 Reset from a recorded seed and let the ring settle. Move the left tool into the groove, lift and hold for a fixed interval. Measure slip. Close the right gripper on the loop, transfer tension gradually and peel the remaining circumference free. Release over the tray. Withdraw the tools, inspect the groove and compare the decision with simulator truth. Bound retries and flag uncertain cases for human review.

@@ -4,21 +4,21 @@
   <a href="PLAN.md">Experiment</a> · <a href="STATUS.md">Results</a> · <a href="docs/cloud.md">Run on Modal</a> · <a href="ARTIFACTS.md">Replays</a> · <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-Can two YAM arms pass a recessed O-ring from one tool to the other? This repo tests the mechanics in MuJoCo before comparing scripted control with π0.5.
+Can two YAM arms remove a recessed O-ring? This repo tests the mechanics in MuJoCo before comparing scripted control with π0.5.
 
-Start with the [C++20 handoff](src/simulation/capture.cpp). It drives [both arms](src/robotics/contact.h) against a [closed elastic ring](src/physics/fixture.cpp), measures the [four pad forces](src/physics/extraction.h) separately and [renders four views](src/rendering/contact.h). Python assembles the XML, launches the build on Modal and writes the report.
+Start with the [C++20 simulation](src/simulation/capture.cpp). It drives [both arms](src/robotics/contact.h) against a [closed elastic ring](src/physics/fixture.cpp), measures the [four pad forces](src/physics/extraction.h) separately and [renders four views](src/rendering/contact.h). Python assembles the XML, launches the build on Modal and writes the report.
 
 ![Cross sections of the two development grooves, drawn to scale](docs/groove.svg)
 
 Both grooves are 4 mm wide. Cut the second groove half a millimeter deeper and the hook has 60% less rubber above the surface.
 
-Both arms passed the handoff on plates A and B at 180 µm and 145 µm insertion. The second arm held the raised arc for 100 ms. Without friction on the receiving pads, the ring slipped back into the groove. The rest of the seal stayed seated. [Measurements and limits](STATUS.md#receiver-contact-and-timestep).
+Two clips on opposite sides lifted the entire ring and held it clear of both plates for 100 ms. The result depends on how the solver handles sliding. At the default setting the ring fell back into the groove, so both control sweeps failed. [Measurements and limits](STATUS.md#coordinated-peeling).
 
-[A · handoff](https://github.com/xeroxandrew/o-ring/releases/download/station-slip/hook-a-5660adc8b209.mp4) · [B · handoff](https://github.com/xeroxandrew/o-ring/releases/download/station-slip/hook-b-3dab6806b291.mp4) · [A · slip-out](https://github.com/xeroxandrew/o-ring/releases/download/station-slip/hook-a-d1df60d41e98.mp4) · [B · slip-out](https://github.com/xeroxandrew/o-ring/releases/download/station-slip/hook-b-6ef81664f3c4.mp4) · [All recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-slip)
+[A · peel](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-a-797287543a80.mp4) · [B · peel](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-b-2786a04073a7.mp4) · [A · failed lift](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-a-9d498aad5f46.mp4) · [B · failed lift](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-b-d826cc824c01.mp4) · [All recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-peel)
 
 ## Run the station
 
-Follow the [capture instructions](docs/cloud.md#second-arm-capture) to reproduce the full comparison. For the earlier press and slide test, use a draft release and run the following command.
+Follow the [peel instructions](docs/cloud.md#coordinated-peeling) to reproduce the full comparison. For the earlier press and slide test, use a draft release and run the following command.
 
 ```sh
 python -m cloud.launch run contact --plate A --tool hook --video-draft station-example

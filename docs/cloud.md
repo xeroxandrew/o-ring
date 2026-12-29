@@ -39,7 +39,7 @@ After each run, check usage as it settles.
 
 The first launch records a private volume name in `.private/volume.txt`. Keep that file and the same Modal workspace and environment. A verified run updates [the public index](../artifacts/manifest.jsonl) locally. Review the diff before committing.
 
-Review and commit the updated index before launching another run. Each experiment uses one worker, 8 GiB RAM, no GPU and no configured retries. Blade seating, the four shallow insertion sweeps and all five second-arm tests request eight CPU cores. Other runs request two. Allow 120 s for startup and 2 s for scale-down. Execution is limited to 600 s for second-arm tests and 300 s otherwise. Image builds, platform restarts and storage can add usage.
+Review and commit the updated index before launching another run. Each experiment uses one worker, 8 GiB RAM, no GPU and no configured retries. Blade seating, the four shallow insertion sweeps and all eight two-arm tests request eight CPU cores. Other runs request two. Allow 120 s for startup and 2 s for scale-down. Execution is limited to 600 s for handoff and peel tests and 300 s otherwise. Image builds, platform restarts and storage can add usage.
 
 ### Side contact and lift
 
@@ -137,13 +137,28 @@ Read `summary.json` for the filmed `outcome`, numerical checks (`passed`) and [t
 
 Inspect `faults`, `rigid_pair`, `peak_surface`, `peak_ms` and `captured` in `validation.csv`. The seven alternative settings in `slipout` retain their fault flags and do not count toward qualification. Load and release times mark the start of the final uninterrupted state. A value of −1 means that state did not persist. Check both pads in [the release trace](../ARTIFACTS.md#open-a-private-report) for initial contact and loss of grip.
 
+### Coordinated peeling
+
+Use the `extraction` phase. Create a new recording draft, then run `bend` for A and B on the same source. Run each command separately. Check the results and commit each new recording entry before continuing.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run peel --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run peel --plate B --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run peelmesh --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run peelmesh --plate B --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run peeltime --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run peeltime --plate B --tool hook --video-draft $tag
+```
+
+The [script](../PLAN.md#coordinated-peeling) uses opposite sides of the groove. `peel` tests placements, stroke length and frictional impedance. `peelmesh` checks mesh density and alignment. `peeltime` checks timestep sensitivity. Each worker films and replays the nominal case at 96 nodes and 25 µs. Check `passed` for numerical validity, `qualified` for the sweep and `outcome` for the filmed stroke. A null `max_change` means no refinement was requested or the comparison lacked a successful pair.
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for inspection or press tests, `extraction` for side contact, lift, seating or handoff, or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for side contact, lift, seating, handoff or peeling, or `reference` for the sphere drop |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |
 | `allocation`, `lifetime_limit`, `verified_credit` | Approved amount, lifetime ceiling and eligible credit at baseline |
