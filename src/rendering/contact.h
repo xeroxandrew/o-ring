@@ -140,6 +140,20 @@ class ContactViews {
     write(outputPPM);
   }
 
+  void save_capture(const mjModel* m, mjData* d, const std::filesystem::path& output,
+                    const std::string& plate, double t, double left, double right,
+                    double height, double slip) {
+    const char* phase=t<.45?"INSERT":t<.48?"SEAT":t<.60?"LIFT":t<.70?"PICKER HOLD":
+                      t<.80?"APPROACH":t<.85?"CLOSE":t<1?"RELEASE":"RECEIVER HOLD";
+    frame(m, d, plate, "Second arm  /  Plate "+plate, t, phase, right>1e-7);
+    metric(0, "Picker normal", left*1000, "mN");
+    metric(1, "Receiver normal", right*1000, "mN");
+    metric(2, "Lift at receiver", height*1e6, "um");
+    if (t<1) metric(3, "Receiver slip", "Awaiting hold");
+    else metric(3, "Receiver slip", slip*1e6, "um");
+    write(output);
+  }
+
  private:
   void frame(const mjModel* m, mjData* d, const std::string& plate, const std::string& title,
              double time_s, const std::string& status, bool loaded) {

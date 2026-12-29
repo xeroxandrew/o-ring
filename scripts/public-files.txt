@@ -12,6 +12,7 @@ STATUS.md
 artifacts/manifest.jsonl
 cloud/__init__.py
 cloud/artifacts.py
+cloud/capture_report.py
 cloud/contact_report.py
 cloud/extraction_report.py
 cloud/fixture.py
@@ -37,6 +38,7 @@ scripts/install-scanner.ps1
 scripts/public-files.txt
 scripts/publication.py
 src/physics/blade.h
+src/physics/capture.h
 src/physics/clearance.h
 src/physics/extraction.h
 src/physics/fixture.cpp
@@ -51,12 +53,14 @@ src/rendering/contact.h
 src/robotics/arms.h
 src/robotics/contact.h
 src/robotics/roll.h
+src/simulation/capture.cpp
 src/simulation/contact.cpp
 src/simulation/extraction.cpp
 src/simulation/reference.cpp
 src/simulation/station.cpp
 tests/reference.cmake
 tests/test_artifacts.py
+tests/test_capture_report.py
 tests/test_contact_report.py
 tests/test_extraction_report.py
 tests/test_fixture.py

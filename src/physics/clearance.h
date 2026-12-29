@@ -157,12 +157,12 @@ struct Clearance {
   std::vector<clearance::Box> boxes;
   int site,tip_geom;
 
-  explicit Clearance(const mjModel* m) {
-    const int body=mj_name2id(m,mjOBJ_BODY,"left_tool");
-    const int terminal=mj_name2id(m,mjOBJ_GEOM,"left_terminal");
+  explicit Clearance(const mjModel* m,const std::string& prefix="left_") {
+    const int body=mj_name2id(m,mjOBJ_BODY,(prefix+"tool").c_str());
+    const int terminal=mj_name2id(m,mjOBJ_GEOM,(prefix+"terminal").c_str());
     const int island=mj_name2id(m,mjOBJ_GEOM,"island");
     const int floor=mj_name2id(m,mjOBJ_GEOM,"groove_floor");
-    site=mj_name2id(m,mjOBJ_SITE,"left_tool_tip");
+    site=mj_name2id(m,mjOBJ_SITE,(prefix+"tool_tip").c_str());
     if (body<0 || terminal<0 || island<0 || floor<0 || site<0)
       throw std::runtime_error("Missing tool or plate geometry");
     plate={m->geom_pos[3*floor+2]+m->geom_size[3*floor+2],

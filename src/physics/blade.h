@@ -7,6 +7,17 @@
 #include <string_view>
 
 namespace oring::extraction {
+// Integrate the quintic velocity ramps analytically. Constant speed
+// through first touch avoids the original peak speed at mid insertion.
+inline double insertion_fraction(double t,double finish) {
+  constexpr double brake=.020;
+  const double span=finish-.005,u=std::clamp(t-.005,0.,span);
+  auto area=[](double x){return x*x*x*x*(2.5+x*(-3+x));};
+  if (u<brake) return brake*area(u/brake)/(span-brake);
+  if (u>span-brake) return 1-brake*area((span-u)/brake)/(span-brake);
+  return (u-brake/2)/(span-brake);
+}
+
 struct Setting {
   double radial=0,tangent=0,depth=0,pitch=0,young=200,ratio=1;
   bool operator==(const Setting&) const = default;

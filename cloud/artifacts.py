@@ -100,10 +100,21 @@ _THRESHOLD = {
     "name": "YAM retention threshold",
     "description": "Check retention near the shallow seating limit.",
 }
+_CAPTURE = {
+    **_LINKED,
+    "name": "YAM second-arm capture",
+    "description": "Test receiver positioning, shared loads and retention after release.",
+}
+_HANDOFF = {
+    **_LINKED,
+    "name": "YAM handoff refinement",
+    "description": "Check handoff sensitivity to mesh density, alignment and timestep.",
+}
 _RECORDINGS = {"contact": _CONTACT, "flank": _FLANK, "lift": _LIFT, "replay": _REPLAY,
                "seat": _SEAT, "clasp": _CLASP, "bend": _BEND,
                "tolerance": _TOLERANCE, "margin": _MARGIN,
-               "depth": _DEPTH, "refine": _REFINE, "damping": _DAMPING, "threshold": _THRESHOLD}
+               "depth": _DEPTH, "refine": _REFINE, "damping": _DAMPING, "threshold": _THRESHOLD,
+               "capture": _CAPTURE, "handoff": _HANDOFF}
 MEMBERS = sorted(_STATION_FILES | _CONTACT_FILES | {"views.mp4"})
 
 

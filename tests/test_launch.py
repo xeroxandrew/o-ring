@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from cloud import artifacts, launch
-from cloud.trials import SHALLOW
+from cloud.trials import CAPTURE, SHALLOW
 
 
 class LaunchTests(unittest.TestCase):
@@ -34,7 +34,7 @@ class LaunchTests(unittest.TestCase):
     def test_estimate_matches_parallel_worker(self):
         cfg = dict(self.cfg, phase="extraction")
         self.assertEqual(launch.estimate(cfg), (1920, 6802))
-        for experiment in ("bend", "depth", "refine", "damping", "threshold"):
+        for experiment in ("bend", "depth", "refine", "damping", "threshold", "capture", "handoff"):
             with self.subTest(experiment=experiment):
                 self.assertEqual(launch.estimate(cfg, experiment), (1920, 6802))
                 with self.assertRaisesRegex(launch.Blocked, "Reservation below"):
@@ -50,7 +50,7 @@ class LaunchTests(unittest.TestCase):
         for method in ("apt_install", "run_commands", "add_local_file", "env"):
             getattr(image, method).return_value = image
         with patch.dict("sys.modules", {"modal": sdk}):
-            for name in ("bend", "margin", *SHALLOW):
+            for name in ("bend", "margin", *SHALLOW, *CAPTURE):
                 with self.subTest(experiment=name):
                     app, _ = make_job("example", name)
                     limits = app.function.call_args.kwargs
@@ -121,6 +121,22 @@ class LaunchTests(unittest.TestCase):
             self.assertIn((96, 6.25, mode), runs["damping"])
             self.assertIn((96, 12.5, "out_" + mode), runs["damping"])
 
+    def test_capture_recordings_and_handoff_controls(self):
+        from cloud.trials import extraction_cases
+        for experiment in ("capture", "handoff"):
+            with self.subTest(experiment=experiment):
+                cases = extraction_cases(experiment, "hook")
+                self.assertEqual(cases[0], (96, 50, "nominal"))
+                self.assertEqual(len(cases), len(set(cases)))
+                for mode in ("limit", "edge", "open", "smooth"):
+                    self.assertIn((96, 50, mode), cases)
+        handoff = extraction_cases("handoff", "hook")
+        for mode in ("nominal", "limit", "edge"):
+            for nodes, step in ((192, 50), (96, 25), (96, 12.5), (96, 6.25)):
+                self.assertIn((nodes, step, mode), handoff)
+        for mode in ("half", "limit_half"):
+            self.assertIn((96, 50, mode), handoff)
+
     @patch("cloud.launch.draft_id")
     def test_extraction_requires_separate_allocation_and_supported_geometry(self, draft):
         for phase, experiment, plate, tool in (
@@ -137,7 +153,7 @@ class LaunchTests(unittest.TestCase):
         ):
             with self.subTest(experiment=experiment, phase=phase, plate=plate), self.assertRaises(launch.Blocked):
                 launch.launch(dict(self.cfg, phase=phase), experiment, plate, tool, "station-example")
-        for experiment in SHALLOW:
+        for experiment in (*SHALLOW, *CAPTURE):
             for phase, plate, tool in (("station", "A", "hook"), ("extraction", "C", "hook"),
                                        ("extraction", "B", "probe")):
                 with self.subTest(experiment=experiment, phase=phase, plate=plate), self.assertRaises(launch.Blocked):
@@ -148,24 +164,31 @@ class LaunchTests(unittest.TestCase):
     @patch("cloud.launch.current_source", return_value="a"*40)
     @patch("cloud.launch.draft_id", return_value=42)
     @patch("cloud.gate.check_flanks", side_effect=ValueError("private detail"))
-    def test_positioning_requires_bend_before_reservation(self, gate, draft, source, usage):
-        for experiment in ("tolerance", "margin", *SHALLOW):
-            with self.subTest(experiment=experiment), self.assertRaisesRegex(launch.Blocked, "qualified bend"):
-                launch.launch(dict(self.cfg, phase="extraction"), experiment, "B", "hook", "station-example")
-            gate.assert_called_once_with(source.return_value, "bend")
-            gate.reset_mock()
+    def test_positioning_and_capture_require_bend_before_reservation(self, gate, draft, source, usage):
+        for experiment in ("tolerance", "margin", *SHALLOW, *CAPTURE):
+            for plate in ("A", "B"):
+                with self.subTest(experiment=experiment, plate=plate), self.assertRaisesRegex(
+                        launch.Blocked, "qualified bend"):
+                    launch.launch(dict(self.cfg, phase="extraction"), experiment, plate, "hook", "station-example")
+                gate.assert_called_once_with(source.return_value, "bend")
+                gate.reset_mock()
         usage.assert_not_called()
 
     def test_blade_trials_require_linked_recordings(self):
         with tempfile.TemporaryDirectory() as root:
             video = dict(tag="station-blades", sha256="a"*64, size_bytes=321)
-            for experiment in ("bend", "tolerance", "margin", *SHALLOW):
+            for experiment in ("bend", "tolerance", "margin", *SHALLOW, *CAPTURE):
                 with self.subTest(experiment=experiment):
                     key = artifacts.new_id()
                     path = Path(root) / key
                     path.mkdir()
                     for name in artifacts._STATION_FILES:
                         (path / name).write_bytes(b"test")
+                    movie = path / "views.mp4"
+                    movie.write_bytes(b"test")
+                    with self.assertRaisesRegex(ValueError, "Unexpected or missing station files"):
+                        artifacts.register(root, key, "a"*40, dict(experiment=experiment, video=video))
+                    movie.unlink()
                     with self.assertRaisesRegex(ValueError, "Missing release video"):
                         artifacts.register(root, key, "a"*40, dict(experiment=experiment))
                     bundle = artifacts.register(root, key, "a"*40, dict(experiment=experiment, video=video))

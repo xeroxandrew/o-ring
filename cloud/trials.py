@@ -1,6 +1,7 @@
 """Native extraction cases as (nodes, step in microseconds, case)."""
 
 SHALLOW = ("depth", "refine", "damping", "threshold")
+CAPTURE = ("capture", "handoff")
 
 
 def _shallow_cases(experiment):
@@ -24,6 +25,13 @@ def _shallow_cases(experiment):
 
 
 def extraction_cases(experiment, tool):
+    if experiment == "capture":
+        return [(96, 50, name) for name in
+                ("nominal", "limit", "edge", "open", "smooth", "lower", "higher", "inward")]
+    if experiment == "handoff":
+        return ([(n, dt, name) for name in ("nominal", "limit", "edge")
+                 for n, dt in ((96, 50), (192, 50), (96, 25), (96, 12.5), (96, 6.25))]
+                + [(96, 50, name) for name in ("half", "limit_half", "open", "smooth")])
     if experiment in SHALLOW:
         return _shallow_cases(experiment)
     # The first row is the recorded stroke. Change one variable per comparison.

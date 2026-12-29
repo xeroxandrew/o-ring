@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from cloud.trials import SHALLOW, extraction_cases
+from cloud.trials import CAPTURE, SHALLOW, extraction_cases
 
 
 SOURCES = (
@@ -26,23 +26,26 @@ STATION = (
     "src/physics/clearance.h", "src/robotics/roll.h",
     "src/physics/blade.h", "src/physics/shallow.h", "cloud/trials.py", "models/tools/blade.xml",
     "cloud/extraction_report.py", "models/tools/pads.xml", "models/tools/clip.xml",
+    "src/simulation/capture.cpp", "src/physics/capture.h", "cloud/capture_report.py",
 )
 
 
 def worker_cores(experiment):
-    return 8 if experiment in ("bend", *SHALLOW) else 2
+    return 8 if experiment in ("bend", *SHALLOW, *CAPTURE) else 2
 
 
 def make_job(volume_name: str, experiment: str):
     import modal
 
     cores = worker_cores(experiment)
-    blades = experiment in ("bend", "tolerance", "margin", *SHALLOW)
+    capture = experiment in CAPTURE
+    blades = capture or experiment in ("bend", "tolerance", "margin", *SHALLOW)
     extraction = blades or experiment in {"flank", "lift", "replay", "seat", "clasp"}
     if not extraction and experiment not in {"reference", "station", "contact"}:
         raise ValueError("Unknown experiment")
     contact = experiment == "contact"
-    trials = {tool: extraction_cases(experiment, tool) for tool in ("hook", "probe")} if extraction else {}
+    tools = ("hook",) if blades else ("hook", "probe")
+    trials = {tool: extraction_cases(experiment, tool) for tool in tools} if extraction else {}
     station = experiment != "reference"
     version = "4.2.0"
     digest = "dcee29be206ff8a6505e976c92276943eefc5b7dc74a5ff3cd2522ef03df3152"
@@ -157,7 +160,7 @@ def make_job(volume_name: str, experiment: str):
                 from concurrent.futures import ThreadPoolExecutor
                 from cloud.scene import make_station
 
-                program = build / "oring_extraction"
+                program = build / ("oring_capture" if capture else "oring_extraction")
 
                 class CaseFailure(Exception):
                     pass
@@ -172,10 +175,10 @@ def make_job(volume_name: str, experiment: str):
                         if blades:
                             work.mkdir()
                         execute(build / "oring_fixture", plate, str(nodes), f"{dt}e-6", ring,
-                                *(["half"] if mode == "half" else []), cwd=work)
+                                *(["half"] if mode in ("half", "limit_half") else []), cwd=work)
                         make_station(Path("/opt/yam"), scene, ring, tool=tool,
                                      pads=(tool == "hook" and not passive), clip=passive,
-                                     flexible=blades and mode != "rigid")
+                                     flexible=blades and mode != "rigid", capture=capture)
                         step = f"{experiment}-{mode}-{nodes}-{dt}"
                         if output != run:
                             # The native append path requires an existing file.
@@ -238,7 +241,7 @@ def make_job(volume_name: str, experiment: str):
                 encode = ("ffmpeg", "-v", "error", "-nostdin")
                 execute(*encode, "-framerate", "20", "-i", frames / "%d.ppm", "-an", "-c:v",
                         "libx264", "-threads", "2", "-crf", "17", "-pix_fmt", "yuv420p",
-                        *(["-vf", "tpad=stop_mode=clone:stop=19"] if experiment in SHALLOW else []),
+                        *(["-vf", "tpad=stop_mode=clone:stop=19"] if capture or experiment in SHALLOW else []),
                         "-movflags", "+faststart", build / "views.mp4")
                 execute(*encode, "-i", frames / ("29.ppm" if experiment == "station" else "17.ppm"),
                         "-q:v", "2", run / "preview.jpg")
@@ -260,7 +263,10 @@ def make_job(volume_name: str, experiment: str):
                     from cloud.contact_report import render_report
                     test_contact(build, run)
                 elif extraction:
-                    from cloud.extraction_report import render_report
+                    if capture:
+                        from cloud.capture_report import render_report
+                    else:
+                        from cloud.extraction_report import render_report
                     test_extraction(build, run)
                 elif station:
                     from cloud.station_report import render_report
@@ -319,6 +325,8 @@ def make_job(volume_name: str, experiment: str):
                     if extraction:
                         model = "blade" if blades else "clip" if passive else "pads" if tool == "hook" else "probe"
                         config["tool_model"] = f"models/tools/{model}.xml"
+                        if capture:
+                            config["receiver_model"] = config["tool_model"]
                         if any(mode == "rigid" for _, _, mode in cases):
                             config["rigid_control"] = "models/tools/clip.xml"
                         config["cases"] = [dict(nodes=n, timestep_us=dt, mode=mode) for n, dt, mode in cases]

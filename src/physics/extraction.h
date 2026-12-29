@@ -17,7 +17,7 @@ struct Load {
 // A solver contact is a candidate between a ring segment and one rigid
 // surface. Only candidates on the same pad share a spring and damper.
 class Pads {
-  int body, plate, tip, heel;
+  int body, plate, tip, heel, center;
   bool smooth;
   const mjModel* model;
   std::array<int,2> hinge{-1,-1};
@@ -28,11 +28,12 @@ class Pads {
     return c.flex[1]==0 ? 1 : c.flex[0]==0 ? 0 : -1;
   }
  public:
-  Pads(mjModel* m, bool hook, bool frictionless, bool clip)
-      : body(mj_name2id(m,mjOBJ_BODY,"left_tool")),
+  Pads(mjModel* m, bool hook, bool frictionless, bool clip,const std::string& prefix="left_")
+      : body(mj_name2id(m,mjOBJ_BODY,(prefix+"tool").c_str())),
         plate(mj_name2id(m,mjOBJ_BODY,"plate")),
-        tip(mj_name2id(m,mjOBJ_GEOM,"left_terminal")),
-        heel(mj_name2id(m,mjOBJ_GEOM,"left_heel")),
+        tip(mj_name2id(m,mjOBJ_GEOM,(prefix+"terminal").c_str())),
+        heel(mj_name2id(m,mjOBJ_GEOM,(prefix+"heel").c_str())),
+        center(mj_name2id(m,mjOBJ_SITE,(prefix+"tool_tip").c_str())),
         smooth(frictionless), model(m), reaction(m->nv), projected(m->nv) {
     if (body<=0 || plate<=0 || tip<0 || hook!=(heel>=0))
       throw std::runtime_error("Expected separate working surfaces");
@@ -42,9 +43,9 @@ class Pads {
         std::abs(mju_dist3(m->geom_pos+3*tip,m->geom_pos+3*heel)-.002)>1e-10))
       throw std::runtime_error("Invalid fixed hook");
     for (int i=0;i<6;++i) {
-      const auto name="left_joint"+std::to_string(i+1);
+      const auto name=prefix+"joint"+std::to_string(i+1);
       const int j=mj_name2id(m,mjOBJ_JOINT,name.c_str());
-      if (j<0) throw std::runtime_error("Missing picker joint");
+      if (j<0) throw std::runtime_error("Missing arm joint");
       joints.push_back(m->jnt_dofadr[j]);
     }
     patch::configure(m,body,smooth);
@@ -88,8 +89,18 @@ class Pads {
     }
   }
 
-  Load measure(const mjModel* m, mjData* d) {
+  Load measure(const mjModel* m, mjData* d,const Pads* other=nullptr) {
     Load load;
+    double inward_x=1,inward_y=0;  // The single picker works at the -X meridian.
+    if (other) {
+      if (model!=m || other->model!=m || other->body==body || center<0 || heel<0 || other->heel<0)
+        throw std::runtime_error("Expected two independent pad pairs");
+      const auto* p=d->site_xpos+3*center;
+      const double radius=std::hypot(p[0],p[1]);
+      if (!(radius>0)) throw std::runtime_error("Undefined clip meridian");
+      inward_x=-p[0]/radius;
+      inward_y=-p[1]/radius;
+    }
     bool check=false;
     for (int i=0; i<d->ncon; ++i) {
       const auto& c=d->contact[i];
@@ -101,6 +112,9 @@ class Pads {
       const int geom=c.geom[1-side];
       if (geom<0) throw std::runtime_error("Unexpected self-contact");
       if (m->geom_bodyid[geom]==plate) continue;
+      // Each clip projects only its own pad rows. Overlap and rigid strikes
+      // remain global, as does contact on either clip outside its two pads.
+      if (other && (geom==other->tip || geom==other->heel)) continue;
       if (geom!=tip && geom!=heel) { load.other=true; continue; }
 
       mjtNum f[6]{}, world[3]{};
@@ -114,7 +128,7 @@ class Pads {
       // Frame axes are rows. Positive force acts on the second object.
       mju_mulMatTVec3(world,c.frame,f);
       if (side==0) mju_scl3(world,world,-1);
-      load.radial+=world[0];  // +X points inward at the station's -X meridian.
+      load.radial+=inward_x*world[0]+inward_y*world[1];
       load.vertical+=world[2];
       if (!check) {
         rows.assign(d->nefc,0);

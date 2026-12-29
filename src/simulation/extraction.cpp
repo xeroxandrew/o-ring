@@ -39,17 +39,6 @@ struct Trial {
   double duration() const { return delay()+(lift() ? .4 : .26); }
 };
 
-// Integrate the quintic velocity ramps analytically. Constant speed
-// through first touch avoids the original peak speed at mid insertion.
-double insertion_fraction(double t,double finish) {
-  constexpr double brake=.020;
-  const double span=finish-.005,u=std::clamp(t-.005,0.,span);
-  auto area=[](double x){return x*x*x*x*(2.5+x*(-3+x));};
-  if (u<brake) return brake*area(u/brake)/(span-brake);
-  if (u>span-brake) return 1-brake*area((span-u)/brake)/(span-brake);
-  return (u-brake/2)/(span-brake);
-}
-
 // A spherical pad meets the unloaded torus at a specified bearing.
 struct Stroke {
   const Trial& run;

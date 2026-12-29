@@ -1,0 +1,145 @@
+#pragma once
+#include "extraction.h"
+#include <sstream>
+#include <iomanip>
+
+namespace oring::capture {
+using namespace extraction;
+constexpr double radius=.01426, section=.001765, end=1.1;
+constexpr double angle=std::numbers::pi/8;
+
+struct Trial {
+  std::string plate, experiment, mode;
+  int nodes;
+  double dt;
+  bool half() const { return mode=="half" || mode=="limit_half"; }
+  int shallow() const {
+    return mode=="limit" || mode=="limit_half" || mode=="edge" || mode=="inward" ? 35 : 0;
+  }
+  int radial() const { return mode=="edge"?50:mode=="inward"?-50:0; }
+  int target() const {
+    return mode=="open"?3100:mode=="lower"?600:mode=="higher"?1000:800;
+  }
+};
+
+inline double ramp(double t,double begin,double finish) {
+  const double u=std::clamp((t-begin)/(finish-begin),0.,1.);
+  return u*u*u*(10+u*(-15+6*u));
+}
+
+struct Script {
+  Trial run;
+  double center;
+  // ContactDrive tracks the bottom of the left pad and the right midpoint.
+  std::array<double,3> picker(double t) const {
+    const double depth=.00134*insertion_fraction(t,.45);
+    const double lift=.0015*ramp(t,.48,.60)+.0017*ramp(t,.90,1.);
+    const double x=-radius-run.radial()*1e-6*(1-ramp(t,.85,.89));
+    return {x,0,center+.00116-.000070-depth+lift+run.shallow()*1e-6};
+  }
+  std::array<double,3> receiver(double t) const {
+    const double z=std::lerp(.0031,run.target()*1e-6,ramp(t,.70,.80));
+    return {-radius*std::cos(angle),radius*std::sin(angle),center+z+.00035*ramp(t,.88,.99)};
+  }
+  // External opening forces in N. Zero drive leaves passive spring closure.
+  double opening(double t,bool right) const {
+    if (!right) return 51*.000310*ramp(t,.85,.89);
+    return 51*.000304*ramp(t,.04,.10)*(run.mode=="open"?1:1-ramp(t,.80,.83));
+  }
+};
+
+constexpr auto columns="plate,tool,experiment,case,nodes,dt_s,shallow_um,radial_um,target_um,"
+    "picker_hold_m,picker_slip_m,receiver_start_m,receiver_radius_m,left_release_ms,right_load_ms,"
+    "shared_ms,right_outer_n,right_inner_n,right_up_n,left_residual_n,held_m,slip_m,left_gap_m,"
+    "right_gap_m,overlap_m,tracking_m,strain,bend_m,plate_steps,rigid_pair,faults,valid,captured";
+
+struct Result {
+  Trial run;
+  double picker_hold=1,picker_slip=0,start=0,radius_at_start=0,release=-1,load=-1,shared=0;
+  double outer=0,inner=0,up=0,residual=0,held=1,slip=0;
+  double left_gap=0,right_gap=0,overlap=0,tracking=0,strain=0,bend=0;
+  int strikes=0;
+  std::string pair="none";
+  int faults=0;
+
+  bool captured() const {
+    return !faults && picker_hold>=retention && picker_slip<=.0001 && start>=retention &&
+           load>=700-1e-8 && shared>=10-1e-8 && release>=850-1e-8 && release<=1000+1e-8 &&
+           load+shared<=release+1e-8 && std::min(outer,inner)>=.0005 && up>0 &&
+           residual<loaded && held>=retention && slip<=.0001;
+  }
+  std::string row() const {
+    std::ostringstream out;
+    out<<std::setprecision(17)<<run.plate<<",hook,"<<run.experiment<<','<<run.mode<<','<<run.nodes
+       <<','<<run.dt<<','<<run.shallow()<<','<<run.radial()<<','<<run.target()<<','<<picker_hold
+       <<','<<picker_slip<<','<<start<<','<<radius_at_start<<','<<release<<','<<load<<','<<shared
+       <<','<<outer<<','<<inner<<','<<up<<','<<residual<<','<<held<<','<<slip<<','<<left_gap
+       <<','<<right_gap<<','<<overlap<<','<<tracking<<','<<strain<<','<<bend<<','<<strikes
+       <<','<<pair<<','<<faults<<','<<(!faults)<<','<<captured()<<'\n';
+    return out.str();
+  }
+};
+
+// A single interruption invalidates the continuous interval. Measure slip
+// against each wrist at the start of its respective stationary hold.
+struct Transfer {
+  Result r;
+  double left_zero=0,right_zero=0;
+  bool continuous=true;
+  int samples=0;
+  void sample(double t,const Load& l,const Load& right,double left_z,double right_z,
+              double arc,double local,double radial) {
+    const bool picker=std::min(l.tip,l.heel)>loaded;
+    const bool receiver=std::min(right.tip,right.heel)>loaded;
+    const double ms=t*1000;
+    constexpr double eps=1e-9;
+    if (t<.70-eps || r.run.mode=="open") {
+      if (right.normal()>loaded) r.faults|=512;
+    }
+    if (t>=.45-eps && t<.48-eps && !picker) r.faults|=256;
+    if (t>=.48-eps && t<=.85+eps) continuous&=picker;
+    if (t>=.60-eps && t<=.70+eps) {
+      if (std::abs(t-.60)<eps) left_zero=arc-left_z;
+      r.picker_hold=std::min(r.picker_hold,arc);
+      r.picker_slip=std::max(r.picker_slip,left_zero-(arc-left_z));
+    }
+    if (std::abs(t-.70)<eps) { r.start=local; r.radius_at_start=radial; }
+    if (receiver && r.load<0) r.load=ms;
+    if (!receiver) { r.load=-1; r.shared=0; }
+    if (std::abs(t-.85)<eps && continuous && receiver) r.shared=ms-r.load;
+    if (t>=.85-eps) {
+      if (l.normal()>=loaded) r.release=-1;
+      else if (r.release<0) r.release=ms;
+    }
+    if (t>=1.-eps) {
+      if (!samples) right_zero=local-right_z;
+      ++samples;
+      r.outer+=right.tip;
+      r.inner+=right.heel;
+      r.up+=right.vertical;
+      r.residual=std::max(r.residual,l.normal());
+      r.held=std::min(r.held,local);
+      r.slip=std::max(r.slip,right_zero-(local-right_z));
+    }
+  }
+  void finish() {
+    if (samples!=1+std::lround(.1/r.run.dt)) throw std::runtime_error("Incomplete receiving hold");
+    r.outer/=samples;
+    r.inner/=samples;
+    r.up/=samples;
+    if (r.strikes || r.pair!="none") r.faults|=4;
+    if (!(std::min(r.left_gap,r.right_gap)>0)) r.faults|=8;
+    if (r.overlap>=5e-6) r.faults|=16;
+    if (r.strain>=.05) r.faults|=32;
+    if (r.tracking>=.00015) r.faults|=64;
+    if (r.bend>=.035*Beam::arm) r.faults|=128;
+  }
+};
+
+inline double change(const Result& a,const Result& b) {
+  if (!a.captured() || !b.captured()) return INFINITY;
+  auto relative=[](double x,double reference){return std::abs(x/reference-1);};
+  return std::max({relative(a.held,b.held),relative(a.outer,b.outer),relative(a.inner,b.inner),
+                   relative(a.up,b.up),std::abs(a.slip-b.slip)/.0001});
+}
+}  // namespace oring::capture

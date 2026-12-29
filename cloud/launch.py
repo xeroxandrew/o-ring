@@ -16,7 +16,7 @@ import tempfile
 import warnings
 
 from cloud import artifacts
-from cloud.trials import SHALLOW
+from cloud.trials import CAPTURE, SHALLOW
 from cloud.worker import worker_cores
 
 PRIVATE = Path(".private")
@@ -25,8 +25,8 @@ SETTINGS = PRIVATE / "limits.json"
 VOLUME = PRIVATE / "volume.txt"
 RECORDINGS = PRIVATE / "recordings.jsonl"
 REPO = "xeroxandrew/o-ring"
-POSITIONING = ("tolerance", "margin", *SHALLOW)
-EXTRACTION = ("flank", "lift", "replay", "seat", "clasp", "bend", *POSITIONING)
+REQUIRES_BEND = ("tolerance", "margin", *SHALLOW, *CAPTURE)
+EXTRACTION = ("flank", "lift", "replay", "seat", "clasp", "bend", *REQUIRES_BEND)
 PHASE = {"reference": "reference", "station": "station", "contact": "station",
          **dict.fromkeys(EXTRACTION, "extraction")}
 
@@ -189,18 +189,18 @@ def launch(cfg, experiment, plate, tool, video_draft=None):
     elif video_draft is not None:
         raise Blocked("Only station runs produce release videos.")
     commit = current_source()
-    if experiment in ("lift", "replay", "clasp", *POSITIONING):
+    if experiment in ("lift", "replay", "clasp", *REQUIRES_BEND):
         from cloud.gate import check_flanks
         try:
-            if experiment in POSITIONING:
+            if experiment in REQUIRES_BEND:
                 check_flanks(commit, "bend")
             elif experiment == "clasp":
                 check_flanks(commit, "seat")
             else:
                 check_flanks(commit)
         except ValueError:
-            if experiment in POSITIONING:
-                raise Blocked("Verify qualified bend runs on A and B before testing positioning.") from None
+            if experiment in REQUIRES_BEND:
+                raise Blocked(f"Verify qualified bend runs on A and B before {experiment}.") from None
             if experiment == "clasp":
                 raise Blocked("Verify passing seat runs on A and B before clasp.") from None
             raise Blocked("Verify passing flank runs on A and B with the current physics before lift.") from None

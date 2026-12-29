@@ -11,11 +11,12 @@ class ContactDrive {
   using Vec = std::array<double, 3>;
   Arms arms;
   const mjModel* m;
-  int edge;
-  double pitch, level, hold_extension;
+  int edge, receiver_tip;
+  double pitch, level, hold_extension, receiver_pitch;
   bool clear;
   Vec offset{};  // Terminal surface relative to the left grasp site.
-  std::function<Vec(double)> path;
+  Vec receiver_offset{};  // Fixed jaw midpoint relative to the right grasp site.
+  std::function<Vec(double)> path, receiver_path;
   std::vector<mjtNum> acceleration, velocity, effort, jacobian;
   static constexpr double radius = .01426, base = .34;
 
@@ -31,27 +32,34 @@ class ContactDrive {
     return {-radius, .00030*ramp(t, .14, .20), level + gap};
   }
 
-  Arms::Pose pose(double t) const {
-    const auto p = target(t);
-    const double radial = std::hypot(p[0]+base, p[1]);
-    const double arm_x = std::sqrt(radial*radial - offset[1]*offset[1]);
-    auto angles = Arms::solve(base-arm_x+offset[0], p[2]-offset[2], pitch);
-    angles[0] = std::atan2(p[1], p[0]+base) - std::atan2(offset[1], arm_x);
+  Arms::Pose pose(double t, bool right=false) const {
+    if (right && !receiver_path) return arms.goal;
+    const auto p = right ? receiver_path(t) : target(t);
+    const auto& lever = right ? receiver_offset : offset;
+    // The station mounts the right base with a half turn about world Z.
+    // Rotate both the target and the measured wrist lever into its frame.
+    const double sign = right ? -1. : 1.;
+    const double x = sign*p[0]+base, y = sign*p[1], lateral = sign*lever[1];
+    const double radial = std::hypot(x, y);
+    if (!(radial > std::abs(lateral))) throw std::runtime_error("Tool offset exceeds reach");
+    const double arm_x = std::sqrt(radial*radial - lateral*lateral);
+    auto angles = Arms::solve(base-arm_x+sign*lever[0], p[2]-lever[2], right ? receiver_pitch : pitch);
+    angles[0] = std::atan2(y,x) - std::atan2(lateral,arm_x);
     // Counter the base yaw with wrist roll so the pads lie on the same
     // tangent plane. Project both rotations onto the flank normal.
-    if (path) {
+    if (!right && path) {
       const double bearing=61*std::numbers::pi/180;
       angles[5]=angles[0]*std::sin(bearing)/(-std::cos(bearing+pitch));
     }
     return angles;
   }
 
-  void reset(mjData* d, const Arms::Pose& left) {
+  void reset(mjData* d, const Arms::Pose& left, const Arms::Pose& right) {
     for (int i = 0; i < 2; ++i) {
       const auto& side = arms.sides[i];
       for (int j = 0; j < 6; ++j) {
         const int k = side.joint[j];
-        const double q = i ? arms.goal[j] : left[j];
+        const double q = i ? right[j] : left[j];
         if (!std::isfinite(q) || q < m->jnt_range[2*k] || q > m->jnt_range[2*k+1])
           throw std::runtime_error("Unreachable contact pose");
         d->qpos[m->jnt_qposadr[k]] = d->ctrl[side.drive[j]] = q;
@@ -63,18 +71,30 @@ class ContactDrive {
 
  public:
   ContactDrive(const mjModel* model, mjData* d, double top, double degrees, bool miss,
-               std::function<Vec(double)> motion = {}, double extension=0)
+               std::function<Vec(double)> motion = {}, double extension=0,
+               std::function<Vec(double)> receiver = {}, double receiver_degrees=55.)
       : arms(model, d), m(model), edge(arms.find(mjOBJ_GEOM, "left_terminal")),
-        pitch(degrees*std::numbers::pi/180), level(top), hold_extension(extension), clear(miss), path(motion),
+        receiver_tip(receiver ? arms.find(mjOBJ_SITE, "right_tool_tip") : -1),
+        pitch(degrees*std::numbers::pi/180), level(top), hold_extension(extension),
+        receiver_pitch(receiver_degrees*std::numbers::pi/180), clear(miss),
+        path(motion), receiver_path(receiver),
         acceleration(m->nv), velocity(m->nv), effort(m->nv), jacobian(3*m->nv) {
     // The last hook segment lies horizontally. Track the rounded end at
     // the named site even when the other end is fractionally lower.
-    reset(d, Arms::solve(.06, .06, pitch));
+    reset(d, Arms::solve(.06, .06, pitch),
+          receiver_path ? Arms::solve(.06, .06, receiver_pitch) : arms.goal);
     offset = point(d);
     mju_subFrom3(offset.data(), d->site_xpos + 3*arms.sides[0].site);
-    reset(d, pose(0));
+    if (receiver_path) {
+      receiver_offset = receiver_point(d);
+      mju_subFrom3(receiver_offset.data(), d->site_xpos + 3*arms.sides[1].site);
+    }
+    reset(d, pose(0), pose(0,true));
     if (error(d, 0) > 1e-7)
       throw std::runtime_error("Initial tip error in micrometers: " + std::to_string(error(d,0)*1e6));
+    if (receiver_path && !(receiver_error(d,0) <= 1e-7))
+      throw std::runtime_error("Initial receiver error in micrometers: " +
+                               std::to_string(receiver_error(d,0)*1e6));
     command(d, true);
   }
 
@@ -87,13 +107,31 @@ class ContactDrive {
     return mju_dist3(point(d).data(), target(t).data());
   }
 
+  Vec receiver_point(const mjData* d) const {
+    if (!receiver_path) throw std::runtime_error("No receiver motion specified");
+    const auto* p = d->site_xpos + 3*receiver_tip;
+    return {p[0], p[1], p[2]};
+  }
+
+  double receiver_error(const mjData* d, double t) const {
+    const auto p = receiver_point(d);
+    return mju_dist3(p.data(), receiver_path(t).data());
+  }
+
   void command(mjData* d, bool initial=false) {
     const double dt = m->opt.timestep;
-    const auto prev = pose(d->time-dt), q = pose(d->time), next = pose(d->time+dt);
-    for (int j=0; j<6; ++j) {
-      const int v = m->jnt_dofadr[arms.sides[0].joint[j]];
-      velocity[v] = (q[j]-prev[j])/dt;
-      acceleration[v] = (next[j]-2*q[j]+prev[j])/(dt*dt);
+    std::array<Arms::Pose,2> q;
+    for (int i=0; i<2; ++i) {
+      const auto prev = pose(d->time-dt,i);
+      q[i] = pose(d->time,i);
+      const auto next = pose(d->time+dt,i);
+      for (int j=0; j<6; ++j) {
+        const int k = arms.sides[i].joint[j], v = m->jnt_dofadr[k];
+        if (!std::isfinite(q[i][j]) || q[i][j]<m->jnt_range[2*k] || q[i][j]>m->jnt_range[2*k+1])
+          throw std::runtime_error("Contact path exceeds YAM joint range");
+        velocity[v] = (q[i][j]-prev[j])/dt;
+        acceleration[v] = (next[j]-2*q[i][j]+prev[j])/(dt*dt);
+      }
     }
     // Feed forward the inertia and bounded dry friction of the drives.
     // Exclude contact forces so the ring can resist the motion.
@@ -119,7 +157,7 @@ class ContactDrive {
         const int k = s.joint[j], a = s.drive[j], v = m->jnt_dofadr[k];
         const double kp = m->actuator_gainprm[a*mjNGAIN];
         const double kv = -m->actuator_biasprm[a*mjNBIAS+2];
-        const double desired = i ? arms.goal[j] : q[j];
+        const double desired = q[i][j];
         const double rate = velocity[v];
         const double e = desired - d->qpos[m->jnt_qposadr[k]];
         // Soften pitch-plane tracking for the loaded part of the stroke.
