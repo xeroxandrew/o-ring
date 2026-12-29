@@ -23,25 +23,27 @@ STATION = (
     "src/physics/review.cpp",
     "src/simulation/contact.cpp", "src/robotics/contact.h", "src/rendering/contact.h",
     "src/simulation/extraction.cpp", "src/physics/patch.h", "src/physics/extraction.h",
+    "src/physics/clearance.h", "src/robotics/roll.h",
     "cloud/extraction_report.py", "models/tools/pads.xml",
 )
 
 
-def extraction_cases(experiment):
+def extraction_cases(experiment, tool):
     # The first row is the recorded stroke. Change one variable per comparison.
     cases = [(96, 50, "nominal"), (192, 50, "nominal"), (96, 25, "nominal"),
              (96, 50, "half"), (96, 50, "clear"), (96, 50, "smooth")]
-    if experiment == "lift":
+    if experiment in ("lift", "replay"):
         cases.extend([(96, 50, "inward"), (96, 50, "outward")])
+        cases.append((96, 50, "vertical") if tool == "hook" else (192, 50, "outward"))
     return cases
 
 
 def make_job(volume_name: str, experiment: str):
-    if experiment not in {"reference", "station", "contact", "flank", "lift"}:
+    if experiment not in {"reference", "station", "contact", "flank", "lift", "replay"}:
         raise ValueError("Unknown experiment")
     contact = experiment == "contact"
-    extraction = experiment in {"flank", "lift"}
-    cases = extraction_cases(experiment) if extraction else ()
+    extraction = experiment in {"flank", "lift", "replay"}
+    trials = {tool: extraction_cases(experiment, tool) for tool in ("hook", "probe")} if extraction else {}
     station = experiment != "reference"
     version = "4.2.0"
     digest = "dcee29be206ff8a6505e976c92276943eefc5b7dc74a5ff3cd2522ef03df3152"
@@ -112,8 +114,10 @@ def make_job(volume_name: str, experiment: str):
             if station and not VIDEO_TAG.fullmatch(video_draft or ""):
                 raise ValueError
             if extraction and (plate not in ("A", "B") or tool not in ("hook", "probe")
-                               or (experiment == "flank" and tool != "hook")):
+                               or (experiment == "flank" and tool != "hook")
+                               or (experiment == "replay" and tool != "probe")):
                 raise ValueError
+            cases = trials.get(tool, ())
 
             def execute(*args):
                 return subprocess.run(

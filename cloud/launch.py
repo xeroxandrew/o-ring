@@ -24,7 +24,7 @@ VOLUME = PRIVATE / "volume.txt"
 RECORDINGS = PRIVATE / "recordings.jsonl"
 REPO = "xeroxandrew/o-ring"
 PHASE = {"reference": "reference", "station": "station", "contact": "station",
-         "flank": "extraction", "lift": "extraction"}
+         "flank": "extraction", "lift": "extraction", "replay": "extraction"}
 
 
 class Blocked(Exception):
@@ -172,15 +172,16 @@ def launch(cfg, experiment, plate, tool, video_draft=None):
     if not phase or cfg.get("phase", "reference") != phase:
         raise Blocked("Experiment differs from the approved allocation.")
     if phase == "extraction" and (plate not in ("A", "B") or tool not in ("hook", "probe")
-                                  or (experiment == "flank" and tool != "hook")):
-        raise Blocked("Use plates A and B and the hook for flank validation.")
+                                  or (experiment == "flank" and tool != "hook")
+                                  or (experiment == "replay" and tool != "probe")):
+        raise Blocked("Use A or B, the hook for flank validation and the probe for replay.")
     station = phase != "reference"
     if station:
         draft = draft_id(video_draft)
     elif video_draft is not None:
         raise Blocked("Only station runs produce release videos.")
     commit = current_source()
-    if experiment == "lift":
+    if experiment in ("lift", "replay"):
         from cloud.gate import check_flanks
         try:
             check_flanks(commit)

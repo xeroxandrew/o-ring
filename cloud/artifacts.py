@@ -50,7 +50,12 @@ _LIFT = {
     "name": "YAM lift and retention",
     "description": "Scripted lift and hold trials with offset controls.",
 }
-_RECORDINGS = {"contact": _CONTACT, "flank": _FLANK, "lift": _LIFT}
+_REPLAY = {
+    **_LINKED,
+    "name": "YAM probe replay",
+    "description": "Original probe pitch with swept plate clearance.",
+}
+_RECORDINGS = {"contact": _CONTACT, "flank": _FLANK, "lift": _LIFT, "replay": _REPLAY}
 MEMBERS = sorted(_STATION_FILES | _CONTACT_FILES | {"views.mp4"})
 
 

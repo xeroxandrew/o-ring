@@ -1,7 +1,9 @@
 // Load the outside flank using the assembled YAM. Measure the two pads
-// independently, then attempt a vertical lift only after flank validation.
+// independently, then compare the roll and vertical retreat.
+#include "../physics/clearance.h"
 #include "../physics/extraction.h"
 #include "../robotics/contact.h"
+#include "../robotics/roll.h"
 #include "../rendering/contact.h"
 #include <iostream>
 #include <memory>
@@ -23,7 +25,9 @@ struct Trial {
   int nodes;
   double dt;
   bool hook() const { return tool=="hook"; }
-  bool lift() const { return experiment=="lift"; }
+  bool lift() const { return experiment=="lift" || experiment=="replay"; }
+  bool roll() const { return lift() && hook() && mode!="vertical"; }
+  double pitch() const { return !hook() && experiment=="lift" ? 83 : 79; }
   bool clear() const { return mode=="clear"; }
   double duration() const { return lift() ? .4 : .26; }
 };
@@ -32,6 +36,7 @@ struct Trial {
 struct Stroke {
   const Trial& run;
   double center, correction=0, rate=0, stamp=0;
+  Roll turn{};
   std::array<double,3> operator()(double t) const {
     const double half=run.hook() ? .001 : 0.;
     const double offset=run.mode=="inward" ? -50e-6 : run.mode=="outward" ? 50e-6 : 0.;
@@ -43,17 +48,19 @@ struct Stroke {
     // Extrapolate over the servo's centred difference stencil. Without
     // velocity feedforward the small corrections stick in joint friction.
     const double distance=section+pad-(correction+rate*(t-stamp))*(1-release);
-    const double r=radius+distance*sine;
+    const double height=distance*std::sqrt(1-sine*sine);
+    double r=radius+distance*sine;
+    if (run.roll() && t>.18) r-=turn.inward(t,.0015*rise,distance*sine,height);
     const double x=-std::sqrt(r*r-half*half);
-    return {x,-half,
-            center+distance*std::sqrt(1-sine*sine)-pad+gap+(run.lift()?.0015:.00035)*release};
+    return {x,-half,center+height-pad+gap+(run.lift()?.0015:.00035)*release};
   }
 
-  void update(double time,double force) {
+  void update(double time,const Load& f) {
+    if (run.roll() && !run.clear() && time>=.18) turn.update(time,f.radial,run.dt);
     if (run.clear() || time<.065 || time>=.18) { rate=0; return; }
     // Integrate measured force error into a bounded tip displacement. Use
     // only the combined reading, never the mesh or individual pad balance.
-    const double speed=std::clamp(.36*(press*ramp(time,.065,.095)-force),-.0009,.0009);
+    const double speed=std::clamp(.36*(press*ramp(time,.065,.095)-f.normal()),-.0009,.0009);
     rate+=(speed-rate)*run.dt/.003;
     stamp=time+run.dt;
     correction=std::clamp(correction+run.dt*rate,-.00005,.00009);
@@ -65,6 +72,9 @@ struct Result {
   double tip=0,heel=0,radial=0,vertical=0,peak=0,overlap=0,tracking=0;
   int strikes=0,missed=0;
   double lift=0,held=0,retained=0,slip=0;
+  double cap=0,shaft=0,hit=-1;
+  std::string pair="none";
+  double reaction=0,loss=-1,last=-1,peak_up=0,mean_up=0,peak_radial=0;
   int valid=0;
 
   std::string row() const {
@@ -72,7 +82,9 @@ struct Result {
     s<<std::setprecision(17)<<run.plate<<','<<run.tool<<','<<run.experiment<<','<<run.mode
      <<','<<run.nodes<<','<<run.dt<<','<<tip<<','<<heel<<','<<radial<<','<<vertical
      <<','<<peak<<','<<overlap<<','<<tracking<<','<<strikes<<','<<missed<<','<<lift
-     <<','<<held<<','<<retained<<','<<slip<<','<<valid<<'\n';
+     <<','<<held<<','<<retained<<','<<slip<<','<<cap<<','<<shaft<<','<<hit<<','<<pair
+     <<','<<reaction<<','<<loss<<','<<last<<','<<peak_up<<','<<mean_up<<','<<peak_radial
+     <<','<<valid<<'\n';
     return s.str();
   }
   std::string outcome() const {
@@ -85,7 +97,9 @@ struct Result {
   }
 };
 constexpr auto columns="plate,tool,experiment,case,nodes,dt_s,tip_n,heel_n,radial_n,vertical_n,peak_n,"
-    "overlap_m,tracking_m,plate_steps,missed_steps,peak_lift_m,held_lift_m,retained_ms,slip_m,valid";
+    "overlap_m,tracking_m,plate_steps,missed_steps,peak_lift_m,held_lift_m,retained_ms,slip_m,"
+    "tip_gap_m,shaft_gap_m,rigid_time_s,rigid_pair,reaction_n,first_loss_ms,last_load_ms,"
+    "peak_up_n,mean_up_n,peak_radial_n,valid";
 
 struct Sample {
   std::string row,trace;
@@ -96,7 +110,8 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Trial& run,double ce
                 oring::ContactViews* views,const fs::path& frames) {
   mj_resetData(m,d);
   Stroke path{run,center};
-  oring::ContactDrive arm(m,d,center+section,79,run.clear(),std::ref(path));
+  Clearance clearance(m);
+  oring::ContactDrive arm(m,d,center+section,run.pitch(),run.clear(),std::ref(path));
   if (run.hook()) {
     const int heel=mj_name2id(m,mjOBJ_GEOM,"left_heel");
     const auto* p=d->geom_xpos+3*heel;
@@ -126,6 +141,7 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Trial& run,double ce
     mj_step1(m,d);
     pads.prepare(d);
     mj_step2(m,d);
+    clearance.sample(m,d,t);
     arm.check(d);
     for (const auto& w:d->warning) if (w.number) throw std::runtime_error("Solver warning");
     const auto f=pads.measure(m,d);
@@ -153,7 +169,17 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Trial& run,double ce
       // Follow the original material within 30 degrees of -X.
       if (std::abs(i-anchor)*12<=run.nodes) height=std::max(height,h);
     }
-    if (run.lift() && k>=ticks(.18) && f.normal()>loaded) r.lift=std::max(r.lift,height);
+    if (run.lift() && k>=ticks(.18)) {
+      if (f.normal()>loaded) {
+        r.last=t*1000;
+        r.lift=std::max(r.lift,height);
+      } else if (r.loss<0 && (r.last>=0 || !run.clear())) r.loss=t*1000;
+      r.peak_radial=std::max(r.peak_radial,std::abs(f.radial));
+      if (k<ticks(.30)) {
+        r.peak_up=k==ticks(.18) ? f.vertical : std::max(r.peak_up,f.vertical);
+        r.mean_up+=f.vertical;
+      }
+    }
     if (run.lift() && k>=ticks(.30)) {
       if (k==ticks(.30)) { r.held=height; at_hold=height-z; }
       r.held=std::min(r.held,height);
@@ -163,7 +189,7 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Trial& run,double ce
         r.retained=std::max(r.retained,(continuous-1)*run.dt*1000);
       } else continuous=0;
     }
-    if (k%ticks(.001)==0)
+    if (run.lift() || k%ticks(.001)==0)
       trace<<t<<','<<f.tip<<','<<f.heel<<','<<f.radial<<','<<f.vertical<<','<<z<<','<<height
            <<','<<f.overlap<<'\n';
     if (views && k<steps && k%ticks(.01)==0) {
@@ -171,14 +197,21 @@ Sample simulate(const mjModel* m,mjData* d,Pads& pads,const Trial& run,double ce
       views->save_extraction(m,d,frames/(std::to_string(k/ticks(.01))+".ppm"),
           run.plate,run.tool,run.experiment,phase,t,f.tip,f.heel,height,f.overlap);
     }
-    path.update(t,f.normal());
+    path.update(t,f);
   }
+  r.mean_up/=ticks(.30)-ticks(.18);
+  r.cap=clearance.tip;
+  r.shaft=clearance.shaft;
+  r.hit=clearance.time;
+  r.pair=clearance.pair;
+  r.reaction=clearance.force;
   const int count=ticks(.18)-ticks(.15);
   for (auto* x:{&r.tip,&r.heel,&r.radial,&r.vertical}) *x/=count;
   const double normal=r.tip+r.heel;
   const bool engaged=!r.missed && r.tip>.0005 && (!run.hook() || r.heel>.0005)
       && r.radial>.45*normal && r.vertical<-.35*normal && std::abs(normal/press-1)<.10;
   r.valid=(run.clear()?r.peak<=loaded:engaged) && !late && !other && !r.strikes &&
+          r.cap>0 && r.shaft>0 && r.hit<0 &&
           r.overlap<5e-6 && strain<.05 && r.tracking<.00015;
   return {r.row(),trace.str()};
 }
@@ -214,15 +247,18 @@ void review(const fs::path& dir) {
     std::string extra;
     if (!(fields>>c.plate>>c.tool>>c.experiment>>c.mode>>c.nodes>>c.dt>>r.tip>>r.heel>>r.radial
           >>r.vertical>>r.peak>>r.overlap>>r.tracking>>r.strikes>>r.missed>>r.lift>>r.held
-          >>r.retained>>r.slip>>r.valid) || fields>>extra || i>=modes.size() || c.mode!=modes[i] ||
-        c.nodes!=(i==1?192:96) || c.dt!=(i==2?25e-6:50e-6) || (r.valid!=0 && r.valid!=1) ||
+          >>r.retained>>r.slip>>r.cap>>r.shaft>>r.hit>>r.pair>>r.reaction>>r.loss>>r.last
+          >>r.peak_up>>r.mean_up>>r.peak_radial>>r.valid) || fields>>extra || i>modes.size() ||
+        c.mode!=(i<modes.size()?modes[i]:c.hook()?"vertical":"outward") ||
+        c.nodes!=((i==1 || (i==8 && !c.hook()))?192:96) || c.dt!=(i==2?25e-6:50e-6) ||
+        (r.valid!=0 && r.valid!=1) ||
         (i && (c.plate!=rows[0].run.plate || c.tool!=rows[0].run.tool ||
                c.experiment!=rows[0].run.experiment)))
       throw std::runtime_error("Inconsistent trial");
     rows.push_back(r);
-    passed=passed && r.valid==1;
+    passed=passed && r.valid==1 && r.cap>0 && r.shaft>0 && !r.strikes && r.hit<0;
   }
-  if (in.bad() || rows.empty() || rows.size()!=(rows[0].run.lift()?8:6))
+  if (in.bad() || rows.empty() || rows.size()!=(rows[0].run.lift()?9:6))
     throw std::runtime_error("Incomplete side-contact sweep");
   const auto& base=rows[0];
   const auto& c=base.run;
@@ -247,7 +283,15 @@ void review(const fs::path& dir) {
 }
 
 void test() {
+  test_clearance();
   Result a{{"A","hook","lift","nominal",96,50e-6}};
+  auto straight=a.run;
+  straight.mode="vertical";
+  Stroke roll{a.run,.007065},vertical{straight,.007065};
+  if (roll(.18)!=vertical(.18) || roll(.21)[0]<=vertical(.21)[0] || roll(.21)[2]!=vertical(.21)[2])
+    throw std::runtime_error("Unmatched vertical control");
+  for (int k=0;k<700;++k) roll.update(.18+k*a.run.dt,{});
+  if (!(roll.turn.trim>0 && roll.turn.trim<=Roll::limit)) throw std::runtime_error("Unbounded roll");
   a.tip=.002; a.heel=.004; a.radial=.004; a.vertical=-.004; a.valid=1; a.peak=.006;
   auto b=a;
   std::swap(b.tip,b.heel);
@@ -273,9 +317,10 @@ int main(int argc,char** argv) try {
   Trial trial{argv[3],argv[4],argv[5],argv[6],0,0};
   const auto& mode=trial.mode;
   if ((trial.plate!="A" && trial.plate!="B") || (!trial.hook() && trial.tool!="probe") ||
+      (trial.experiment=="replay" && trial.hook()) ||
       (!trial.lift() && (trial.experiment!="flank" || !trial.hook())) ||
       (mode!="nominal" && mode!="half" && mode!="clear" && mode!="smooth" &&
-       !(trial.lift() && (mode=="inward" || mode=="outward"))))
+       !(trial.lift() && (mode=="inward" || mode=="outward" || (trial.hook() && mode=="vertical")))))
     throw std::runtime_error("Invalid development case");
   char error[2048]{};
   std::unique_ptr<mjModel,decltype(&mj_deleteModel)> model(

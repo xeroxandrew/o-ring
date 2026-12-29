@@ -53,8 +53,11 @@ class LaunchTests(unittest.TestCase):
         from cloud.worker import extraction_cases
         baseline = [(96, 50, "nominal"), (192, 50, "nominal"), (96, 25, "nominal"),
                     (96, 50, "half"), (96, 50, "clear"), (96, 50, "smooth")]
-        self.assertEqual(extraction_cases("flank"), baseline)
-        self.assertEqual(extraction_cases("lift"), baseline + [(96, 50, "inward"), (96, 50, "outward")])
+        self.assertEqual(extraction_cases("flank", "hook"), baseline)
+        offsets = baseline + [(96, 50, "inward"), (96, 50, "outward")]
+        self.assertEqual(extraction_cases("lift", "hook"), offsets + [(96, 50, "vertical")])
+        for experiment in ("lift", "replay"):
+            self.assertEqual(extraction_cases(experiment, "probe"), offsets + [(192, 50, "outward")])
 
     @patch("cloud.launch.draft_id")
     def test_extraction_requires_separate_allocation_and_supported_geometry(self, draft):
@@ -62,6 +65,7 @@ class LaunchTests(unittest.TestCase):
             ("station", "flank", "A", "hook"), ("station", "lift", "B", "probe"),
             ("extraction", "contact", "A", "hook"), ("extraction", "flank", "B", "probe"),
             ("extraction", "flank", "C", "hook"), ("extraction", "lift", "C", "probe"),
+            ("extraction", "replay", "A", "hook"), ("extraction", "replay", "C", "probe"),
         ):
             with self.subTest(experiment=experiment, phase=phase, plate=plate), self.assertRaises(launch.Blocked):
                 launch.launch(dict(self.cfg, phase=phase), experiment, plate, tool, "station-example")
@@ -74,9 +78,9 @@ class LaunchTests(unittest.TestCase):
         gate = Mock()
         gate.check_flanks.side_effect = launch.Blocked("Missing flank validation")
         with patch.dict("sys.modules", {"cloud.gate": gate}):
-            for tool in ("hook", "probe"):
+            for experiment, tool in (("lift", "hook"), ("lift", "probe"), ("replay", "probe")):
                 with self.assertRaisesRegex(launch.Blocked, "Missing flank validation"):
-                    launch.launch(dict(self.cfg, phase="extraction"), "lift", "A", tool, "station-example")
+                    launch.launch(dict(self.cfg, phase="extraction"), experiment, "A", tool, "station-example")
                 gate.check_flanks.assert_called_once_with(source.return_value)
                 gate.reset_mock()
         usage.assert_not_called()
