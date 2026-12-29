@@ -206,7 +206,7 @@ def make_job(volume_name: str, experiment: str):
                                 *(["half"] if mode in ("half", "limit_half", "edge_half") else []), cwd=work)
                         make_station(Path("/opt/yam"), scene, ring, tool=tool,
                                      pads=(tool == "hook" and not passive), clip=passive,
-                                     flexible=blades and mode != "rigid", capture=capture)
+                                     flexible=blades and mode != "rigid", capture=capture, opposed=peel)
                         step = f"{experiment}-{mode}-{nodes}-{dt}"
                         if output != run:
                             # The native append path requires an existing file.

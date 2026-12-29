@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import re
 
-from cloud.capture_report import _FAULTS, _STYLE, _SURFACES, _table
+from cloud.capture_report import _FAULTS as _CAPTURE_FAULTS, _STYLE, _SURFACES, _table
 from cloud.extraction_report import _change, _plot
 from cloud.station_report import _numbers, _policy, _rows, player
 from cloud.trials import PEEL, extraction_cases
@@ -19,6 +19,7 @@ CHECKS = ("plate,tool,experiment,case,nodes,dt_s,shallow_um,radial_um,stroke_m,p
           "strain,bend_m,peak_ms,peak_surface,plate_steps,rigid_pair,faults,valid,retained,"
           "cleared,outcome").split(",")
 _OUTCOMES = ("invalid", "seated", "partial", "dropped", "clear", "unsteady")
+_FAULTS = (*_CAPTURE_FAULTS[:-1], "receiver preload")
 
 
 def _trials(path, plate, experiment, duration):
@@ -121,7 +122,8 @@ def render_report(run: Path, tag: str) -> Path:
         "bend_m": "Bend<br>µm", "plate_steps": "Plate steps", "rigid_pair": "Rigid pair", "faults": "Faults"})
     variants = {
         "peel": "Still keeps both arms in place. Short and mid test smaller strokes. "
-                "Inward shifts the picker toward the center.",
+                "Inward shifts the picker toward the center. Unit, ten and twenty vary frictional "
+                "impedance from the selected ratio of five.",
         "peelmesh": "Each placement repeats on a denser mesh and with a half-edge shift.",
         "peeltime": "Each placement repeats at smaller timesteps on the same mesh.",
     }
@@ -138,8 +140,8 @@ def render_report(run: Path, tag: str) -> Path:
 <b class="{status}">Numerical checks · {status}</b>
 <b class="{qualified}">Qualification · {qualified}</b>
 <span>{comparison}</span></div>
-<p>The picker lifts the ring and the receiver closes on a nearby arc. At 850 ms both arms
-start a {recorded["stroke_mm"]:g} mm stroke. They hold from {hold*1000:g} to {duration*1000:g} ms.</p>
+<p>Both clips seat on opposite sides. The picker lifts first. At 850 ms the other arm
+joins it for a total {recorded["stroke_mm"]:g} mm lift. They hold from {hold*1000:g} to {duration*1000:g} ms.</p>
 <p>{nodes} nodes · {dt*1e6:g} µs steps · Fivefold slow motion · Reset replay {replay}
 · Plots sampled every 1 ms</p>
 <main><div>{player(run.name, tag)}</div><div>{plots}</div></main>
@@ -151,7 +153,7 @@ A clear result requires continuous grip and at least 0.5 mm under the entire rin
 {peel}
 <h2>Grip and contact</h2>
 <p>Nominal insertion is 180 µm. Limit leaves 145 µm. Edge adds a 50 µm outward offset.
-{variants[experiment]} Initial lift and slip cover the picker hold before the receiver closes.
+{variants[experiment]} Initial lift and slip cover the picker hold before the second arm rises.
 Picker and receiver slip and mean upward forces cover the final 100 ms.
 The tables use measurements from every simulation step.</p>
 {grip}{checks}</body></html>

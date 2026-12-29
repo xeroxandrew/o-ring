@@ -53,7 +53,7 @@ class PeelReportTests(unittest.TestCase):
         self.assertNotIn("data:video", html)
         self.assertNotIn("omit me", html)
         self.assertIn("script-src 'none'", html)
-        self.assertEqual(html.count('<tr class="Valid">'), 3*7)
+        self.assertEqual(html.count('<tr class="Valid">'), 3*10)
         self.assertEqual(html.count("<svg"), 3)
         self.assertIn("Nominal · clear", html)
         self.assertIn("Qualification · Passed", html)

@@ -8,10 +8,14 @@ import xml.etree.ElementTree as ET
 MODELS = Path(__file__).resolve().parents[1] / "models"
 
 
-def _receiver():
-    """Mount the same clip 22.5 degrees along the ring on a 55 degree wrist."""
+def _receiver(opposed=False):
+    """Use a straight opposed picker for peeling or an offset rail for handoff."""
     tool = ET.parse(MODELS / "tools" / "blade.xml").getroot()
     frame = tool.find("frame")
+    for geom in frame.iter("geom"):
+        geom.set("rgba", ".14 .68 .72 1" if geom.get("type") != "sphere" else ".9 .29 .2 1")
+    if opposed:
+        return tool
     tool.remove(frame)
     # A dogleg connects the wrist shaft to the offset rail. The right arm
     # faces the other way, so the rail also needs a half turn about its Z.
@@ -25,16 +29,14 @@ def _receiver():
     frame.attrib.clear()
     frame.set("axisangle", "0 0 1 -2.748893571891069")
     elbow.append(frame)
-    for geom in frame.iter("geom"):
-        geom.set("rgba", ".14 .68 .72 1" if geom.get("type") != "sphere" else ".9 .29 .2 1")
     return tool
 
 
 def make_station(yam_dir: Path, output: Path, fixture: Path, *, tool="hook", pads=False, clip=False,
-                 flexible=False, capture=False):
+                 flexible=False, capture=False, opposed=False):
     """Merge the native fixture and tool with the pinned robot assets."""
     if (tool not in ("probe", "hook") or ((pads or clip) and tool != "hook") or (pads and clip)
-            or (flexible and not clip) or (capture and not flexible)):
+            or (flexible and not clip) or (capture and not flexible) or (opposed and not capture)):
         raise ValueError("Unknown tool")
     yam_dir, output = Path(yam_dir), Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -48,7 +50,7 @@ def make_station(yam_dir: Path, output: Path, fixture: Path, *, tool="hook", pad
     arm.find("compiler").set("meshdir", meshes)
     receiver = deepcopy(arm) if capture else arm
     if capture:
-        receiver.find(".//body[@name='link_6']").append(_receiver())
+        receiver.find(".//body[@name='link_6']").append(_receiver(opposed))
     receiver.write(output.with_name("receiver.xml"), encoding="utf-8")
     model = "blade" if flexible else "clip" if clip else "pads" if pads else tool
     arm.find(".//body[@name='link_6']").append(ET.parse(MODELS / "tools" / f"{model}.xml").getroot())

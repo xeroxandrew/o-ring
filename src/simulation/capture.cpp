@@ -19,9 +19,11 @@ struct Clip {
   Pads pads;
   std::array<int,2> joint,drive;
   std::string prefix;
-  bool right;
-  Clip(mjModel* m,bool receiver,bool smooth,const std::string& side,oring::patch::Response pad={})
-      : blades(m,Setting{},side),pads(m,true,smooth,true,side,pad),prefix(side),right(receiver) {
+  bool right,opposed;
+  Clip(mjModel* m,bool receiver,bool smooth,const std::string& side,oring::patch::Response pad={},
+       bool mirrored=false)
+      : blades(m,Setting{},side),pads(m,true,smooth,true,side,pad),prefix(side),right(receiver),
+        opposed(mirrored) {
     for (int i:{0,1}) {
       const auto name=prefix+(i?"inner_slide":"outer_slide");
       const int j=joint[i]=mj_name2id(m,mjOBJ_JOINT,name.c_str());
@@ -30,13 +32,13 @@ struct Clip {
           !m->actuator_forcelimited[a] || m->actuator_forcerange[2*a]!=0 ||
           m->actuator_forcerange[2*a+1]!=.020 || m->jnt_stiffness[j]!=51)
         throw std::runtime_error("Invalid jaw drive");
-      if (right) m->jnt_stiffness[j]=receiver_spring;
+      if (right && !opposed) m->jnt_stiffness[j]=receiver_spring;
     }
   }
 
   void check_pose(const mjModel* m,const mjData* d) const {
     const auto* q=d->site_xpos+3*mj_name2id(m,mjOBJ_SITE,(prefix+"tool_tip").c_str());
-    const double a=right?angle:0;
+    const double a=opposed?std::numbers::pi:right?angle:0;
     for (int sign:{-1,1}) {
       const auto name=prefix+(sign<0?"terminal":"heel");
       const auto* p=d->geom_xpos+3*mj_name2id(m,mjOBJ_GEOM,name.c_str());
@@ -66,8 +68,10 @@ std::array<double,3> material(const mjModel* m,const mjData* d,const Script& s,R
     r.strain=std::max(r.strain,strain);
     if (std::abs(i-n/2)*12<=n) arc=std::max(arc,h);
   }
-  const auto* p=d->flexvert_xpos+3*(7*n/16);
-  auto point=[&](int j){return s.run.half()?(p[j]+p[j-3])*.5:p[j];};
+  const int i=s.run.peel()?0:7*n/16;
+  const auto* p=d->flexvert_xpos+3*i;
+  const auto* prev=d->flexvert_xpos+3*((i+n-1)%n);
+  auto point=[&](int j){return s.run.half()?(p[j]+prev[j])*.5:p[j];};
   return {arc,point(2)-s.center,std::hypot(point(0),point(1))};
 }
 
@@ -100,7 +104,7 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
                 bool record,oring::ContactViews* views,const fs::path& frames) {
   mj_resetData(m,d);
   oring::ContactDrive arm(m,d,s.center+section,79,false,[&](double t){return s.picker(t);},
-                        .30,[&](double t){return s.receiver(t);},55);
+                        .30,[&](double t){return s.receiver(t);},s.run.peel()?79:55);
   left.check_pose(m,d);
   right.check_pose(m,d);
   if ((std::abs(d->flexvert_xpos[3*(s.run.nodes/2)+1])>1e-9)!=s.run.half())
@@ -373,7 +377,12 @@ int main(int argc,char** argv) try {
       m->geom_solref[mjNREF*g]=35e-6;
     }
   }
-  Clip left(m,false,false,"left_"),right(m,true,c.smooth(),"right_",c.response());
+  if (c.peel()) {
+    if (m->opt.cone!=mjCONE_ELLIPTIC) throw std::runtime_error("Expected elliptic friction");
+    m->opt.impratio=c.impedance_ratio();
+  }
+  Clip left(m,false,false,"left_"),
+       right(m,true,c.smooth(),"right_",c.peel()?oring::patch::Response{}:c.response(),c.peel());
   std::unique_ptr<mjData,decltype(&mj_deleteData)> d(mj_makeData(m),mj_deleteData);
   if (!d) throw std::runtime_error("Missing state");
   const bool record=argc==8;

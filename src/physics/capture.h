@@ -19,7 +19,10 @@ struct Trial {
   }
   double stroke() const {
     if (!peel() || mode=="still") return 0;
-    return mode=="short"?.006:mode=="mid"?.018:.034;
+    return mode=="short"?.00225:mode=="mid"?.00325:.006;
+  }
+  double impedance_ratio() const {
+    return mode=="unit"?1:mode=="ten"?10:mode=="twenty"?20:5;
   }
   bool half() const { return mode=="half" || mode.ends_with("_half"); }
   int shallow() const {
@@ -64,24 +67,28 @@ inline double ramp(double t,double begin,double finish) {
 struct Script {
   Trial run;
   double center;
-  // Keep both clips closed at the shared grip. A common vertical stroke
-  // peels the loop from one side while the opposite arc is still seated.
+  // The left side leads by 1.5 mm. The opposite clip holds the far side
+  // in the groove until the coordinated rise catches up to the picker.
   double rise(double t) const { return run.stroke()*ramp(t,.85,1.25); }
   // ContactDrive tracks the bottom of the left pad and the right midpoint.
   std::array<double,3> picker(double t) const {
     const double depth=.00134*insertion_fraction(t,.45);
-    const double lift=.0015*ramp(t,.48,.60)+(run.peel()?rise(t):.0017*ramp(t,.90,1.));
+    const double second=run.mode=="still"?0:rise(t)-.0015*ramp(t,.85,1.25);
+    const double lift=.0015*ramp(t,.48,.60)+(run.peel()?second:.0017*ramp(t,.90,1.));
     const double x=-radius-run.radial()*1e-6*(run.peel()?1:1-ramp(t,.85,.89));
     return {x,0,center+.00116-.000070-depth+lift+run.shallow()*1e-6};
   }
   std::array<double,3> receiver(double t) const {
+    if (run.peel())
+      return {radius,0,center+.00116-.00134*insertion_fraction(t,.45)+rise(t)};
     const double z=std::lerp(.0031,run.target()*1e-6,ramp(t,.70,.80));
     return {-radius*std::cos(angle),radius*std::sin(angle),
-            center+z+(run.peel()?rise(t):.00035*ramp(t,.88,.99))};
+            center+z+.00035*ramp(t,.88,.99)};
   }
   // External opening forces in N. Zero drive leaves passive spring closure.
   double opening(double t,bool right) const {
-    if (!right) return run.peel()?0:51*.000310*ramp(t,.85,.85+run.release_ms()*.001);
+    if (run.peel()) return 0;
+    if (!right) return 51*.000310*ramp(t,.85,.85+run.release_ms()*.001);
     return receiver_spring*.000304*ramp(t,.04,.10)*(run.mode=="open"?1:1-ramp(t,.80,.83));
   }
 };
@@ -140,10 +147,11 @@ struct Transfer {
     const bool receiver=std::min(right.tip,right.heel)>loaded;
     const double ms=t*1000;
     constexpr double eps=1e-9;
-    if (t<.70-eps || r.run.mode=="open") {
+    if (!r.run.peel() && (t<.70-eps || r.run.mode=="open")) {
       if (right.normal()>loaded) r.faults|=512;
     }
     if (t>=.45-eps && t<.48-eps && !picker) r.faults|=256;
+    if (r.run.peel() && t>=.45-eps && !receiver) r.faults|=512;
     if (t>=.48-eps && t<=.85+eps) continuous&=picker;
     if (t>=.60-eps && t<=.70+eps) {
       if (std::abs(t-.60)<eps) left_zero=arc-left_z;
@@ -154,7 +162,8 @@ struct Transfer {
     if (t>=.70-eps) r.minimum=std::min(r.minimum,local);
     if (receiver && r.load<0) r.load=ms;
     if (!receiver) { r.load=-1; r.shared=0; }
-    if (std::abs(t-.85)<eps && continuous && receiver) r.shared=ms-r.load;
+    if (std::abs(t-.85)<eps && continuous && receiver)
+      r.shared=ms-(r.run.peel()?std::max(450.,r.load):r.load);
     if (t>=.85-eps) {
       if (l.normal()>=loaded) r.release=-1;
       else if (r.release<0) r.release=ms;

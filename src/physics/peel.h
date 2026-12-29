@@ -104,7 +104,8 @@ inline std::set<Key> cases(const std::string& experiment) {
     if (experiment=="peeltime") for (double dt:{12.5e-6,6.25e-6}) keys.emplace(s,96,dt);
   }
   if (experiment=="peel") {
-    for (auto s:{"still","short","mid","inward"}) keys.emplace(s,96,report_step);
+    for (auto s:{"still","short","mid","inward","unit","ten","twenty"})
+      keys.emplace(s,96,report_step);
   } else if (experiment=="peelmesh") {
     for (auto s:{"half","limit_half","edge_half"}) keys.emplace(s,96,report_step);
   } else if (experiment!="peeltime") throw std::runtime_error("Unknown peel comparison");
@@ -163,7 +164,7 @@ inline void review(std::istream& in,const std::filesystem::path& dir) {
     if (!pending.erase({c.mode,c.nodes,c.dt})) throw std::runtime_error("Unexpected peel case");
     passed&=valid;
     if (c.mode=="still") qualified&=!good && h.peak==0;
-    else if (c.mode!="short" && c.mode!="mid") qualified&=good;
+    else if (c.mode!="short" && c.mode!="mid" && c.impedance_ratio()==5) qualified&=good;
     trials.push_back(row);
   }
   if (trials.empty() || !pending.empty()) throw std::runtime_error("Missing peel trials");
@@ -201,9 +202,11 @@ inline void review(std::istream& in,const std::filesystem::path& dir) {
 inline void test() {
   const Trial c{"A","peel","nominal",96,report_step};
   const Script path{c,0};
-  if (cases("peel").size()!=7 || cases("peelmesh").size()!=9 || cases("peeltime").size()!=9 ||
+  if (cases("peel").size()!=10 || cases("peelmesh").size()!=9 || cases("peeltime").size()!=9 ||
       path.opening(hold,false)!=0 || path.opening(hold,true)!=0 ||
-      std::abs(path.picker(hold)[2]-path.picker(.85)[2]-c.stroke())>1e-12 ||
+      std::abs(path.picker(hold)[2]-path.picker(.45)[2]-c.stroke())>1e-12 ||
+      std::abs(path.receiver(.45)[2]+.00018)>1e-12 ||
+      std::abs(path.receiver(hold)[2]-path.picker(hold)[2]-.00007)>1e-12 ||
       std::abs(path.receiver(hold)[2]-path.receiver(.85)[2]-c.stroke())>1e-12)
     throw std::runtime_error("Bad peel command");
   const double z=.008+section;

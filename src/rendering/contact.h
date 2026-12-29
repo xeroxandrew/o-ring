@@ -175,8 +175,8 @@ class ContactViews {
   void save_peel(const mjModel* m, mjData* d, const std::filesystem::path& output,
                  const std::string& plate, double t, double left, double right,
                  double clear_fraction, double minimum_gap, bool valid) {
-    const char* phase=t<.45?"INSERT":t<.48?"SEAT":t<.60?"LIFT":t<.70?"PICKER HOLD":
-                      t<.80?"APPROACH":t<.85?"CLOSE":t<1.25?"PEEL":"HOLD";
+    const char* phase=t<.45?"INSERT":t<.48?"SEAT":t<.60?"FIRST LIFT":
+                      t<.85?"PICKER HOLD":t<1.25?"PEEL":"HOLD";
     // Widen the view as the tools rise so the groove stays in frame.
     auto tip=[&](const char* name) {
       const int site=mj_name2id(m,mjOBJ_SITE,name);

@@ -155,7 +155,8 @@ class LaunchTests(unittest.TestCase):
         from cloud.trials import extraction_cases
         poses = ("nominal", "limit", "edge")
         self.assertEqual(extraction_cases("peel", "hook"),
-                         [(96, 25, mode) for mode in (*poses, "still", "short", "mid", "inward")])
+                         [(96, 25, mode) for mode in (*poses, "still", "short", "mid", "inward",
+                                                      "unit", "ten", "twenty")])
         self.assertEqual(extraction_cases("peelmesh", "hook"),
                          [(n, 25, mode) for mode in poses for n in (96, 192)]
                          + [(96, 25, mode) for mode in ("half", "limit_half", "edge_half")])
@@ -223,7 +224,8 @@ class LaunchTests(unittest.TestCase):
                             self.assertEqual(station.call_count, len(cases))
                             for call in station.call_args_list:
                                 self.assertEqual(call.kwargs, dict(tool="hook", pads=False, clip=True,
-                                                                   flexible=True, capture=True))
+                                                                   flexible=True, capture=True,
+                                                                   opposed=experiment.startswith("peel")))
                         self.assertEqual(reviewed, [] if fail else list(map(str, range(len(cases)))))
                         rows = [f"{i},{t}" for i in traces for t in (0.85, 0.94)]
                         self.assertEqual(merged, ["case,time_s", *rows] if traces and not fail else [])

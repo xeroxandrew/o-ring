@@ -32,7 +32,8 @@ def extraction_cases(experiment, tool):
         return ([(96, 25, name) for name in (*poses, "lower", "higher", "inward")]
                 + [(96, 12.5, name) for name in ("open", "smooth", "supported", "nominal")])
     if experiment == "peel":
-        return [(96, 25, name) for name in (*poses, "still", "short", "mid", "inward")]
+        return [(96, 25, name) for name in (*poses, "still", "short", "mid", "inward",
+                                            "unit", "ten", "twenty")]
     if experiment in ("handoff", "peelmesh"):
         mesh = [(n, 25, name) for name in poses for n in (96, 192)]
         mesh.extend((96, 25, name) for name in ("half", "limit_half", "edge_half"))
