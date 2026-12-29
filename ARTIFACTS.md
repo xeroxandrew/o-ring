@@ -1,13 +1,13 @@
 # Artifacts
 
-[Loaded contact](https://github.com/xeroxandrew/o-ring/releases/tag/station-contact) · [Free-space inspection](https://github.com/xeroxandrew/o-ring/releases/tag/station-v2) · [All releases](https://github.com/xeroxandrew/o-ring/releases)
+[Mesh convergence](https://github.com/xeroxandrew/o-ring/releases/tag/station-convergence) · [Original contact sweep](https://github.com/xeroxandrew/o-ring/releases/tag/station-contact) · [Free-space inspection](https://github.com/xeroxandrew/o-ring/releases/tag/station-v2) · [All releases](https://github.com/xeroxandrew/o-ring/releases)
 
 Recordings live on GitHub Releases. Append `.mp4` to the recording name in `artifact_id`. The `video` field records the release tag, SHA-256 and byte count. The contact runs use descriptive names. Older station videos use opaque names.
 
 The [index](artifacts/manifest.jsonl) points to each recording's source. For the first five contact recordings, we checked that the published simulation, models, build files, tests and worker match the originals byte for byte. The private inventory retains each original run revision.
 
 ```powershell
-$id = 'hook-a-load'
+$id = 'hook-a-7c748ff942de'
 .\.venv\Scripts\python.exe -B -m cloud.artifacts list
 .\.venv\Scripts\python.exe -B -m cloud.artifacts inspect $id
 ```
