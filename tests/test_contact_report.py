@@ -49,6 +49,15 @@ class ContactReportTests(unittest.TestCase):
         self.assertIn("First gap", page)
         self.assertIn("After withdrawal", page)
 
+    def test_patch_diagnostics_are_bounded_by_the_slide(self):
+        self.summary.update(slide_shared_steps=153, slide_transfers=2,
+                            sweep=dict(passed=True, failed_rows=0, mesh_change=.02,
+                                       time_change=.01, phase_change=.04))
+        self.assertIn("153 of 1200 steps", self.render())
+        self.summary["slide_shared_steps"] = 1201
+        with self.assertRaises(ValueError):
+            self.render()
+
     def test_legacy_contact_table_has_no_inferred_gaps(self):
         self.tables["contact"] = [[*row[:-7], row[-1]] for row in self.tables["contact"]]
         page = self.render()

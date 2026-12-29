@@ -10,6 +10,60 @@ namespace fs = std::filesystem;
 namespace {
 constexpr double load_threshold = 1e-7;  // N
 
+// Limit the nominal elastic overlap to 2 um under 8 mN. In the
+// elliptic cone the damping term also acts on slip velocity.
+constexpr double stiffness = .008 / 2e-6;
+constexpr double time_constant = .0003, damping_ratio = 1;
+constexpr double tau = time_constant*damping_ratio;
+
+double tip_impedance(double mass) {
+  const double impedance = 1 - mass/(stiffness*tau*tau);
+  if (!(impedance > 0 && impedance < 1)) throw std::runtime_error("Invalid patch mass");
+  return impedance;
+}
+
+void split_compliance(mjContact& a, mjContact& b) {
+  const double deepest = std::min(a.dist,b.dist);
+  const double ratio = (a.dist+b.dist)/deepest;
+  for (auto* c : {&a,&b}) {
+    const double impedance = 1 - (1-c->solimp[0])*ratio;
+    if (!(impedance > 0 && impedance < 1)) throw std::runtime_error("Invalid shared stiffness");
+    c->solimp[0] = c->solimp[1] = impedance;
+    // Damping acts on velocity even as the shallower penetration
+    // vanishes. Give each contact its share of the patch damping by
+    // depth. Keep tau = time constant * damping ratio unchanged.
+    const double fraction = std::max(1e-6,c->dist/deepest);
+    c->solref[0] = time_constant/fraction;
+    c->solref[1] = damping_ratio*fraction;
+  }
+}
+
+void test_compliance() {
+  for (int n : {48,96,192}) {
+    const double mass = .001/n;
+    for (double ratio : {0., .125, .5, 1.}) {
+      mjContact a{}, b{};
+      a.dist = -2e-6;
+      b.dist = a.dist*ratio;
+      a.solimp[0] = b.solimp[0] = tip_impedance(mass);
+      split_compliance(a,b);
+      auto force = [mass](const mjContact& c) {
+        if (c.solimp[0] != c.solimp[1]) throw std::runtime_error("Nonuniform patch impedance");
+        return -c.dist*mass / ((1-c.solimp[0])*tau*tau);
+      };
+      if (std::abs(force(a)+force(b)-.008) > 1e-12)
+        throw std::runtime_error("Static stiffness changed at a vertex");
+      auto damping = [mass](const mjContact& c) {
+        if (std::abs(c.solref[0]*c.solref[1]-tau) > 1e-12)
+          throw std::runtime_error("Patch time scale changed");
+        return 2*mass/((1-c.solimp[0])*c.solref[0]);
+      };
+      if (std::abs((damping(a)+damping(b))/(2*stiffness*tau*damping_ratio)-1) > 2e-6)
+        throw std::runtime_error("Damping changed at a vertex");
+    }
+  }
+}
+
 // A round tip can overlap two neighboring capsules near their common vertex.
 // They describe a single surface. Share its compliance so the elastic sum
 // is k * max(depth), continuous when either candidate leaves the patch.
@@ -36,13 +90,7 @@ void share_tip(const mjModel* m, mjData* d, int tool) {
       second = &c;
     }
   }
-  if (!second) return;
-  const double ratio = (first->dist+second->dist)/std::min(first->dist,second->dist);
-  for (auto* c : {first,second}) {
-    const double impedance = 1 - (1-c->solimp[0])*ratio;
-    if (!(impedance > 0 && impedance < 1)) throw std::runtime_error("Invalid shared stiffness");
-    c->solimp[0] = c->solimp[1] = impedance;
-  }
+  if (second) split_compliance(*first,*second);
 }
 
 struct Load {
@@ -223,6 +271,10 @@ void write(const fs::path& path, const std::string& data, bool append=false) {
 } // namespace
 
 int main(int argc,char** argv) try {
+  if (argc==2 && std::string_view(argv[1])=="--test") {
+    test_compliance();
+    return 0;
+  }
   if (argc!=6 && argc!=7) throw std::runtime_error("Usage: oring_contact scene.xml output A|B hook|probe case [frames]");
   const fs::path root(argv[2]);
   const std::string plate(argv[3]), tool(argv[4]), mode(argv[5]);
@@ -250,14 +302,7 @@ int main(int argc,char** argv) try {
   // impedance, keep m_node / ((1-d) tau^2) fixed as the grid changes.
   // The supporting floor is distributed across the loop and stays unchanged.
   if (m->opt.cone != mjCONE_ELLIPTIC) throw std::runtime_error("Expected elliptic contact");
-  // Limit the nominal elastic overlap to 2 um under 8 mN. In the
-  // elliptic cone the damping term also acts on slip velocity.
-  constexpr double stiffness = .008 / 2e-6;
-  constexpr double time_constant = .0003125, damping_ratio = .8;
-  constexpr double tau = time_constant*damping_ratio;
-  const double mass = m->body_mass[m->flex_vertbodyid[0]];
-  const double impedance = 1 - mass/(stiffness*tau*tau);
-  if (!(impedance > 0 && impedance < 1)) throw std::runtime_error("Invalid patch mass");
+  const double impedance = tip_impedance(m->body_mass[m->flex_vertbodyid[0]]);
   for (int i=0; i<m->ngeom; ++i) {
     if (m->geom_bodyid[i]!=mount) continue;
     m->geom_priority[i]=1;

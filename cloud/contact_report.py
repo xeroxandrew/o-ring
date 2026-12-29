@@ -112,10 +112,20 @@ def _review(summary):
     for name in ("mesh_change", "time_change", "phase_change"):
         value = checks[name]
         values.append("undefined" if value is None else f"{_numbers([value])[0]:.2%}")
+    distribution = ""
+    if "slide_transfers" in summary:
+        transfers = summary["slide_transfers"]
+        shared = summary["slide_shared_steps"]
+        samples = round(.06 / summary["timestep_s"])
+        if any(type(v) is not int or not 0 <= v <= samples for v in (transfers, shared)):
+            raise ValueError("Invalid patch counts")
+        distribution = (f"<p>During the recorded slide, multiple patches carried load for {shared} of "
+                        f"{samples} steps. The segment carrying the largest normal force changed "
+                        f"{transfers} times. A change can include a near tie at a shared vertex.</p>")
     return (f"<h2>Numerical screen · {status}</h2><p>{checks['failed_rows']} of 39 trials failed. "
             f"Maximum changes were {values[0]} on mesh refinement, {values[1]} on timestep "
             f"refinement and {values[2]} after rotating the ring by half an edge. "
-            "Each change must be below 10%.</p>")
+            "Each change must be below 10%.</p>" + distribution)
 
 
 def _contact(path, plate, tool):
