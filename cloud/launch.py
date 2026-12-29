@@ -158,9 +158,10 @@ def reconcile():
 def launch(cfg, experiment, plate, tool, video_draft=None):
     from cloud.worker import make_job
 
-    if cfg.get("phase", "reference") != experiment:
+    phase = "station" if experiment == "contact" else experiment
+    if cfg.get("phase", "reference") != phase:
         raise Blocked("Experiment differs from the approved allocation.")
-    station = experiment == "station"
+    station = phase == "station"
     if station:
         draft = draft_id(video_draft)
     elif video_draft is not None:
@@ -176,7 +177,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None):
         key = artifacts.new_id()
         volume = volume_name(create=True)
         app, job = make_job(volume, experiment)
-        record("reserve", phase=experiment, plate=plate, tool=tool, artifact_id=key,
+        record("reserve", phase=phase, experiment=experiment, plate=plate, tool=tool, artifact_id=key,
                commit=commit, amount=str(reserved),
                workspace_metered=str(metered), workspace_billed=str(billed))
         print(f"Run reserved for {key}", flush=True)
@@ -243,7 +244,7 @@ def main():
     for name in ("estimate", "reconcile"):
         cmds.add_parser(name)
     run = cmds.add_parser("run")
-    run.add_argument("experiment", choices=("reference", "station"), nargs="?", default="reference")
+    run.add_argument("experiment", choices=("reference", "station", "contact"), nargs="?", default="reference")
     run.add_argument("--plate", choices=("A", "B"), default="A")
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")

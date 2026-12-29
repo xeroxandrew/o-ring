@@ -33,7 +33,7 @@ def player(artifact_id: str, tag: str = "station-v1") -> str:
     if not isinstance(artifact_id, str) or not re.fullmatch(r"art_[a-f0-9]{32}", artifact_id):
         raise ValueError("Invalid station artifact ID")
     url = f"{_release(tag)}{artifact_id}.mp4"
-    return f"""<video controls muted playsinline preload="none" aria-label="Five synchronized simulation views"
+    return f"""<video controls muted playsinline preload="none" aria-label="Synchronized simulation views"
 src="{url}"></video>
 <p>If playback is unavailable, <a href="{url}" rel="noreferrer">download the MP4 from GitHub</a>.</p>"""
 

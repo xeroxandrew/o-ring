@@ -16,7 +16,7 @@ SOURCES = (
 )
 
 STATION = (
-    "cloud/scene.py", "cloud/fixture.py", "cloud/station_report.py",
+    "cloud/scene.py", "cloud/fixture.py", "cloud/station_report.py", "cloud/contact_report.py",
     "src/simulation/station.cpp", "src/physics/validation.cpp", "src/robotics/arms.h",
     "src/physics/fixture.cpp", "models/station.xml", "models/tools/hook.xml", "models/tools/probe.xml",
     "src/physics/friction.cpp", "src/physics/squeeze.cpp", "src/physics/seams.cpp",
@@ -25,9 +25,10 @@ STATION = (
 
 
 def make_job(volume_name: str, experiment: str):
-    if experiment not in {"reference", "station"}:
+    if experiment not in {"reference", "station", "contact"}:
         raise ValueError("Unknown experiment")
-    station = experiment == "station"
+    contact = experiment == "contact"
+    station = contact or experiment == "station"
     version = "4.2.0"
     digest = "dcee29be206ff8a6505e976c92276943eefc5b7dc74a5ff3cd2522ef03df3152"
     url = (
@@ -102,6 +103,34 @@ def make_job(volume_name: str, experiment: str):
                     args, cwd="/root", check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
                 ).stdout
 
+            def test_contact(build, run):
+                nonlocal stage
+                from cloud.scene import make_station
+
+                ring, scene = build / "ring.xml", build / "station.xml"
+                frames = build / "frames"
+                # Independent refinements around the recorded 96-node, 50 us run.
+                for nodes, dt in [(96, 50), (48, 50), (192, 50), (96, 100), (96, 25)]:
+                    central = (nodes, dt) == (96, 50)
+                    args = (build / "oring_fixture", plate, str(nodes), f"{dt}e-6", ring)
+                    stage = "fixture"
+                    execute(*args)
+                    make_station(Path("/opt/yam"), scene, ring, tool=tool)
+                    stage = "contact"
+                    stroke = (build / "oring_contact", scene, run, plate, tool)
+                    execute(*stroke, "nominal", *([frames] if central else []))
+                    if central:
+                        for mode in ("clear", "smooth", "angle"):
+                            execute(*stroke, mode)
+                    for test in ("friction", "squeeze"):
+                        stage = test
+                        execute(build / f"oring_{test}", ring, run / f"{test}.csv")
+                    if central:
+                        stage = "alignment"
+                        execute(*args, "half")
+                        make_station(Path("/opt/yam"), scene, ring, tool=tool)
+                        execute(*stroke, "half")
+
             def inspect_station(build, run):
                 nonlocal stage
                 from cloud.fixture import DEVELOPMENT, MESHES, TIMESTEPS
@@ -119,11 +148,17 @@ def make_job(volume_name: str, experiment: str):
                 scene = make_station(Path("/opt/yam"), build / "station.xml", build / "ring.xml", tool=tool)
                 frames = build / "frames"
                 execute(build / "oring_station", scene, run, frames, plate, tool)
+
+            def encode_video(build, run):
+                nonlocal stage
+                frames = build / "frames"
                 stage = "encode"
                 encode = ("ffmpeg", "-v", "error", "-nostdin")
                 execute(*encode, "-framerate", "20", "-i", frames / "%d.ppm", "-an", "-c:v",
-                        "libx264", "-threads", "2", "-crf", "17", "-pix_fmt", "yuv420p", build / "views.mp4")
-                execute(*encode, "-i", frames / "29.ppm", "-q:v", "2", run / "preview.jpg")
+                        "libx264", "-threads", "2", "-crf", "17", "-pix_fmt", "yuv420p",
+                        "-movflags", "+faststart", build / "views.mp4")
+                execute(*encode, "-i", frames / ("17.ppm" if contact else "29.ppm"),
+                        "-q:v", "2", run / "preview.jpg")
 
             def prepare(root):
                 nonlocal stage
@@ -138,7 +173,10 @@ def make_job(volume_name: str, experiment: str):
                 stage = "simulation"
                 run.mkdir(exist_ok=False)
                 (run / "ctest.log").write_bytes(log)
-                if station:
+                if contact:
+                    from cloud.contact_report import render_report
+                    test_contact(build, run)
+                elif station:
                     from cloud.station_report import render_report
                     inspect_station(build, run)
                 else:
@@ -147,13 +185,18 @@ def make_job(volume_name: str, experiment: str):
 
                 stage = "report"
                 summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
-                passed = summary["arms"]["passed"] if station else summary["passed"]
-                if summary["mujoco_version"] != version or passed is not True:
+                # A finite measurement that fails its physical screen is still evidence.
+                # Invalid simulations exit nonzero before reaching this point.
+                if summary["mujoco_version"] != version:
+                    raise ValueError
+                if not contact and (summary["arms"] if station else summary)["passed"] is not True:
                     raise ValueError
                 if station and (summary["replay_identical"] is not True or
                                 (summary["plate"], summary["tool"]) != (plate, tool)):
                     raise ValueError
                 if station:
+                    encode_video(build, run)
+                    stage = "report"
                     render_report(run, tag=video_draft)
                 else:
                     render_report(run)
@@ -178,7 +221,7 @@ def make_job(volume_name: str, experiment: str):
                         raise ValueError
                     config["video"] = {"tag": video_draft, "sha256": hashlib.sha256(clip).hexdigest(),
                                        "size_bytes": len(clip)}
-                    config.update(plate=plate, tool=tool, nodes=48,
+                    config.update(plate=plate, tool=tool, nodes=96 if contact else 48,
                                   upstream=json.loads(Path("/opt/yam/source.json").read_text()))
                 public_record = register(root, artifact_id, commit, config)
                 if verify(root, artifact_id) != public_record:

@@ -64,6 +64,21 @@ class ArtifactTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 artifacts.validate_public({**record, "video": {**video, **field}})
 
+    def test_contact_requires_all_three_native_measurements(self):
+        config = dict(experiment="contact", video=dict(tag="station-contact",
+                                                      sha256="a"*64, size_bytes=321))
+        for name in ("preview.jpg", "ctest.log", "contact.csv", "squeeze.csv"):
+            (self.run / name).write_bytes(b"test")
+        with self.assertRaises(ValueError):
+            artifacts.register(self.root, self.key, "a"*40, config)
+        (self.run / "friction.csv").write_bytes(b"test")
+        row = artifacts.register(self.root, self.key, "a"*40, config)
+        self.assertEqual(artifacts.verify(self.root, self.key), row)
+        self.mock_volume()
+        self.assertEqual(artifacts.read_remote("example", self.key, "squeeze.csv"), (row, b"test"))
+        with self.assertRaises(ValueError):
+            artifacts.read_remote("example", self.key, "views.mp4")
+
     def test_verified_lookup_and_projection(self):
         (self.run / "ctest.log").write_bytes(b"OK")
         public = self.register()

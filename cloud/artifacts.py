@@ -15,6 +15,7 @@ MANIFEST = Path("artifacts/manifest.jsonl")
 _REQUIRED = {"summary.json", "trajectory.csv", "report.html"}
 _REFERENCE_FILES = _REQUIRED | {"ctest.log"}
 _STATION_FILES = _REFERENCE_FILES | {"validation.csv", "preview.jpg"}
+_CONTACT_FILES = _REFERENCE_FILES | {"contact.csv", "friction.csv", "squeeze.csv", "preview.jpg"}
 VIDEO_TAG = re.compile(r"station-[a-z0-9][a-z0-9-]{0,47}")
 VIDEO_LIMIT = 16 * 1024 * 1024
 _METADATA_LIMIT = 256 * 1024
@@ -34,11 +35,20 @@ _STATION = {
     "description": "Arm approach, five camera views and separate ring recovery tests.",
 }
 _LINKED = {**_STATION, "version": "2"}
-MEMBERS = sorted(_STATION_FILES | {"views.mp4"})
+_CONTACT = {
+    **_LINKED,
+    "name": "Loaded YAM contact",
+    "description": "Press and slide trials, free-ring friction and opposing load tests.",
+}
+MEMBERS = sorted(_STATION_FILES | _CONTACT_FILES | {"views.mp4"})
 
 
-def _check_files(names, station, linked=False):
-    if station and names != (_STATION_FILES if linked else set(MEMBERS)):
+def _check_files(names, station, linked=False, contact=False):
+    if contact:
+        if not (station and linked and names == _CONTACT_FILES):
+            raise ValueError("Unexpected or missing contact files")
+        return
+    if station and names != (_STATION_FILES if linked else _STATION_FILES | {"views.mp4"}):
         raise ValueError("Unexpected or missing station files")
     if not station and not _REQUIRED <= names <= _REFERENCE_FILES:
         raise ValueError("Unexpected or missing reference files")
@@ -67,7 +77,7 @@ def validate_public(record: dict) -> dict:
         raise ValueError("Expected string metadata")
     stamp = record["created_at"]
     if (
-        not any(all(record[k] == v for k, v in kind.items()) for kind in (_FIXED, _STATION, _LINKED))
+        not any(all(record[k] == v for k, v in kind.items()) for kind in (_FIXED, _STATION, _LINKED, _CONTACT))
         or not _ID.fullmatch(record["artifact_id"])
         or not re.fullmatch(r"exp_[0-9a-f]{32}", record["experiment_id"])
         or not re.fullmatch(r"[0-9a-f]{40}", record["git_commit"])
@@ -107,11 +117,11 @@ def _run(root, artifact_id: str) -> Path:
     return run
 
 
-def _inventory(run: Path, *, registered: bool, station: bool, linked=False) -> dict:
+def _inventory(run: Path, *, registered: bool, station: bool, linked=False, contact=False) -> dict:
     names = {p.name for p in run.iterdir()}
     if registered:
         names.discard("private.json")
-    _check_files(names, station, linked)
+    _check_files(names, station, linked, contact)
     files = {}
     for name in sorted(names):
         path = run / name
@@ -129,11 +139,13 @@ def register(root, artifact_id: str, git_commit: str, config: dict) -> dict:
     if not isinstance(config, dict):
         raise ValueError("Expected a configuration object")
     run = _run(root, artifact_id)
-    station = config.get("experiment") == "station"
+    contact = config.get("experiment") == "contact"
+    station = contact or config.get("experiment") == "station"
     linked = station and "video" in config
-    files = _inventory(run, registered=False, station=station, linked=linked)
+    files = _inventory(run, registered=False, station=station, linked=linked, contact=contact)
+    kind = _CONTACT if contact else _LINKED if linked else _STATION if station else _FIXED
     public = validate_public({
-        **(_LINKED if linked else _STATION if station else _FIXED),
+        **kind,
         **({"video": config["video"]} if linked else {}),
         "artifact_id": artifact_id,
         "experiment_id": "exp_" + secrets.token_hex(16),
@@ -156,8 +168,8 @@ def _parse_private(raw: bytes, artifact_id: str) -> tuple[dict, dict]:
     files = private["files"]
     if not isinstance(files, dict):
         raise ValueError("Unexpected or missing inventory members")
-    station = public["name"] == _STATION["name"]
-    _check_files(files.keys(), station, "video" in public)
+    station = public["name"] != _FIXED["name"]
+    _check_files(files.keys(), station, "video" in public, public["name"] == _CONTACT["name"])
     for name, entry in files.items():
         if (
             not isinstance(entry, dict)
@@ -180,8 +192,8 @@ def verify(root, artifact_id: str) -> dict:
     path = run / "private.json"
     _plain(path)
     public, files = _parse_private(path.read_bytes(), artifact_id)
-    if files != _inventory(run, registered=True, station=public["name"] == _STATION["name"],
-                            linked="video" in public):
+    if files != _inventory(run, registered=True, station=public["name"] != _FIXED["name"],
+                            linked="video" in public, contact=public["name"] == _CONTACT["name"]):
         raise ValueError("Artifact integrity check failed")
     return public
 
