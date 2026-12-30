@@ -148,8 +148,11 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
     right.blades.sample(m,d,dr,false);
     left.pads.prepare(d);
     right.pads.prepare(d);
-    if (peeling && !carrying) loss.impedance=std::max({loss.impedance,left.pads.max_impedance(),
-                                          right.pads.max_impedance()});
+    if (peeling) {
+      loss.impedance=std::max({loss.impedance,left.pads.max_impedance(),right.pads.max_impedance()});
+      if (carrying && loss.impedance>=.9999)
+        throw std::runtime_error("Transfer pad impedance reached solver clamp");
+    }
     // Contact positions and forces belong to the start of this step.
     // Read both slider velocities before step2 advances the state.
     const double outer=d->qvel[m->jnt_dofadr[right.joint[0]]];
@@ -181,6 +184,7 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
       const auto progress=k<=ticks(peel::finish)?peel::measure(d->flexvert_xpos,s.run.nodes):peel::Arc{};
       if (k<=ticks(peel::finish)) hold.sample(t,progress,l,v,left_arc-z,local-rz);
       if (carrying) {
+        carry.contact(m,t,l.other?l.other_geom:v.other_geom);
         const auto pos=opening.measure(d->flexvert_xpos,s.run.nodes);
         carry.sample(s.run,t,pos,l,v,left_arc-z,local-rz);
         if (record && k%stride==0)

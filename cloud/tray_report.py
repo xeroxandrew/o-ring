@@ -1,5 +1,6 @@
 """Show the native transfer and final hold above the collection tray."""
 
+import csv
 import json
 import math
 from pathlib import Path
@@ -14,23 +15,28 @@ from cloud.trials import TRAY, extraction_cases
 
 TRACE = ("time_s,left_outer_n,left_inner_n,right_outer_n,right_inner_n,center_x_m,center_y_m,"
          "bottom_m,rim_gap_m,inside_m,left_up_n,right_up_n,drift_m,overlap_m").split(",")
-CHECKS = ("plate,tool,experiment,case,nodes,dt_s,shallow_um,radial_um,ratio,pad_n_m,pad_tau_us,"
+ORIGINAL = ("plate,tool,experiment,case,nodes,dt_s,shallow_um,radial_um,ratio,pad_n_m,pad_tau_us,"
           "target_x_m,target_y_m,peel_gap_m,peel_slip_m,travel_gap_m,rim_gap_m,inside_m,error_m,"
           "drift_m,left_slip_m,right_slip_m,left_up_n,right_up_n,left_gap_m,right_gap_m,overlap_m,"
           "tracking_m,strain,bend_m,speed_rad_s,first_loss_ms,peak_ms,peak_surface,rigid_pair,"
           "faults,valid,retained,arrived,outcome").split(",")
+CHECKS = [*ORIGINAL, "other_geom", "other_ms"]
 _OUTCOMES = ("arrived", "short", "lost", "unsafe", "invalid")
 _FAULTS = (*_PEEL_FAULTS, "failed peel")
 _MILLIMETERS = ("target_x", "target_y", "peel_gap", "travel_gap", "rim_gap", "inside", "error")
 
 
 def _trials(path, plate, experiment, duration):
+    with path.open(encoding="utf-8", newline="") as stream:
+        legacy = next(csv.reader(stream), None) == ORIGINAL
+    if legacy and experiment == "traygrip":
+        raise ValueError("Missing off-pad measurements")
     cases = extraction_cases(experiment, "hook")
     expected = {(case, n, step / 1e6) for n, step, case in cases}
     nodes, step, recorded = cases[0]
     trials = []
-    for row in _rows(path, CHECKS):
-        p, tool, exp, case, n, dt, *raw, surface, pair, faults, valid, retained, arrived, result = row
+    for row in _rows(path, ORIGINAL if legacy else CHECKS):
+        p, tool, exp, case, n, dt, *raw, surface, pair, faults, valid, retained, arrived, result = row[:len(ORIGINAL)]
         key = case, int(n), float(dt)
         if (p, tool, exp) != (plate, "hook", experiment) or key not in expected:
             raise ValueError("Unexpected or duplicate tray trial")
@@ -43,7 +49,19 @@ def _trials(path, plate, experiment, duration):
                 or result not in _OUTCOMES or (result == "invalid") != bool(mask)
                 or (result == "arrived") != (arrived == "1") or (arrived == "1" and retained != "1")):
             raise ValueError("Invalid tray flags")
-        values = dict(zip(CHECKS[6:-7], _numbers(raw), strict=True))
+        values = dict(zip(ORIGINAL[6:-7], _numbers(raw), strict=True))
+        if not legacy:
+            geom, time = row[-2:]
+            ms, = _numbers([time])
+            if mask & 2:
+                if (not re.fullmatch(r"[A-Za-z0-9_]+", geom) or geom == "none"
+                        or not 0 <= ms <= duration * 1e3 + 1e-8):
+                    raise ValueError("Invalid off-pad contact")
+                values.update(other_geom=geom, other_ms=ms)
+            elif geom != "none" or ms != -1:
+                raise ValueError("Unexpected off-pad contact")
+            else:
+                values.update(other_geom="—", other_ms="—")
         if (surface not in _SURFACES or (surface == "none") != (values["peak_ms"] == -1)
                 or not re.fullmatch(r"none|[A-Za-z0-9_-]+[+/][A-Za-z0-9_-]+", pair)):
             raise ValueError("Invalid contact record")
@@ -89,12 +107,13 @@ def render_report(run: Path, tag: str) -> Path:
             or spacing != .001 or hold <= 1.35 or abs(duration - hold - .1) > 1e-8):
         raise ValueError("Invalid tray summary")
     change = _change(summary["max_change"])
+    probe = experiment == "traygrip"
     trials = _trials(run / "validation.csv", plate, experiment, duration)
     (case, nodes, step), recorded, _ = trials[0]
     if (dt != step or summary["outcome"] != recorded["outcome"]
             or summary["passed"] != all(flag == "Valid" for _, _, flag in trials)
-            or summary["qualified"] and not (summary["passed"] and summary["replay_identical"]
-                                             and recorded["outcome"] == "arrived")):
+            or summary["qualified"] and (probe or not summary["passed"] or not summary["replay_identical"]
+                                         or recorded["outcome"] != "arrived")):
         raise ValueError("Inconsistent tray summary")
     plots = _plots(run / "trajectory.csv", duration, spacing)
     arrival = _table(trials, "Travel and final position", {
@@ -105,10 +124,12 @@ def render_report(run: Path, tag: str) -> Path:
         "peel_gap_mm": "Peel gap<br>mm", "peel_slip_m": "Peel slip<br>µm", "drift_m": "Drift<br>µm",
         "first_loss_ms": "First loss<br>ms", "left_slip_m": "Picker slip<br>µm",
         "right_slip_m": "Receiver slip<br>µm", "left_up_n": "Picker up<br>mN", "right_up_n": "Receiver up<br>mN"})
+    contact = ({"other_geom": "First off-pad<br>contact", "other_ms": "Contact time<br>ms"}
+               if "other_geom" in recorded else {})
     setup = _table(trials, "Placement and motion", {
         "shallow_um": "Shallow<br>µm", "radial_um": "Radial<br>µm", "ratio": "Impedance<br>ratio",
         "pad_n_m": "Pad stiffness<br>N/m", "pad_tau_us": "Pad response<br>µs",
-        "speed_rad_s": "Peak speed<br>rad/s", "tracking_m": "Tracking<br>µm"})
+        **contact, "speed_rad_s": "Peak speed<br>rad/s", "tracking_m": "Tracking<br>µm"})
     checks = _table(trials, "Contact checks", {
         "left_gap_m": "Picker gap<br>µm", "right_gap_m": "Receiver gap<br>µm",
         "overlap_m": "Peak overlap<br>µm", "peak_ms": "Peak time<br>ms", "peak_surface": "Surface",
@@ -118,20 +139,24 @@ def render_report(run: Path, tag: str) -> Path:
                 "Five repeats the nominal motion at impedance ratio 5.",
         "traymesh": "Each placement repeats with a denser mesh and a separate half-edge shift.",
         "traytime": "Each placement repeats at smaller timesteps on the same mesh.",
+        "traygrip": "Each trial uses a fixed pad response. Compare stiffness and response time "
+                    "with the first unexpected ring contact outside the pads.",
     }
     replay = "identical" if summary["replay_identical"] else "mismatch"
     status = "Passed" if summary["passed"] else "Failed"
     qualified = "Passed" if summary["qualified"] else "Failed"
+    qualification = ("<b>Diagnostic only</b>" if probe else
+                     f'<b class="{qualified}">Qualification · {qualified}</b>')
     comparison = f"<span>Maximum change · {change}</span>" if summary["max_change"] is not None else ""
     policy = _policy(tag).replace("script-src 'unsafe-inline'", "script-src 'none'")
     page = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 {policy}<title>Tray transfer · Plate {plate}</title><style>{_STYLE}</style></head><body>
 <header>O-RING ROBOTICS · Plate {plate} · MuJoCo {version}</header>
-<h1>Transfer over the tray</h1>
+<h1>{"Grip during tray transfer" if probe else "Transfer over the tray"}</h1>
 <div class="results"><strong>{case.capitalize()} · {recorded["outcome"]}</strong>
 <b class="{status}">Numerical checks · {status}</b>
-<b class="{qualified}">Qualification · {qualified}</b>{comparison}</div>
+{qualification}{comparison}</div>
 <p>After peeling, both clips carry the ring toward the tray. The script commands a hold from
 {hold*1000:g} to {duration*1000:g} ms. It stops before release. {variants[experiment]}</p>
 <p>Recorded case · {case} · {nodes} nodes · {dt*1e6:g} µs steps · Reset replay {replay}

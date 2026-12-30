@@ -16,7 +16,8 @@ struct Trial {
   int nodes;
   double dt;
   bool tray() const {
-    return experiment=="tray" || experiment=="traymesh" || experiment=="traytime";
+    return experiment=="tray" || experiment=="traymesh" || experiment=="traytime" ||
+           experiment=="traygrip";
   }
   double travel_x() const { return mode=="near"?.025:.050; }
   double travel_y() const { return mode=="near"?.075:.150; }
@@ -64,6 +65,11 @@ struct Trial {
   // Change normal compliance while keeping K * tau fixed in the
   // production pair. The two one-factor trials separate these effects.
   int pad_stiffness() const {
+    if (tray()) {
+      if (mode=="original" || mode=="damped") return 40000;
+      if (mode=="double" || mode=="longer") return 80000;
+      return 120000;
+    }
     if (peel()) {
       if (experiment=="peeldrop" || mode=="legacy" || mode=="damped") return 4000;
       if (mode=="soft") return 8000;
@@ -75,6 +81,11 @@ struct Trial {
     return mode=="firm"?12000:8000;
   }
   int pad_tau_us() const {
+    if (tray()) {
+      if (mode=="damped") return 600;
+      if (mode=="longer") return 450;
+      return mode=="matched"?100:300;
+    }
     if (staged() && mode.starts_with("gentle")) return 150;
     if (peel()) return mode=="fastpad"?75:mode=="damped"?1200:300;
     if (mode=="legacy" || mode=="slow" || mode=="quick" || mode=="stiff") return 300;

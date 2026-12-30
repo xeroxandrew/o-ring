@@ -155,6 +155,8 @@ class LaunchTests(unittest.TestCase):
         from cloud.trials import extraction_cases
         self.assertEqual(extraction_cases("tray", "hook"), [(96, 25, name) for name in
                          ("nominal", "limit", "edge", "inward", "near", "five")])
+        self.assertEqual(extraction_cases("traygrip", "hook"), [(96, 25, name) for name in
+                         ("nominal", "original", "damped", "double", "matched", "longer", "edge", "five")])
         for suffix in ("mesh", "time"):
             self.assertEqual(extraction_cases("tray" + suffix, "hook"),
                              extraction_cases("peel" + suffix, "hook"))

@@ -3,7 +3,7 @@
 SHALLOW = ("depth", "refine", "damping", "threshold")
 CAPTURE = ("capture", "handoff", "timing", "finest", "slipout")
 PEEL = ("peel", "peelmesh", "peeltime", "peeldrop", "peelpad", "peelseat")
-TRAY = ("tray", "traymesh", "traytime")
+TRAY = ("tray", "traymesh", "traytime", "traygrip")
 DUAL_ARM = CAPTURE + PEEL + TRAY
 
 
@@ -37,6 +37,9 @@ def extraction_cases(experiment, tool):
                                             "five", "ten", "twenty")]
     if experiment == "tray":
         return [(96, 25, name) for name in (*poses, "inward", "near", "five")]
+    if experiment == "traygrip":
+        return [(96, 25, name) for name in ("nominal", "original", "damped", "double",
+                                            "matched", "longer", "edge", "five")]
     if experiment == "peeldrop":
         return ([(96, step, "unit") for step in (25, 12.5, 6.25)]
                 + [(96, step, "floor") for step in (12.5, 6.25)])

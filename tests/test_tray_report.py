@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from cloud.tray_report import CHECKS, TRACE, render_report
+from cloud.tray_report import CHECKS, ORIGINAL, TRACE, render_report
 from cloud.trials import extraction_cases
 
 
@@ -32,7 +32,7 @@ class TrayReportTests(unittest.TestCase):
                 8000, 300, .025 if near else .05, .075 if near else .15, .003, 15e-6, .0025,
                 .005, -.04 if near else .006, .00019, .00025, 37e-6, 16e-6, .005, .0048,
                 25e-6, 32e-6, 4e-6, 19e-6, .004, 23e-6, .61, -1, 375, "receiver", "none",
-                0, 1, 1, int(not near), "short" if near else "arrived"])
+                0, 1, 1, int(not near), "short" if near else "arrived", "none", -1])
 
     def trace(self, count=4101, bad=None):
         with (self.run / "trajectory.csv").open("w", newline="", encoding="utf-8") as f:
@@ -86,22 +86,56 @@ class TrayReportTests(unittest.TestCase):
     def test_native_failures(self):
         for outcome in ("lost", "unsafe", "short"):
             self.summary.update(qualified=False, outcome=outcome)
-            self.rows[0][-3:] = [int(outcome != "lost"), 0, outcome]
+            self.rows[0][-5:-2] = [int(outcome != "lost"), 0, outcome]
             html = self.render()
             self.assertIn(f"Nominal · {outcome}", html)
             self.assertIn("Numerical checks · Passed", html)
             self.assertIn("Qualification · Failed", html)
         self.summary.update(passed=False, outcome="invalid")
-        self.rows[0][-6:] = ["plate+tip", 20, 0, 0, 0, "invalid"]
+        self.rows[0][-8:-2] = ["plate+tip", 20, 0, 0, 0, "invalid"]
         html = self.render()
         self.assertIn("Nominal · invalid", html)
         self.assertIn("plate or tool strike, overlap", html)
         self.assertEqual(html.count('<tr class="Failed">'), 4)
         self.rows[0][CHECKS.index("first_loss_ms")] = 450
-        self.rows[0][-6:-4] = ["none", 1024]
+        self.rows[0][-8:-6] = ["none", 1024]
         html = self.render()
         self.assertIn("<td>450</td>", html)
         self.assertIn("failed peel", html)
+
+    def test_grip_diagnostics(self):
+        self.trials("B", "traygrip")
+        self.summary.update(qualified=False)
+        html = self.render()
+        self.assertIn("Diagnostic only", html)
+        self.assertNotIn("Qualification · Passed", html)
+        self.assertEqual(html.count('<tr class="Valid">'), 4*8)
+        self.summary.update(qualified=True)
+        with self.assertRaisesRegex(ValueError, "Inconsistent"):
+            self.render()
+        self.summary.update(qualified=False, passed=False, outcome="invalid")
+        self.rows[0][-7:] = [2, 0, 0, 0, "invalid", "right_blade_2", 1812.75]
+        html = self.render()
+        self.assertIn("First off-pad", html)
+        self.assertIn("<td>right_blade_2</td><td>1812.75</td>", html)
+        self.assertIn("unintended contact", html)
+        self.assertEqual(html.count('<tr class="Failed">'), 4)
+        for geom, ms in (("none", -1), ("none", 12), ("body", -1), ("body", 4101),
+                         ("left/pad", 1800), ("<b>", 1), ("", 1), ("x", "nan")):
+            self.rows[0][-2:] = [geom, ms]
+            with self.subTest(geom=geom, ms=ms), self.assertRaises(ValueError):
+                self.render()
+
+    def test_missing_contact_columns(self):
+        self.rows = [row[:len(ORIGINAL)] for row in self.rows]
+        html = self.render(columns=ORIGINAL)
+        self.assertIn("Nominal · arrived", html)
+        self.assertNotIn("First off-pad", html)
+        self.trials("A", "traygrip")
+        self.summary.update(qualified=False)
+        self.rows = [row[:len(ORIGINAL)] for row in self.rows]
+        with self.assertRaisesRegex(ValueError, "Missing off-pad"):
+            self.render(columns=ORIGINAL)
 
     def test_inconsistent_schedule(self):
         with self.assertRaisesRegex(ValueError, "column names"):
@@ -121,7 +155,8 @@ class TrayReportTests(unittest.TestCase):
         for key, bad in (("plate", "C"), ("case", "bad"), ("dt_s", 0), ("ratio", 0), ("pad_n_m", -1),
                          ("target_x_m", "nan"), ("first_loss_ms", 449.99), ("first_loss_ms", 4400), ("peak_ms", -2),
                          ("peak_surface", "<script>"), ("rigid_pair", "<img>"), ("faults", 2048),
-                         ("valid", 0), ("retained", 0), ("arrived", 2), ("outcome", "unsafe")):
+                         ("valid", 0), ("retained", 0), ("arrived", 2), ("outcome", "unsafe"),
+                         ("other_geom", "blade"), ("other_ms", 1400)):
             idx = CHECKS.index(key)
             prior = self.rows[0][idx]
             self.rows[0][idx] = bad

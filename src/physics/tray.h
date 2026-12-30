@@ -9,7 +9,7 @@ constexpr auto header="plate,tool,experiment,case,nodes,dt_s,shallow_um,radial_u
     "pad_tau_us,target_x_m,target_y_m,peel_gap_m,peel_slip_m,travel_gap_m,rim_gap_m,inside_m,"
     "error_m,drift_m,left_slip_m,right_slip_m,left_up_n,right_up_n,left_gap_m,right_gap_m,"
     "overlap_m,tracking_m,strain,bend_m,speed_rad_s,first_loss_ms,peak_ms,peak_surface,"
-    "rigid_pair,faults,valid,retained,arrived,outcome";
+    "rigid_pair,faults,valid,retained,arrived,outcome,other_geom,other_ms";
 constexpr auto trace_header="time_s,left_outer_n,left_inner_n,right_outer_n,right_inner_n,"
     "center_x_m,center_y_m,bottom_m,rim_gap_m,inside_m,left_up_n,right_up_n,drift_m,overlap_m\n";
 
@@ -76,6 +76,15 @@ struct Carry {
   double ls=0,rs=0,left=0,right=0,speed=0,loss=-1;
   double lp0=0,rp0=0,lh=0,rh=0;
   int samples=0;
+  std::string other="none";
+  double other_ms=-1;
+
+  void contact(const mjModel* m,double t,int geom) {
+    if (other_ms>=0 || geom<0) return;
+    const char* name=mj_id2name(m,mjOBJ_GEOM,geom);
+    other=name?name:"geom_"+std::to_string(geom);
+    other_ms=t*1000;
+  }
 
   void sample(const Trial& c,double t,const Position& p,const Load& l,const Load& r,
               double lp,double rp) {
@@ -130,7 +139,7 @@ struct Carry {
      <<drift<<','<<ls<<','<<rs<<','<<left<<','<<right<<','<<r.left_gap<<','<<r.right_gap<<','
      <<r.overlap<<','<<r.tracking<<','<<r.strain<<','<<r.bend<<','<<speed<<','<<loss<<','
      <<r.peak_ms<<','<<r.surface<<','<<r.pair<<','<<r.faults<<','<<(!r.faults)<<','
-     <<retained(r)<<','<<arrived(r)<<','<<outcome(r)<<'\n';
+     <<retained(r)<<','<<arrived(r)<<','<<outcome(r)<<','<<other<<','<<other_ms<<'\n';
     return o.str();
   }
 };
@@ -138,6 +147,12 @@ struct Carry {
 inline std::set<peel::Key> cases(const std::string& experiment) {
   if (experiment=="traymesh") return peel::cases("peelmesh");
   if (experiment=="traytime") return peel::cases("peeltime");
+  if (experiment=="traygrip") {
+    std::set<peel::Key> probes;
+    for (auto name:{"nominal","original","damped","double","matched","longer","edge","five"})
+      probes.emplace(name,96,report_step);
+    return probes;
+  }
   if (experiment!="tray") throw std::runtime_error("Unknown tray experiment");
   std::set<peel::Key> keys;
   for (auto name:{"nominal","limit","edge","inward","near","five"})
@@ -179,7 +194,9 @@ inline void review(std::istream& in,const std::filesystem::path& dir) {
           >>pad>>tau>>x>>y>>c.peel_gap>>c.peel_slip>>c.travel>>c.rim>>c.inside>>c.error
           >>c.drift>>c.ls>>c.rs>>c.left>>c.right>>r.left_gap>>r.right_gap>>r.overlap
           >>r.tracking>>r.strain>>r.bend>>c.speed>>c.loss>>r.peak_ms>>r.surface>>r.pair
-          >>r.faults>>valid>>held>>arrived>>result) || is>>extra || tool!="hook" ||
+          >>r.faults>>valid>>held>>arrived>>result>>c.other>>c.other_ms) || is>>extra || tool!="hook" ||
+        ((r.faults&2) ? (c.other=="none" || c.other_ms<0 || c.other_ms>stop*1000+1e-8)
+                      : (c.other!="none" || c.other_ms!=-1)) ||
         (t.plate!="A" && t.plate!="B") || shallow!=t.shallow() || radial!=t.radial() ||
         ratio!=t.impedance_ratio() || pad!=t.pad_stiffness() || tau!=t.pad_tau_us() ||
         x!=t.travel_x() || y!=t.travel_y() || valid!=!r.faults || held!=c.retained(r) ||
@@ -194,7 +211,7 @@ inline void review(std::istream& in,const std::filesystem::path& dir) {
       throw std::runtime_error("Mixed tray trials");
     if (!pending.erase({t.mode,t.nodes,t.dt})) throw std::runtime_error("Unexpected tray case");
     passed&=valid;
-    qualified&=t.mode=="near"?result=="short":bool(arrived);
+    qualified&=t.experiment!="traygrip" && (t.mode=="near"?result=="short":bool(arrived));
     rows.push_back(row);
   }
   if (rows.empty() || !pending.empty()) throw std::runtime_error("Missing tray trials");
@@ -223,7 +240,7 @@ inline void review(std::istream& in,const std::filesystem::path& dir) {
      <<mj_versionString()<<"\",\"replay_identical\":true,\"passed\":"<<passed
      <<",\"qualified\":"<<(passed && qualified && worst<.1)<<",\"outcome\":\""
      <<first.c.outcome(first.r)<<"\",\"max_change\":";
-  if (run.experiment!="tray" && std::isfinite(worst)) out<<worst;
+  if ((run.experiment=="traymesh" || run.experiment=="traytime") && std::isfinite(worst)) out<<worst;
   else out<<"null";
   out<<",\"baseline_change\":null}\n";
   out.close();
@@ -233,7 +250,8 @@ inline void test() {
   const Trial t{"A","tray","nominal",96,report_step};
   const Script script{t,0};
   const Script reference{{"A","peel","nominal",96,report_step},0};
-  if (cases("tray").size()!=6 || cases("traymesh").size()!=9 || cases("traytime").size()!=9)
+  if (cases("tray").size()!=6 || cases("traymesh").size()!=9 || cases("traytime").size()!=9 ||
+      cases("traygrip").size()!=8)
     throw std::runtime_error("Missing tray trials");
   for (int k=0;k<=1350;++k) {
     const double time=k*.001;

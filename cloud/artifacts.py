@@ -166,6 +166,11 @@ _TRAY = {
     "name": "YAM tray transfer",
     "description": "Carry the ring over the tray with both clips and hold without releasing.",
 }
+_TRAYGRIP = {
+    **_LINKED,
+    "name": "YAM transfer grip comparison",
+    "description": "Trace unexpected contact while varying pad stiffness and damping.",
+}
 _TRAYMESH = {
     **_LINKED,
     "name": "YAM tray transfer mesh refinement",
@@ -184,7 +189,8 @@ _RECORDINGS = {"contact": _CONTACT, "flank": _FLANK, "lift": _LIFT, "replay": _R
                "finest": _FINEST, "slipout": _SLIPOUT,
                "peel": _PEEL, "peelmesh": _PEELMESH, "peeltime": _PEELTIME,
                "peeldrop": _PEELDROP, "peelpad": _PEELPAD, "peelseat": _PEELSEAT,
-               "tray": _TRAY, "traymesh": _TRAYMESH, "traytime": _TRAYTIME}
+               "tray": _TRAY, "traymesh": _TRAYMESH, "traytime": _TRAYTIME,
+               "traygrip": _TRAYGRIP}
 MEMBERS = sorted(_STATION_FILES | _CONTACT_FILES | {"views.mp4", "release.csv"})
 
 

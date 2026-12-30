@@ -12,6 +12,7 @@ struct Load {
   double tip = 0, heel = 0, radial = 0, vertical = 0, overlap = 0;
   bool strike = false, other = false;
   double tip_overlap = 0, heel_overlap = 0;
+  int other_geom = -1;
   double normal() const { return tip + heel; }
 };
 
@@ -124,7 +125,11 @@ class Pads {
       // Each clip projects only its own pad rows. Overlap and rigid strikes
       // remain global, as does contact on either clip outside its two pads.
       if (other && (geom==other->tip || geom==other->heel)) continue;
-      if (geom!=tip && geom!=heel) { load.other=true; continue; }
+      if (geom!=tip && geom!=heel) {
+        if (!load.other) load.other_geom=geom;
+        load.other=true;
+        continue;
+      }
 
       mjtNum f[6]{}, world[3]{};
       mj_contactForce(m,d,i,f);
