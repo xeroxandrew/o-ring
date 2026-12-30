@@ -214,7 +214,7 @@ class ContactDrive {
     return mju_dist3(p.data(), receiver_path(t).data());
   }
 
-  void command(mjData* d, bool initial=false) {
+  std::array<Arms::Pose,2> command(mjData* d, bool initial=false) {
     const double dt = m->opt.timestep;
     std::array<Arms::Pose,2> q;
     for (int i=0; i<2; ++i) {
@@ -267,6 +267,7 @@ class ContactDrive {
         d->ctrl[a] = initial ? ctrl : d->ctrl[a] + std::clamp(ctrl-d->ctrl[a], -slew, slew);
       }
     }
+    return q;
   }
 
   double peak_speed() const { return arms.peak_speed; }

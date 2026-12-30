@@ -289,6 +289,8 @@ Require identical inputs for both configurations and exact repeats with autotuni
 
 ## Train and compare
 
+First check [scripted episodes](docs/data.md#scripted-episodes) against the 30 Hz controller. Require a complete replay with the same start, clear groove, stable deposit and withdrawn tools before counting a scripted success as an executable demonstration. Keep failed approaches and negative controls separate.
+
 Use the [data source and architecture plan](docs/data.md) to choose public demonstrations. Keep the checkpoint's training and selection sessions out of the independent benchmark. Vary public data separately from the architecture, and report outcomes for the task-only comparison first.
 
 Record synchronized frames, commanded and executed actions, joint positions and velocities, tool pose, contacts, deformation, outcome, seed and configuration. Keep evaluator-only measurements out of policy inputs. Store proprietary demonstrations privately. Check timing by loading one episode end to end. The checkpoint describes LeRobot v3 data while [its OpenPI revision](https://github.com/Physical-Intelligence/openpi/blob/15a9616a00943ada6c20a0f158e3adb39df2ccac/pyproject.toml#L67) pins [LeRobot v2.1](https://github.com/huggingface/lerobot/blob/0cf864870cf29f4738d3ade893e6fd13fbd7cdb5/lerobot/common/datasets/lerobot_dataset.py#L72).

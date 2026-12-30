@@ -138,8 +138,9 @@ class Extraction : public Sequence {
   int hits=0;
   double peak_n=0, overlap=0, gap=1;
 
-  Extraction(mjModel* model,mjData* d,const std::string& plate,int factor,int n=96,bool shifted=false)
-      : Sequence(factor),m(model),nodes(n),trial{plate,"deposit",shifted?"half":"nominal",nodes,capture::report_step},
+  Extraction(mjModel* model,mjData* d,const std::string& plate,int factor,int n=96,bool shifted=false,
+             const std::string& placement="nominal")
+      : Sequence(factor),m(model),nodes(n),trial{plate,"deposit",shifted?"half":placement,nodes,capture::report_step},
         left(m,"left_",trial.response()),right(m,"right_",trial.response()) {
     center=left.clearance.plate.floor+capture::section;
     if ((plate!="A" && plate!="B") || (nodes!=96 && nodes!=192) ||

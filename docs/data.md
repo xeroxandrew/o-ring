@@ -54,6 +54,24 @@ These are candidates for review. A project link alone does not grant permission 
 4. Assign whole source sessions, scenes and related variants to splits before generating clips. Track revision, license, task, operator pseudonym, calibration, timestamp convention, checksums, exclusions and duplicate groups privately. Preserve held-out sessions across all model comparisons.
 5. Start with an approved small sample. Verify a round trip through the pinned loader, test for mirrored images and swapped arms, and compare the first and last timestamp of every action chunk. Report both raw and bounded commands. Keep private datasets, model files and run traces out of Git.
 
+### Scripted episodes
+
+Each [collection run](cloud.md#scripted-collection) records a 4.7 s script on one plate. The [collector](../src/simulation/collection.h) samples three RGB cameras and both arms immediately before issuing a command. The 141 intervals include a final measured state at 4.7 s. There is no action after that state.
+
+| Private member | Interpretation |
+|---|---|
+| `lerobot/` | One [v2.1 episode](../cloud/episodes.py). Lossless 640 × 360 RGB in Parquet, joint state, absolute targets and one task instruction. Channels are left then right, each six angles in radians and one normalized aperture. The opposed clips use a 0.38 mm slide scale. |
+| `native/transitions.csv` | Actual tick and time at both ends. State, velocity, IK target, servo input at the first physics step and measured next state. Aperture velocity is in inverse seconds. |
+| `native/evaluator.csv` | Separate tool positions and quaternions (wxyz), pad loads and penetrations, support forces, strain, 96 ring vertices and groove occupancy. |
+| `native/calibration.csv`, `native/scene.json`, `native/validation.csv` | Camera projections and axes, seed, optical settings, insertion errors and native deposit verdict. |
+| `replay/` | The guarded controller's actual command prefix, bounded references, states, stop reason and contact diagnostics. |
+
+The loader indexes observations on the exact 30 Hz grid. The native clock rounds each boundary independently to the nearest step, including the change from 25 to 6.25 µs at 4.4 s. The loader checks each of the 141 windows against the original RGB bytes, state, 16 commands and timestamps. The last 15 windows repeat the terminal action under a padding mask. Consume only unmasked targets.
+
+The script updates between observations. [Replay](../cloud/collection.py) uses only the 14 recorded targets per interval and the original placement. The controller receives no evaluator state. The first interval uses the refined step and the camera guard from the pretrained benchmark. A failed replay excludes a scripted success from the executable count. A closed clip or a tool left in the tray always counts as a negative control.
+
+Seed zero keeps the reference optics. The other five seeds vary overhead position by at most 10 mm per axis and scale the two lights independently by up to 10%. Placement cases use a shallow error of 0 or 35 µm and radial offsets of 0 or ±50 µm. These paired changes exercise the recorder. They cannot isolate the effect of a single parameter. Both plates and all variants belong to one development group. The manifest marks this group ineligible for training across reruns.
+
 ## Which architecture to test
 
 | Approach | Data needed | What could go wrong |

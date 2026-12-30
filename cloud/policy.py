@@ -122,7 +122,7 @@ def check(row, timings, task, window):
             raise ValueError("Invalid policy result")
     n = int(result["frames"])
     elapsed = result["steps"]*result["dt_s"]
-    if task in ("refined", "fine_start"):
+    if task in ("refined", "fine_start", "replay"):
         fine = min(result["steps"], 5333*16)
         elapsed -= fine*(15/16)*result["dt_s"]
         result.update(fine_steps=int(fine), first_dt_s=result["dt_s"]/16)

@@ -1,5 +1,33 @@
 # Results
 
+## Scripted collection
+
+**All eight scripted deposits succeeded. Replaying their recorded joint targets at 30 Hz completed none.** All eight stopped before pad loading with 128 of 128 groove probes still occupied. Keep these episodes in the development set.
+
+| Plate | Script | 30 Hz deposit replays | Source | Recording |
+|---|---|---|---|---|
+| A | 4/4 | 0/4 | [cc6a851](https://github.com/xeroxandrew/o-ring/commit/cc6a851a80424d0e6f811183cddabcbad10bfa1f) | [hook-a-c2b1cf789949](https://github.com/xeroxandrew/o-ring/releases/download/station-episodes/hook-a-c2b1cf789949.mp4) |
+| B | 4/4 | 0/4 | [02b6ddc](https://github.com/xeroxandrew/o-ring/commit/02b6ddcd440b6d0f36d0fa6602d55142617acf2d) | [hook-b-7df1f699c01c](https://github.com/xeroxandrew/o-ring/releases/download/station-episodes/hook-b-7df1f699c01c.mp4) |
+
+The videos show the nominal native scripts. Each plate also had two negative controls. Keeping the jaws closed left the ring held. Skipping withdrawal left the tools over the settled ring. Neither counted as a deposit. The replay of each control stopped on the same approach as the nominal trial.
+
+### First stop during replay
+
+| Placement | Shallow / radial (µm) | Plate A | Plate B |
+|---|---|---|---|
+| `nominal` | 0 / 0 | Clearance, 262.85 ms | Left inner blade on island, 147.11 ms |
+| `limit` | 35 / 0 | Left inner blade on island, 288.35 ms | Left inner blade on island, 147.11 ms |
+| `edge` | 35 / 50 | Clearance, 326.15 ms | Right inner blade on island, 159.43 ms |
+| `inward` | 35 / -50 | Left heel on island, 266.90 ms | Clearance, 103.03 ms |
+
+Times are measured from reset. Clearance includes the blade deflection allowance. Five trials hit the island and three reached the clearance limit. No replay clipped a command to its joint range. The inward A trial was still moving toward a target at the end of one interval. The script updates at 25 µs during approach and compensates inertia and friction. Replay holds each sampled target for about 33 ms under the policy's speed and contact limits. The checks do not isolate which difference caused the stops.
+
+### Recording checks
+
+Each worker captured its nominal case twice. The images, calibration, state transitions, evaluator measurements and outcomes matched byte for byte. The [pinned LeRobot reader](cloud/episodes.py) reproduced all 5,076 RGB images, 1,692 joint states and 1,692 action windows across 12 episodes. The largest difference between the loader timestamp and the native observation time was 8.49 µs. All 180 windows with padding matched the episode boundary.
+
+[Reproduce](docs/cloud.md#scripted-collection) · [Episode layout](docs/data.md#scripted-episodes) · [GitHub recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-episodes)
+
 ## First prediction across workers
 
 **Disabling GPU autotuning made the first 16 predicted actions identical across four A100 workers on both plates.** With the default settings the first difference appeared in the normalized actions returned by the sampler. The three raw views, joint state, prompt, processed inputs and noise matched. Switching from the original to the finer first timestep did not change a prediction within any worker.

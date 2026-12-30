@@ -6,6 +6,7 @@
 #include "../physics/clearance.h"
 #include "../robotics/contact.h"
 #include "../rendering/contact.h"
+#include "collection.h"
 #include <iostream>
 #include <memory>
 #include <set>
@@ -105,7 +106,8 @@ std::string surface(const mjModel* m,const mjData* d,double peak) {
 }
 
 Sample simulate(mjModel* m,mjData* d,Clip& left,Clip& right,const Script& s,
-                bool record,oring::ContactViews* views,const fs::path& frames) {
+                bool record,oring::ContactViews* views,const fs::path& frames,
+                oring::collection::Episode* episode=nullptr) {
   m->opt.timestep=s.run.dt;
   mj_resetData(m,d);
   const bool carrying=s.run.tray();
@@ -155,9 +157,11 @@ Sample simulate(mjModel* m,mjData* d,Clip& left,Clip& right,const Script& s,
     if (landing) m->opt.timestep=fine;
     const double t=landing?open_at+(k-opening_step)*fine:k*dt;
     if (std::abs(d->time-t)>1e-9) throw std::runtime_error("Unexpected reset");
-    arm.command(d);
+    const bool observe=episode && episode->observe(k,t,d);
+    const auto angles=arm.command(d);
     for (auto* clip:{&left,&right}) for (int motor:clip->drive)
       d->ctrl[motor]=s.opening(t,clip->right);
+    if (observe) episode->action(d,angles,s,t);
     mj_step1(m,d);
     deposit::Motion motion;
     if (placing) motion.read(m,d);
@@ -224,7 +228,8 @@ Sample simulate(mjModel* m,mjData* d,Clip& left,Clip& right,const Script& s,
           const double rz=std::min(d->geom_xpos[3*b.tip_geom+2],d->geom_xpos[3*right.pads.inner()+2])-.000070;
           deposit::Reaction force;
           force.read(m,d,base);
-          const deposit::Inspection scan(d->flexvert_xpos,sample || t>=inspect-1e-9?s.run.nodes:0,a.plate.floor);
+          const deposit::Inspection scan(d->flexvert_xpos,sample || observe || t>=inspect-1e-9?s.run.nodes:0,a.plate.floor);
+          if (observe) episode->measure(d,t,l,v,force.up,scan.hits);
           drop.sample(t,l,v,pos,motion,force,opening.top,lz,rz,scan);
           if (record && sample)
             trace<<t<<','<<l.tip<<','<<l.heel<<','<<v.tip<<','<<v.heel<<','<<pos.bottom<<','
@@ -438,13 +443,18 @@ void test() {
 }  // namespace
 
 int main(int argc,char** argv) try {
-  if (argc==2 && std::string_view(argv[1])=="--test-deposit") { deposit::test(); return 0; }
+  if (argc==2 && std::string_view(argv[1])=="--test-deposit") {
+    deposit::test();
+    oring::collection::test();
+    return 0;
+  }
   if (argc==2 && std::string_view(argv[1])=="--test-tray") { tray::test(); return 0; }
   if (argc==2 && std::string_view(argv[1])=="--test-peel") { peel::test(); return 0; }
   if (argc==2 && std::string_view(argv[1])=="--test") { test(); return 0; }
   if (argc==3 && std::string_view(argv[1])=="--review") { review(argv[2]); return 0; }
-  if ((argc!=7 && argc!=8) || std::string_view(argv[4])!="hook")
-    throw std::runtime_error("Usage: oring_capture scene output plate hook experiment case [frames]");
+  const bool collect=argc>=8 && std::string_view(argv[7])=="--collect";
+  if ((collect?(argc!=9 && argc!=10):(argc!=7 && argc!=8)) || std::string_view(argv[4])!="hook")
+    throw std::runtime_error("Usage: oring_capture scene output plate hook experiment case [--collect seed] [frames]");
   char error[2048]{};
   std::unique_ptr<mjModel,decltype(&mj_deleteModel)> model(
       mj_loadXML(argv[1],nullptr,error,sizeof(error)),mj_deleteModel);
@@ -488,6 +498,17 @@ int main(int argc,char** argv) try {
   if (!d) throw std::runtime_error("Missing state");
   const bool record=argc==8;
   const fs::path dir=argv[2],frames=record?argv[7]:"",csv=dir/"validation.csv";
+  if (collect) {
+    oring::collection::scene(m,c,dir,argv[8]);
+    oring::collection::Episode episode(m,c,dir,argc==10?argv[9]:"");
+    const auto sample=simulate(m,d.get(),left,right,{c,center},false,nullptr,{},&episode);
+    episode.check();
+    std::ofstream result(csv);
+    result.exceptions(std::ios::failbit|std::ios::badbit);
+    result<<deposit::header<<'\n'<<sample.row;
+    result.close();
+    return 0;
+  }
   std::unique_ptr<oring::ContactViews> views;
   if (record) {
     if (!c.film() || fs::exists(csv) || !fs::create_directory(frames))
