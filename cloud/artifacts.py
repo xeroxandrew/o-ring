@@ -156,6 +156,11 @@ _PEELPAD = {
     "name": "YAM peel pad response",
     "description": "Compare pad response and frictional impedance during the coordinated peel.",
 }
+_PEELSEAT = {
+    **_LINKED,
+    "name": "YAM peel seating",
+    "description": "Compare open and passive jaw descent before peeling at different placements.",
+}
 _RECORDINGS = {"contact": _CONTACT, "flank": _FLANK, "lift": _LIFT, "replay": _REPLAY,
                "seat": _SEAT, "clasp": _CLASP, "bend": _BEND,
                "tolerance": _TOLERANCE, "margin": _MARGIN,
@@ -163,7 +168,7 @@ _RECORDINGS = {"contact": _CONTACT, "flank": _FLANK, "lift": _LIFT, "replay": _R
                "capture": _CAPTURE, "handoff": _HANDOFF, "timing": _TIMING,
                "finest": _FINEST, "slipout": _SLIPOUT,
                "peel": _PEEL, "peelmesh": _PEELMESH, "peeltime": _PEELTIME,
-               "peeldrop": _PEELDROP, "peelpad": _PEELPAD}
+               "peeldrop": _PEELDROP, "peelpad": _PEELPAD, "peelseat": _PEELSEAT}
 MEMBERS = sorted(_STATION_FILES | _CONTACT_FILES | {"views.mp4", "release.csv"})
 
 

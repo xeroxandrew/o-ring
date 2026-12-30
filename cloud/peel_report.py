@@ -22,7 +22,7 @@ ORIGINAL = ("plate,tool,experiment,case,nodes,dt_s,shallow_um,radial_um,stroke_m
 DIAGNOSTICS = ("ratio,pad_n_m,pad_tau_us,floor_tau_us,first_pad,first_loss_ms,unload_ms,impact_ms,"
                "left_drift_m,right_drift_m,pre_loss_m,pre_impact_m,floor_peak_m,max_impedance").split(",")
 CHECKS = ORIGINAL + DIAGNOSTICS
-_PROBES = ("peeldrop", "peelpad")
+_PROBES = ("peeldrop", "peelpad", "peelseat")
 _OUTCOMES = ("invalid", "seated", "partial", "dropped", "clear", "unsteady")
 _FAULTS = (*_CAPTURE_FAULTS[:-1], "receiver preload")
 
@@ -98,6 +98,8 @@ def _trials(path, plate, experiment, duration):
                       faults=", ".join(label for i, label in enumerate(_FAULTS) if mask & (1 << i)) or "—")
         if not legacy:
             values.update(_diagnostics(row[len(ORIGINAL):], duration))
+        if experiment == "peelseat":
+            values["opening"] = "Off" if case == "passive" else "On"
         trials.append((key, values, "Failed" if mask else "Valid"))
     # The adjacent-grip series predates the three impedance controls.
     if legacy and experiment == "peel" and expected == {(name, 96, 25e-6) for name in ("unit", "ten", "twenty")}:
@@ -131,9 +133,13 @@ def _plots(path, duration, spacing, probe):
 def _contact(trials, pads):
     if "ratio" not in trials[0][1]:
         return ""
-    events = _table(trials, "Grip loss during the stroke", {
-        "ratio": "Impedance<br>ratio", "pad_n_m": "Pad stiffness<br>N/m",
-        "pad_tau_us": "Pad response<br>µs", "floor_tau_us": "Floor response<br>µs",
+    seat = "opening" in trials[0][1]
+    setup = ({"opening": "Opening force<br>on descent", "shallow_um": "Shallow<br>µm",
+              "radial_um": "Radial<br>µm"} if seat else {"ratio": "Impedance<br>ratio"})
+    heading = "Jaw opening and pad response" if seat else "Grip loss during the stroke"
+    events = _table(trials, heading, {
+        **setup, "pad_n_m": "Pad stiffness<br>N/m", "pad_tau_us": "Pad response<br>µs",
+        "floor_tau_us": "Floor response<br>µs",
         "first_pad": "First pad lost", "first_loss_ms": "First loss<br>ms",
         "unload_ms": "Unloaded<br>ms", "impact_ms": "Impact<br>ms"})
     peaks = _table(trials, "Material drift and contact overlap", {
@@ -189,6 +195,9 @@ def render_report(run: Path, tag: str) -> Path:
         "peeldrop": "Unit repeats the original loss at impedance ratio 1. Floor varies the floor "
                     "response at the same fine timesteps. Failed impact rows cannot validate a hold.",
         "peelpad": "The controls vary pad response and frictional impedance at the nominal placement.",
+        "peelseat": "All cases finish descending at 350 ms. Passive leaves the jaw opening force off. "
+                    "In the other cases the jaws open for descent, then the springs close them during "
+                    "a stationary pause. Compare pad stiffness, response time and picker placement.",
         "peelmesh": "Each placement repeats on a denser mesh and with a half-edge shift.",
         "peeltime": "Each placement repeats at smaller timesteps on the same mesh.",
     }
@@ -198,8 +207,8 @@ def render_report(run: Path, tag: str) -> Path:
     qualification = ("<b>Diagnostic only</b>" if probe else
                      f'<b class="{qualified}">Qualification · {qualified}</b>')
     settings = (f' · Impedance ratio {recorded["ratio"]:g}' if "ratio" in recorded else "")
-    title = {"peeldrop": "Grip loss and floor impact", "peelpad": "Peel pad response"}.get(
-        experiment, "Coordinated peel")
+    title = {"peeldrop": "Grip loss and floor impact", "peelpad": "Peel pad response",
+             "peelseat": "Jaw seating before the peel"}.get(experiment, "Coordinated peel")
     policy = _policy(tag).replace("script-src 'unsafe-inline'", "script-src 'none'")
     page = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

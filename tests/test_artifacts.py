@@ -83,6 +83,7 @@ class ArtifactTests(unittest.TestCase):
     def test_release_traces_are_private_and_required_only_for_release_runs(self):
         video = dict(tag="station-extraction", sha256="a"*64, size_bytes=100)
         self.mock_volume()
+        names = set()
         for name in (*DUAL_ARM, "bend"):
             with self.subTest(experiment=name):
                 key = artifacts.new_id()
@@ -104,6 +105,8 @@ class ArtifactTests(unittest.TestCase):
                 row = artifacts.register(self.root, key, "b"*40, cfg)
                 self.assertEqual(artifacts.verify(self.root, key), row)
                 self.assertEqual(row["version"], "3" if traced else "2")
+                self.assertNotIn(row["name"], names)
+                names.add(row["name"])
                 if traced:
                     self.assertEqual(artifacts.read_remote("example", key, trace.name), (row, trace.read_bytes()))
                     self.assertNotIn(trace.name, json.dumps(artifacts.recording(row, "hook-b-" + "a"*12)))

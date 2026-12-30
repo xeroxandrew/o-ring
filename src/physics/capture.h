@@ -14,9 +14,13 @@ struct Trial {
   std::string plate, experiment, mode;
   int nodes;
   double dt;
-  bool peel() const {
+  bool staged() const {
     return experiment=="peel" || experiment=="peelmesh" || experiment=="peeltime" ||
-           experiment=="peeldrop" || experiment=="peelpad";
+           experiment=="peelseat";
+  }
+  bool peel() const { return staged() || experiment=="peeldrop" || experiment=="peelpad"; }
+  bool diagnostic() const {
+    return experiment=="peeldrop" || experiment=="peelpad" || experiment=="peelseat";
   }
   double stroke() const {
     if (!peel() || mode=="still") return 0;
@@ -30,7 +34,10 @@ struct Trial {
   int shallow() const {
     return mode=="limit" || mode=="limit_half" || radial()!=0 ? 35 : 0;
   }
-  int radial() const { return mode=="edge" || mode=="edge_half"?50:mode=="inward"?-50:0; }
+  int radial() const {
+    if (mode=="edge" || mode=="edge_half" || mode.ends_with("_edge")) return 50;
+    return mode=="inward" || mode=="firm_inward"?-50:0;
+  }
   int target() const {
     return mode=="open"?3100:mode=="lower"?800:mode=="higher"?1000:950;
   }
@@ -53,12 +60,16 @@ struct Trial {
   int pad_stiffness() const {
     if (peel()) {
       if (experiment=="peeldrop" || mode=="legacy" || mode=="damped") return 4000;
-      return mode=="soft"?8000:mode=="medium"?12000:mode=="hard"?40000:16000;
+      if (mode=="soft") return 8000;
+      if (mode=="medium") return 12000;
+      if (staged()) return mode.starts_with("firm")?16000:40000;
+      return mode=="hard"?40000:16000;
     }
     if (mode=="legacy" || mode=="slow" || mode=="quick" || mode=="fast") return 4000;
     return mode=="firm"?12000:8000;
   }
   int pad_tau_us() const {
+    if (staged() && mode.starts_with("gentle")) return 150;
     if (peel()) return mode=="fastpad"?75:mode=="damped"?1200:300;
     if (mode=="legacy" || mode=="slow" || mode=="quick" || mode=="stiff") return 300;
     return mode=="firm"?100:150;
@@ -77,12 +88,17 @@ inline double ramp(double t,double begin,double finish) {
 struct Script {
   Trial run;
   double center;
+  // Finish the descent before reducing the jaw opening force. Keep
+  // the original timing for the handoff and the passive drop controls.
+  double descent(double t) const {
+    return .00134*insertion_fraction(t,run.staged()?.35:.45);
+  }
   // The left side leads by 1.5 mm. The opposite clip holds the far side
   // in the groove until the coordinated rise catches up to the picker.
   double rise(double t) const { return run.stroke()*ramp(t,.85,1.25); }
   // ContactDrive tracks the bottom of the left pad and the right midpoint.
   std::array<double,3> picker(double t) const {
-    const double depth=.00134*insertion_fraction(t,.45);
+    const double depth=descent(t);
     const double second=run.mode=="still"?0:rise(t)-.0015*ramp(t,.85,1.25);
     const double lift=.0015*ramp(t,.48,.60)+(run.peel()?second:.0017*ramp(t,.90,1.));
     const double x=-radius-run.radial()*1e-6*(run.peel()?1:1-ramp(t,.85,.89));
@@ -90,13 +106,17 @@ struct Script {
   }
   std::array<double,3> receiver(double t) const {
     if (run.peel())
-      return {radius,0,center+.00116-.00134*insertion_fraction(t,.45)+rise(t)};
+      return {radius,0,center+.00116-descent(t)+rise(t)};
     const double z=std::lerp(.0031,run.target()*1e-6,ramp(t,.70,.80));
     return {-radius*std::cos(angle),radius*std::sin(angle),
             center+z+.00035*ramp(t,.88,.99)};
   }
   // External opening forces in N. Zero drive leaves passive spring closure.
   double opening(double t,bool right) const {
+    // At equilibrium 14.28 mN opens each slide by 280 um. The same
+    // command runs on all four slides, independent of placement error.
+    if (run.staged() && run.mode!="passive")
+      return 51*.000280*ramp(t,.005,.050)*(1-ramp(t,.35,.435));
     if (run.peel()) return 0;
     if (!right) return 51*.000310*ramp(t,.85,.85+run.release_ms()*.001);
     return receiver_spring*.000304*ramp(t,.04,.10)*(run.mode=="open"?1:1-ramp(t,.80,.83));

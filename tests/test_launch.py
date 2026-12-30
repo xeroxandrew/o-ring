@@ -163,6 +163,10 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(extraction_cases("peelpad", "hook"),
                          [(96, 25, mode) for mode in ("nominal", "legacy", "soft", "medium", "hard",
                                                       "damped", "fastpad", "five", "ten", "twenty")])
+        self.assertEqual(extraction_cases("peelseat", "hook"),
+                         [(96, 25, mode) for mode in ("nominal", "passive", "legacy", "soft", "medium", "firm",
+                                                      "edge", "inward", "firm_edge", "firm_inward",
+                                                      "gentle", "gentle_edge")])
         self.assertEqual(extraction_cases("peelmesh", "hook"),
                          [(n, 25, mode) for mode in poses for n in (96, 192)]
                          + [(96, 25, mode) for mode in ("half", "limit_half", "edge_half")])

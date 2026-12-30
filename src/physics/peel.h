@@ -153,6 +153,12 @@ struct Hold {
 using Key=std::tuple<std::string,int,double>;
 inline std::set<Key> cases(const std::string& experiment) {
   std::set<Key> keys;
+  if (experiment=="peelseat") {
+    for (auto s:{"nominal","passive","legacy","soft","medium","firm","edge","inward",
+                 "firm_edge","firm_inward","gentle","gentle_edge"})
+      keys.emplace(s,96,report_step);
+    return keys;
+  }
   if (experiment=="peeldrop") {
     keys.emplace("unit",96,report_step);
     for (auto s:{"unit","floor"}) for (double dt:{12.5e-6,6.25e-6}) keys.emplace(s,96,dt);
@@ -239,10 +245,8 @@ inline void review(std::istream& in,const std::filesystem::path& dir) {
       throw std::runtime_error("Mixed peel trials");
     if (!pending.erase({c.mode,c.nodes,c.dt})) throw std::runtime_error("Unexpected peel case");
     passed&=valid;
-    // Screen the legacy drop and single-factor probes separately. Neither
-    // experiment is a qualification of the operational stroke.
-    if (c.experiment=="peeldrop" || c.experiment=="peelpad") qualified=false;
-    else if (c.mode=="still") qualified&=!good && h.peak==0;
+    if (c.diagnostic()) qualified=false;
+    else if (c.mode=="still") qualified&=retained && !good && h.peak==0;
     else if (c.mode!="short" && c.mode!="mid") qualified&=good;
     trials.push_back(row);
   }
@@ -252,7 +256,13 @@ inline void review(std::istream& in,const std::filesystem::path& dir) {
   double worst=0;
   for (const auto& row:trials) {
     const auto& c=row.r.run;
-    if (run.experiment=="peeldrop" || run.experiment=="peelpad") continue;
+    if (run.diagnostic()) continue;
+    if (run.experiment=="peel") {
+      // Only the three ratio controls match the nominal placement and
+      // stroke. Normalize each against the default solver (ratio 1).
+      if (c.impedance_ratio()!=1) worst=std::max(worst,change(row,first));
+      continue;
+    }
     if (c.nodes==96 && !c.half() && c.dt==report_step) continue;
     const auto mode=c.mode=="half"?"nominal":c.mode.substr(0,c.mode.find("_half"));
     auto compare=[&](double step){
@@ -273,7 +283,7 @@ inline void review(std::istream& in,const std::filesystem::path& dir) {
      <<mj_versionString()<<"\",\"replay_identical\":true,\"passed\":"<<passed
      <<",\"qualified\":"<<(passed && qualified && worst<.1)<<",\"outcome\":\""
      <<first.h.outcome(first.r)<<"\",\"max_change\":";
-  if ((run.experiment=="peelmesh" || run.experiment=="peeltime") && std::isfinite(worst)) out<<worst;
+  if (!run.diagnostic() && std::isfinite(worst)) out<<worst;
   else out<<"null";
   out<<",\"baseline_change\":null}\n";
   out.close();
@@ -282,6 +292,20 @@ inline void review(std::istream& in,const std::filesystem::path& dir) {
 inline void test() {
   const Trial c{"A","peel","nominal",96,report_step};
   const Script path{c,0};
+  const Script passive{{"A","peelseat","passive",96,report_step},0};
+  const Script original{{"A","peeldrop","unit",96,report_step},0};
+  if (cases("peelseat").size()!=12 || c.pad_stiffness()!=40000 ||
+      passive.run.pad_stiffness()!=c.pad_stiffness() || original.run.pad_stiffness()!=4000 ||
+      path.descent(.35)!=path.descent(.45) || original.descent(.35)>=original.descent(.45))
+    throw std::runtime_error("Incorrect seating control");
+  for (int i=0;i<=480;++i) {
+    const double t=i*.001,f=path.opening(t,false);
+    if (f<0 || f>.020 || (t>=.050 && t<=.35 && std::abs(f-.01428)>1e-12) ||
+        (t>=.435 && f!=0) || f!=path.opening(t,true) || passive.opening(t,false)!=0 ||
+        original.opening(t,true)!=0 || path.picker(t)!=passive.picker(t) ||
+        path.receiver(t)!=passive.receiver(t))
+      throw std::runtime_error("Unmatched insertion or jaw drive");
+  }
   if (cases("peeldrop").size()!=5 || cases("peelpad").size()!=10 || c.impedance_ratio()!=1 ||
       cases("peel").size()!=10 || cases("peelmesh").size()!=9 || cases("peeltime").size()!=9 ||
       path.opening(hold,false)!=0 || path.opening(hold,true)!=0 ||
@@ -297,6 +321,16 @@ inline void test() {
     throw std::runtime_error("Bad edge clipping");
   Result r{c};
   r.shared=12;
+  Row base{r,Hold{},true};
+  base.r.bend=1e-5;
+  base.h.gap=.003;
+  base.h.clear=1050;
+  Row changed=base;
+  changed.h.ls=11e-6;
+  if (change(base,base)!=0 || std::abs(change(changed,base)-.11)>1e-12)
+    throw std::runtime_error("Incorrect slip sensitivity");
+  changed.good=false;
+  if (std::isfinite(change(changed,base))) throw std::runtime_error("Failed lift compared");
   const Load grip{.003,.003,0,.0049};
   Loss loss;
   Load pair=grip;

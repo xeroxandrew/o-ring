@@ -135,6 +135,32 @@ class PeelReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Inconsistent"):
             self.render()
 
+    def test_jaw_seating(self):
+        self.trials("B", "peelseat")
+        self.summary.update(qualified=False, max_change=None)
+        for row in self.rows:
+            if row[3] == "firm_edge":
+                row[6:8] = [35, 50]
+                row[36:38] = [16000, 300]
+        html = self.render()
+        self.assertIn("Jaw seating before the peel", html)
+        self.assertIn("Diagnostic only", html)
+        self.assertNotIn("Qualification · Passed", html)
+        self.assertIn("350 ms", html)
+        self.assertIn("stationary pause", html)
+        self.assertIn("passive</th><td>96</td><td>25</td><td>Off</td>", html)
+        self.assertIn("firm_edge</th><td>96</td><td>25</td><td>On</td><td>35</td>"
+                      "<td>50</td><td>16000</td><td>300</td>", html)
+        self.assertEqual(html.count('<tr class="Valid">'), 5*12)
+        self.assertEqual(html.count("<svg"), 6)
+        self.summary.update(qualified=True)
+        with self.assertRaisesRegex(ValueError, "Inconsistent"):
+            self.render()
+        self.summary.update(qualified=False)
+        self.rows.pop()
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            self.render()
+
     def test_legacy_reports(self):
         self.legacy()
         self.summary.update(max_change=None)
