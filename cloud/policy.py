@@ -22,10 +22,14 @@ PROMPTS = {
     "both": "Raise both grippers together.",
     "ring": "Remove the black O-ring from the groove with both arms, put it in the green tray and withdraw both tools.",
 }
-# First pair compares horizons at fixed noise. The second tests a fresh noise stream.
 STOCK = ("reach", "block", "both")
 GUARDS = ("guard_base", "guard_half", "guard_quarter", "guard_prefix")
+# Start the most expensive meshes first. Each fixture uses the original target.
+IMPACTS = [(n, shifted, factor) for n in (192, 96) for factor in (16, 8) for shifted in (False, True)]
+IMPACTS.extend([(96, False, 4), (96, False, 1)])
 CASES = {"interface": [("mock", 0, 4), ("hold", 0, 4)],
+         "impact": [("impact", 0, 4) for _ in IMPACTS],
+         "yamcheck": [(name, 0, 4) for name in STOCK],
          "guardcheck": [(name, int(name == "guard_prefix"), 4) for name in GUARDS],
          "stockcheck": [("demo_"+name, 0, 4) for name in STOCK],
          "pi05block": [(name, 0, 4) for name in STOCK],
@@ -53,7 +57,7 @@ def respond(proc, model, task, window, tape=None):
         rgb = [_receive(proc.stdout, PIXELS) for _ in range(3)]
         if not all(map(math.isfinite, struct.unpack("<14f", q))) or len(set(rgb)) != 3:
             raise ValueError("Invalid observation")
-        if task in GUARDS:
+        if task in GUARDS or task == "impact":
             if model is not None or not tape:
                 raise ValueError("Expected recorded targets only")
             start = len(timings)*window
@@ -120,7 +124,7 @@ def check(row, timings, task, window):
     return result
 
 
-def guard_inputs(volume, source, plate):
+def guard_inputs(volume, source, plate, experiment="guardcheck"):
     """Verify both input files before reserving compute. Send only the selected rows."""
     from cloud.artifacts import read_remote
 
@@ -137,7 +141,7 @@ def guard_inputs(volume, source, plate):
         raise ValueError("Mismatched policy protocol")
     rows = list(csv.DictReader(io.StringIO(read("trajectory.csv"))))
     inputs = {}
-    for task, seed, _ in CASES["guardcheck"]:
+    for task, seed, _ in dict.fromkeys(CASES[experiment]):
         n = 19 if task == "guard_prefix" else 1
         sample = [row for row in rows if int(row["case"]) == 2*seed][:n]
         if [int(row["frame"]) for row in sample] != list(range(n)):
@@ -145,6 +149,54 @@ def guard_inputs(volume, source, plate):
         tape = [struct.pack("<14f", *(float(row[f"target_{j}"]) for j in range(14))) for row in sample]
         inputs[task] = tape, sample
     return dict(inputs=inputs, source_sha256=source["video"]["sha256"], source_commit=source["git_commit"])
+
+
+def motion_check(model, build):
+    import numpy as np
+    from cloud.recorded import moving
+    from cloud.scene import make_station
+
+    scene = build / "calibration.xml"
+    make_station(Path("/opt/yam"), scene, None, stock=True)
+    measured = []
+
+    def native(q, mode):
+        return subprocess.run([build/"oring_policy", scene, mode], input=q.astype("<f4").tobytes(),
+                              check=True, capture_output=True, timeout=45).stdout
+
+    def heights(q):
+        measured.append(q)
+        return np.frombuffer(native(q, "--heights"), "<f8").reshape(len(q), 2)
+
+    metrics, sheet = moving(model, heights)
+    poses = measured[0][[w["frame_index"] for w in metrics["windows"]]]
+    views = np.frombuffer(native(poses, "--poses"), np.uint8).reshape(len(poses), 3, 360, 640, 3)
+    # Private still only. Alternate measured and rendered views at identical
+    # joint poses. The synthetic scene retains the stationary cube.
+    simulated = views.transpose(0, 2, 1, 3, 4).reshape(sheet.shape)
+    paired = np.stack([sheet.reshape(-1,360,1920,3), simulated.reshape(-1,360,1920,3)], axis=1)
+    paired = paired.reshape(-1,1920,3)
+    with (build/"calibration.ppm").open("wb") as out:
+        out.write(f"P6\n1920 {len(paired)}\n255\n".encode())
+        out.write(paired.tobytes())
+    return metrics
+
+
+def impact_check(work, item, layout):
+    nodes, shifted, factor = layout
+    if item["dt_s"] != 6.25e-6/factor:
+        raise ValueError("Unexpected impact step")
+    with (work/"impact.csv").open() as stream:
+        raw = csv.reader(stream)
+        keys = "onset_s onset_speed_m_s depth_m force_n impulse_ns rows impedance_error".split()
+        values = dict(zip(keys, map(float, next(raw)), strict=True))
+        trace = [list(map(float, row)) for row in raw]
+    if (not trace or any(len(row) != 6 or not all(map(math.isfinite, row)) for row in trace)
+            or not all(map(math.isfinite, values.values()))
+            or abs(trace[-1][0] - (item["steps"]-1)*item["dt_s"]) > 1e-12):
+        raise ValueError("Invalid impact trace")
+    item.update(nodes=nodes, shifted=shifted, **values)
+    return trace
 
 
 def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
@@ -156,16 +208,27 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
                     cameras=["overhead", "left_wrist_cam", "right_wrist_cam"])
     model = None
     inputs = {}
-    if experiment == "guardcheck":
+    if experiment in ("guardcheck", "impact"):
         mark("guard-source")
         inputs = replay["inputs"]
         protocol.update(source_sha256=replay["source_sha256"], source_commit=replay["source_commit"])
+        if experiment == "impact":
+            protocol.update(meshes=IMPACTS, trace=["t_s", "speed_m_s", "normal_m_s", "overlap_m", "load_n", "contacts"])
     elif experiment not in ("interface", "stockcheck"):
         from cloud.pi05 import Yam
         cache = Path("/artifacts/checkpoints")
         model = Yam(cache, stage=mark)
         volume.commit()
         protocol.update(weights=REVISION, openpi=OPENPI, prompts=PROMPTS, denoising_steps=10)
+        if experiment == "yamcheck":
+            mark("moving")
+            try:
+                protocol["moving"] = motion_check(model, build)
+            except RuntimeError as exc:
+                label = str(exc)
+                if re.fullmatch("recorded-moving-[a-z-]+", label):
+                    mark(label)
+                raise
         if experiment == "pi05block":
             from cloud.recorded import compare
             mark("recorded")
@@ -180,22 +243,27 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
         task, seed, window = CASES[experiment][i]
         work = build / f"rollout-{i}"
         (work/"frames").mkdir(parents=True)
-        ring = task in ("ring", "hold", *GUARDS)
+        ring = task in ("ring", "hold", "impact", *GUARDS)
+        nodes, shifted, factor = IMPACTS[i] if task == "impact" else (96, False, 1)
         fixture, scene = work/"fixture.xml", work/"station.xml"
         if ring:
-            execute(build/"oring_fixture", plate, "96", "0.00000625", fixture)
+            execute(build/"oring_fixture", plate, str(nodes), "0.00000625", fixture, *(["half"] if shifted else []))
         make_station(Path("/opt/yam"), scene, fixture, clip=ring, flexible=ring,
                      capture=ring, opposed=ring, stock=not ring)
         cmd = [build/"oring_policy", scene, work, work/"frames", plate, task, str(window), str(seed)]
+        if task == "impact":
+            cmd.extend([str(nodes), str(factor), "half" if shifted else "base"])
         # Each client owns its own noise stream. Only the immutable model
         # weights and serialized inference call are shared across rollouts.
         return episode(cmd, copy.copy(model), task, seed, window, mark, inputs[task][0] if inputs else None)
 
     mark("policy-scene")
-    with ThreadPoolExecutor(max_workers=4 if experiment == "pi05ring" else 1) as pool:
+    parallel = {"pi05ring": 4, "impact": 8}
+    with ThreadPoolExecutor(max_workers=parallel.get(experiment, 1)) as pool:
         timings = list(pool.map(simulate, range(len(CASES[experiment]))))
     mark("policy-review")
     video_frames = 0
+    impacts, views = [], []
     with (run/"trajectory.csv").open("w") as trace, (run/"validation.csv").open("w") as table:
         cols = ["case", "frame", "start_s", "end_s", "limited", "slewed"]
         cols += [f"{k}_{i}" for k in ("state", "target", "applied", "next") for i in range(14)]
@@ -208,6 +276,14 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
             item = check(row, times, task, window)
             states = (work/"states.csv").read_text().splitlines()
             item["guard_pair"] = (work/"pair.txt").read_text()
+            if task == "impact":
+                impacts.append(impact_check(work, item, IMPACTS[i]))
+            with (work/"views.csv").open() as fh:
+                camera_rows = list(csv.DictReader(fh))
+            if [(int(q["frame"]), q["camera"]) for q in camera_rows] != [
+                    (j, c) for j in range(len(states)) for c in protocol["cameras"]]:
+                raise ValueError("Missing camera geometry")
+            views.append(camera_rows)
             if len(states) != item["frames"]:
                 raise ValueError("Short trajectory")
             if inputs:
@@ -216,7 +292,7 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
                     raise ValueError("Unexpected guard time")
                 for line, old in zip(states, source, strict=True):
                     keys = cols[1:]
-                    if task in ("guard_half", "guard_quarter"):
+                    if task in ("guard_half", "guard_quarter") or (task == "impact" and IMPACTS[i] != (96, False, 1)):
                         keys = [k for k in keys if k.startswith(("target_", "state_"))]
                     new = dict(zip(cols[1:], line.split(","), strict=True))
                     if any(new[k] != old[k] for k in keys):
@@ -239,19 +315,22 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
                    frames=total, video_frames=video_frames, steps=sum(int(x["steps"]) for x in results),
                    duration_s=sum(x["elapsed_s"] for x in results),
                    timestep_s=results[0]["dt_s"], replay_identical=True, mujoco_version="4.2.0",
-                   passed=all(x["success"] for x in results), results=results)
+                   passed=all(x["success"] for x in results), results=results, views=views, impacts=impacts)
     (run/"summary.json").write_text(json.dumps(summary, allow_nan=False)+"\n")
 
 
 def render_report(run, tag):
     data = json.loads((run/"summary.json").read_text())
     name = {"interface": "Interface check", "stockcheck": "Scripted stock controls",
+            "impact": "First tip contact", "yamcheck": "Moving YAM calibration",
             "guardcheck": "Replay of recorded commands",
             "pi05block": "Block and reach",
             "pi05ring": "Ring extraction"}[data["experiment"]]
     policy = _policy(tag).replace("script-src 'unsafe-inline'", "script-src 'none'")
     columns = ["task", "seed", "window", "outcome", "elapsed_s", "limited", "slewed"]
-    columns += (["dt_s", "guard_pair", "overlap_m", "hits"] if data["experiment"] == "guardcheck" else
+    columns += (["nodes", "shifted", "dt_s", "guard_pair", "onset_speed_m_s", "depth_m", "force_n"]
+                if data["experiment"] == "impact" else
+                ["dt_s", "guard_pair", "overlap_m", "hits"] if data["experiment"] == "guardcheck" else
                 ["engaged", "retained", "captured", "cleared", "hits", "deposited"]
                 if data["experiment"] == "pi05ring" else ["nearest_m", "lift_m", "touched"])
     def fmt(x):
@@ -259,7 +338,7 @@ def render_report(run, tag):
     table = "<tr>"+"".join(f"<th>{c}</th>" for c in columns)+"</tr>"
     for r in data["results"]:
         table += "<tr>"+"".join(f"<td>{fmt(r[c])}</td>" for c in columns)+"</tr>"
-    title = name if data["experiment"] in ("stockcheck", "pi05block") else name+" · "+data["plate"]
+    title = name if data["experiment"] in ("stockcheck", "pi05block", "yamcheck") else name+" · "+data["plate"]
     html = f"""<!doctype html><html lang="en"><meta charset="utf-8">{policy}
 <title>{title}</title><style>body{{font:16px system-ui;max-width:1150px;margin:3em auto;color:#173449}}
 video{{width:100%}}table{{border-collapse:collapse}}td,th{{padding:6px;border-bottom:1px solid #ccc}}
@@ -270,5 +349,5 @@ The video joins trials in table order. Each starts at reset.</p>{player(run.name
 Limited counts frames with a range correction. Slewed counts frames that ended before a target was reached.
 Distances use metres. State and action traces are private.</p>
 <details><summary>Protocol, measurements and inference times</summary>
-<pre>{escape(json.dumps(data, indent=2))}</pre></details></html>"""
+<pre>{escape(json.dumps({k:v for k,v in data.items() if k not in ("views","impacts")}, indent=2))}</pre></details></html>"""
     (run/"report.html").write_text(html, encoding="utf-8")

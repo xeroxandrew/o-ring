@@ -183,6 +183,10 @@ _TRAYTIME = {
 }
 _RECORDINGS = {"interface": {**_LINKED, "name": "YAM policy interface",
                              "description": "Check RGB input, command order and replay on both grippers."},
+               "impact": {**_LINKED, "name": "YAM initial contact refinement",
+                          "description": "Compare the same tip contact at finer timesteps and mesh alignments."},
+               "yamcheck": {**_LINKED, "name": "YAM motion calibration",
+                            "description": "Check views, timing and motion with stock fingers."},
                "guardcheck": {**_LINKED, "name": "YAM guard replay",
                               "description": "Replay the first predicted target at three timesteps and identify contact pairs."},
                "stockcheck": {**_LINKED, "name": "YAM scripted block trials",

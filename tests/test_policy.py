@@ -1,6 +1,8 @@
 import io
 import struct
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -8,6 +10,24 @@ from cloud import launch, policy
 
 
 class PolicyTests(unittest.TestCase):
+    def test_impact_metadata_and_matching_time(self):
+        for n in (96, 192):
+            for half in (True, False):
+                for factor in (8, 16):
+                    self.assertIn((n, half, factor), policy.IMPACTS)
+        self.assertNotIn("impact", launch.INFERENCE)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            item = dict(dt_s=6.25e-6/8, steps=9)
+            (path/"impact.csv").write_text("-1,0,0,0,0,0,0\n6.25e-6,0,0,0,0,0\n")
+            self.assertEqual(len(policy.impact_check(path, item, (192, True, 8))), 1)
+            self.assertTrue(item["shifted"])
+            with self.assertRaises(ValueError):
+                policy.impact_check(path, item, (192, False, 16))
+            item.update(steps=10)
+            with self.assertRaises(ValueError):
+                policy.impact_check(path, item, (192, False, 8))
+
     def test_wire(self):
         q = struct.pack("<14f", *range(14))
         images = b"".join(bytes([v])*policy.PIXELS for v in range(3))

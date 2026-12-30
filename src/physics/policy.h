@@ -125,7 +125,7 @@ class Extraction : public Sequence {
   };
 
   mjModel* m;
-  static constexpr int nodes=96;
+  const int nodes;
   capture::Trial trial;
   Side left,right;
   tray::Opening opening;
@@ -137,11 +137,12 @@ class Extraction : public Sequence {
   int hits=0;
   double peak_n=0, overlap=0, gap=1;
 
-  Extraction(mjModel* model,mjData* d,const std::string& plate,int factor)
-      : Sequence(factor),m(model),trial{plate,"deposit","nominal",nodes,capture::report_step},
+  Extraction(mjModel* model,mjData* d,const std::string& plate,int factor,int n=96,bool shifted=false)
+      : Sequence(factor),m(model),nodes(n),trial{plate,"deposit",shifted?"half":"nominal",nodes,capture::report_step},
         left(m,"left_",trial.response()),right(m,"right_",trial.response()) {
     center=left.clearance.plate.floor+capture::section;
-    if ((plate!="A" && plate!="B") || m->nflex!=1 || m->flex_vertnum[0]!=nodes ||
+    if ((plate!="A" && plate!="B") || (nodes!=96 && nodes!=192) ||
+        m->nflex!=1 || m->flex_vertnum[0]!=nodes ||
         m->flex_edgenum[0]!=nodes || m->nu!=18 || m->opt.cone!=mjCONE_ELLIPTIC ||
         std::abs(m->flex_radius[0]-capture::section)>1e-10 ||
         std::abs(center+capture::section-(plate=="A"?.00883:.00833))>1e-9)
@@ -157,6 +158,9 @@ class Extraction : public Sequence {
                        [&](double t){return initial.picker(t);},.30,
                        [&](double t){return initial.receiver(t);},55);
     opening=tray::Opening::from(m,d);
+    const double phase=std::atan2(d->flexvert_xpos[1],d->flexvert_xpos[0]);
+    if (std::abs(phase-(shifted?std::numbers::pi/nodes:0))>1e-8)
+      throw std::runtime_error("Unexpected ring mesh phase");
     hits=deposit::Inspection(d->flexvert_xpos,nodes,left.clearance.plate.floor).hits;
     if (hits!=128) throw std::runtime_error("Incomplete initial groove occupancy");
   }

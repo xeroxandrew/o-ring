@@ -3,6 +3,8 @@
 #include "../robotics/policy.h"
 #include "../rendering/policy.h"
 #include "../physics/policy.h"
+#include "../physics/impact.h"
+#include "../rendering/calibration.h"
 #include <bit>
 #include <cstdint>
 #include <iostream>
@@ -106,23 +108,60 @@ struct Block {
   }
 };
 
-struct Result { std::string trace,metrics,pair; bool operator==(const Result&) const = default; };
+// Offline kinematics on measured joint poses. Never stream these poses to a drive.
+void recorded(const mjModel* m,mjData* d,bool render) {
+  if(m->nu!=14) throw std::runtime_error("Stock arms required");
+  int sites[2],address[2][8];
+  for(int i:{0,1}) {
+    const std::string p=i?"right_":"left_";
+    sites[i]=mj_name2id(m,mjOBJ_SITE,(p+"grasp_site").c_str());
+    for(int j=0;j<8;++j) {
+      const auto suffix=j<6?"joint"+std::to_string(j+1):j==6?"left_finger":"right_finger";
+      const int id=mj_name2id(m,mjOBJ_JOINT,(p+suffix).c_str());
+      if(sites[i]<0 || id<0) throw std::runtime_error("Missing recorded joint");
+      address[i][j]=m->jnt_qposadr[id];
+    }
+  }
+  std::optional<Cameras> camera;
+  if(render) camera.emplace(m);
+  State q;
+  while(std::cin.read(reinterpret_cast<char*>(q.data()),sizeof q)) {
+    for(float v:q) if(!std::isfinite(v)) throw std::runtime_error("Bad recorded pose");
+    for(int i:{0,1}) for(int j=0;j<8;++j)
+      d->qpos[address[i][j]]=j<6?q[7*i+j]:.0475*q[7*i+6];
+    mj_fwdPosition(m,d);
+    if(render) {
+      camera->capture(d);
+      for(const auto& im:camera->images)
+        std::cout.write(reinterpret_cast<const char*>(im.data()),im.size());
+    } else for(int site:sites)
+      std::cout.write(reinterpret_cast<const char*>(d->site_xpos+3*site+2),sizeof(double));
+  }
+  if(!std::cin.eof() || std::cin.gcount()) throw std::runtime_error("Truncated recorded pose");
+}
+
+struct Result { std::string trace,metrics,pair,impact,views; bool operator==(const Result&) const = default; };
 Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::string& plate,
-           const std::string& task,int window,int seed,std::vector<Chunk>& tape) {
-  const bool probe=task=="guard_base" || task=="guard_half" || task=="guard_quarter";
+           const std::string& task,int window,int seed,std::vector<Chunk>& tape,
+           int nodes,int factor,bool shifted) {
+  const bool impact=task=="impact";
+  const bool probe=impact || task=="guard_base" || task=="guard_half" || task=="guard_quarter";
   const bool prefix=task=="guard_prefix";
   const bool ring=task=="ring" || task=="hold" || probe || prefix;
   const int length=probe?1:prefix?19:task=="hold"?15:task=="mock"?45:ring?150:90;
   mj_resetData(m,d);
   std::optional<Extraction> seal;
   std::optional<Block> block;
-  if(ring) seal.emplace(m,d,plate,task=="guard_half"?2:task=="guard_quarter"?4:1);
+  if(ring) seal.emplace(m,d,plate,factor,nodes,shifted);
   else block.emplace(m,d);
+  std::optional<Impact> hit;
+  if(impact) hit.emplace(m,factor);
   const double dt=m->opt.timestep;
   Joints drive(m,ring);
   drive.reset(d);
   const auto initial=drive.read(d);
-  std::ostringstream trace,row;
+  std::ostringstream trace,row,views;
+  views<<std::setprecision(12)<<calibration_header;
   trace<<std::setprecision(17);
   row<<std::setprecision(17);
   std::string stop;
@@ -132,10 +171,13 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
     if(step!=tick(frame,dt)) throw std::runtime_error("Policy timing drift");
     mj_step1(m,d);
     const auto state=drive.read(d);
+    write_calibration(views,m,d,ring,frame);
     if(cam) {
       cam->capture(d);
-      cam->save(frames/(std::to_string(frame)+".ppm"),
-                task+"   "+plate+"   seed "+std::to_string(seed)+"   window "+std::to_string(window)+
+      const std::string label=impact?plate+"   "+std::to_string(nodes)+(shifted?" shifted":" nodes")+
+          "   "+std::to_string(1e6*dt)+" us":
+          task+"   "+plate+"   seed "+std::to_string(seed)+"   window "+std::to_string(window);
+      cam->save(frames/(std::to_string(frame)+".ppm"),label+
                 "   "+std::to_string(frame)+" / "+std::to_string(length));
       if(frame%window==0) {
         auto chunk=request(frame,state,*cam);
@@ -178,6 +220,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
         stop=block->stop;
       }
       for(const auto& w:d->warning) if(w.number) stop="invalid_warning";
+      if(hit) hit->sample(m,d,step,!stop.empty() || step+1==last);
       ++step;
     }
     const auto after=drive.read(d);
@@ -213,8 +256,9 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   if(cam && (task=="ring" || probe || prefix)) {
     // Freeze the terminal state for the viewer without advancing physics.
     cam->capture(d);
-    cam->save(frames/(std::to_string(frame)+".ppm"),
-              plate+"   seed "+std::to_string(seed)+"   window "+std::to_string(window)+
+    const auto label=impact?plate+" "+std::to_string(nodes)+(shifted?" shifted":" nodes")+
+        " "+std::to_string(1e6*dt)+" us":plate+"   seed "+std::to_string(seed)+"   window "+std::to_string(window);
+    cam->save(frames/(std::to_string(frame)+".ppm"),label+
               "   "+stop+"   "+std::to_string(step*dt*1000)+" ms");
   }
   row<<task<<','<<frame<<','<<step<<','<<step*dt<<','<<dt<<','<<stop<<','<<success<<','
@@ -224,19 +268,15 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
      <<(ring && seal->captured)<<','<<(ring && seal->cleared)<<','<<(ring && seal->arrived)<<','
      <<(ring && seal->released)<<','<<(ring && seal->deposited)<<','<<(ring?seal->hits:0)<<','
      <<(ring?seal->peak_n:0)<<','<<(ring?seal->overlap:0)<<','<<(ring?seal->gap:0);
-  return {trace.str(),row.str(),pair};
+  return {trace.str(),row.str(),pair,hit?hit->summary():"",views.str()};
 }
 }
 
 int main(int argc,char** argv) try {
   if(argc==2 && std::string_view(argv[1])=="--test") {
-    test_policy(); test_score(); return 0;
+    test_policy(); test_score(); test_calibration(); return 0;
   }
-  if(argc!=8) throw std::runtime_error("Expected scene work frames plate task window seed");
-  const std::string plate=argv[4],task=argv[5];
-  const int window=std::stoi(argv[6]),seed=std::stoi(argv[7]);
-  if((plate!="A" && plate!="B") || (window!=16 && window!=4) || seed<0)
-    throw std::runtime_error("Invalid policy run");
+  if(argc!=3 && argc!=8 && argc!=11) throw std::runtime_error("Invalid policy arguments");
   char error[1024]{};
   std::unique_ptr<mjModel,decltype(&mj_deleteModel)> model(
       mj_loadXML(argv[1],nullptr,error,sizeof(error)),mj_deleteModel);
@@ -244,12 +284,28 @@ int main(int argc,char** argv) try {
   auto* m=model.get();
   std::unique_ptr<mjData,decltype(&mj_deleteData)> d(mj_makeData(m),mj_deleteData);
   if(!d) throw std::runtime_error("Missing policy state");
+  if(argc==3) {
+    const std::string_view mode=argv[2];
+    if(mode!="--heights" && mode!="--poses") throw std::runtime_error("Unknown calibration mode");
+    recorded(m,d.get(),mode=="--poses");
+    return 0;
+  }
+  const std::string plate=argv[4],task=argv[5];
+  const int window=std::stoi(argv[6]),seed=std::stoi(argv[7]);
+  if((plate!="A" && plate!="B") || (window!=16 && window!=4) || seed<0 ||
+     (argc==11)!=(task=="impact")) throw std::runtime_error("Invalid policy run");
+  const int nodes=argc==11?std::stoi(argv[8]):96;
+  const int factor=argc==11?std::stoi(argv[9]):task=="guard_half"?2:task=="guard_quarter"?4:1;
+  const bool shifted=argc==11 && std::string_view(argv[10])=="half";
+  if(factor<1 || factor>64 || (factor&(factor-1))) throw std::runtime_error("Invalid substeps");
   Cameras cam(m);
   std::vector<Chunk> tape;
-  auto sample=run(m,d.get(),&cam,argv[3],plate,task,window,seed,tape);
-  if(sample!=run(m,d.get(),nullptr,argv[3],plate,task,window,seed,tape))
+  auto sample=run(m,d.get(),&cam,argv[3],plate,task,window,seed,tape,nodes,factor,shifted);
+  if(sample!=run(m,d.get(),nullptr,argv[3],plate,task,window,seed,tape,nodes,factor,shifted))
     throw std::runtime_error("Policy replay mismatch");
   const fs::path dir=argv[2];
+  std::ofstream impact(dir/"impact.csv"),views(dir/"views.csv");
+  if(!(impact<<sample.impact) || !(views<<sample.views)) throw std::runtime_error("Diagnostic output");
   std::ofstream trace(dir/"states.csv"),out(dir/"result.csv"),pair(dir/"pair.txt");
   if(!(trace<<sample.trace) || !(out<<sample.metrics<<'\n') || !(pair<<sample.pair))
     throw std::runtime_error("Policy output");

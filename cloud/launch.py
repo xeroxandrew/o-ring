@@ -197,8 +197,8 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None):
     phase = PHASE.get(experiment)
     if not phase or cfg.get("phase", "reference") != phase:
         raise Blocked("Experiment differs from the approved allocation.")
-    if (experiment == "guardcheck") != (replay_from is not None):
-        raise Blocked("Only guardcheck requires --replay-from with a pi05ring recording.")
+    if (experiment in ("guardcheck", "impact")) != (replay_from is not None):
+        raise Blocked("Only guardcheck and impact require --replay-from with a pi05ring recording.")
     replay = None
     if replay_from is not None:
         from cloud.policy import guard_inputs
@@ -208,11 +208,11 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None):
                 or replay["name"] != artifacts._RECORDINGS["pi05ring"]["name"]):
             raise Blocked("Expected a pretrained recording from the same plate.")
         try:
-            replay = guard_inputs(volume_name(), replay, plate)
+            replay = guard_inputs(volume_name(), replay, plate, experiment)
         except (KeyError, OSError, ValueError) as exc:
             raise Blocked("Unable to verify the original targets and protocol.") from exc
     if phase == "policy" and (plate not in ("A", "B") or tool != "hook" or
-                              (experiment in ("stockcheck", "pi05block") and plate != "A")):
+                              (experiment in ("stockcheck", "pi05block", "yamcheck") and plate != "A")):
         raise Blocked("Invalid policy fixture.")
     if phase == "extraction" and (plate not in ("A", "B") or tool not in ("hook", "probe")
                                   or (experiment not in ("lift", "replay") and tool != "hook")
@@ -345,7 +345,7 @@ def main():
     run.add_argument("--plate", choices=("A", "B"), default="A")
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")
-    run.add_argument("--replay-from", metavar="ID", help="Source pi05ring recording for guardcheck")
+    run.add_argument("--replay-from", metavar="ID", help="Source pi05ring recording for contact replay")
     cmds.add_parser("verify").add_argument("artifact_id")
     fetch = cmds.add_parser("fetch")
     fetch.add_argument("artifact_id")
