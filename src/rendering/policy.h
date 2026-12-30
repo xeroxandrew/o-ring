@@ -139,7 +139,7 @@ class Cameras {
       const auto& p=panels[i];
       const std::string title=i==3?"Station  /  "+label:titles[i];
       mjr_label({p.left,p.bottom+p.height-24,p.width,24},mjFONT_NORMAL,title.c_str(),
-                .04f,.09f,.12f,1,.86f,.96f,.99f,1,&context);
+                .04f,.09f,.12f,1,.86f,.96f,.99f,&context);
     }
     mjr_readPixels(buffer.data(),nullptr,{0,0,2*width,2*height},&context);
     if (mjr_getError()) throw std::runtime_error("Policy mosaic read failed");
