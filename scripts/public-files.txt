@@ -17,7 +17,10 @@ cloud/collection.py
 cloud/compare.py
 cloud/contact_report.py
 cloud/control.py
+cloud/corpus.py
 cloud/outward.py
+cloud/pilot.py
+cloud/teleop.py
 cloud/deposit_report.py
 cloud/episodes.py
 cloud/extraction_report.py
@@ -67,6 +70,8 @@ src/physics/shallow.h
 src/physics/squeeze.cpp
 src/physics/tray.h
 src/physics/validation.cpp
+src/physics/variation.h
+src/physics/calibration.h
 src/rendering/calibration.h
 src/rendering/contact.h
 src/rendering/policy.h
@@ -85,6 +90,7 @@ tests/reference.cmake
 tests/test_artifacts.py
 tests/test_capture_report.py
 tests/test_collection.py
+tests/test_pilot.py
 tests/test_compare.py
 tests/test_contact_report.py
 tests/test_deposit_report.py

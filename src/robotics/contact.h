@@ -43,7 +43,10 @@ class ContactDrive {
     // The station mounts the right base with a half turn about world Z.
     // Rotate both the target and the measured wrist lever into its frame.
     const double sign = right ? -1. : 1.;
-    const double x = sign*p[0]+base, y = sign*p[1], lateral = sign*lever[1];
+    // The calibrated base displacement changes the reach in world space.
+    // Arms::solve still takes its reach relative to the nominal .34 m base.
+    const double origin=m->body_pos[3*arms.sides[right].base];
+    const double x = sign*(p[0]-origin), y = sign*p[1], lateral = sign*lever[1];
     const double radial = std::hypot(x, y);
     if (!(radial > std::abs(lateral))) throw std::runtime_error("Tool offset exceeds reach");
     const double arm_x = std::sqrt(radial*radial - lateral*lateral);

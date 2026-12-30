@@ -4,6 +4,7 @@
 #include "../rendering/policy.h"
 #include "../physics/policy.h"
 #include "../physics/impact.h"
+#include "../physics/calibration.h"
 #include "../rendering/calibration.h"
 #include <bit>
 #include <cstdint>
@@ -464,10 +465,7 @@ int main(int argc,char** argv) try {
   const bool outward=(argc==8 || argc==9) && std::string_view(argv[4])=="--outward";
   const bool replay=argc>=7 && argc<=9 && std::string_view(argv[4])=="--replay";
   if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11) throw std::runtime_error("Invalid policy arguments");
-  char error[1024]{};
-  std::unique_ptr<mjModel,decltype(&mj_deleteModel)> model(
-      mj_loadXML(argv[1],nullptr,error,sizeof(error)),mj_deleteModel);
-  if(!model || *error) throw std::runtime_error(*error ? error:"Missing scene");
+  auto model=oring::variation::load(argv[1],replay?argv[6]:"");
   auto* m=model.get();
   std::unique_ptr<mjData,decltype(&mj_deleteData)> d(mj_makeData(m),mj_deleteData);
   if(!d) throw std::runtime_error("Missing policy state");
@@ -492,7 +490,8 @@ int main(int argc,char** argv) try {
       if(!oring::capture::outward(placement) || (level!="1" && level!="2" && level!="4"))
         throw std::runtime_error("Invalid outward replay");
       factor=level.front()-'0';
-    } else if(!oring::deposit::cases("deposit").contains({placement,96,oring::capture::report_step}))
+    } else if(!oring::capture::pilot(placement) &&
+              !oring::deposit::cases("deposit").contains({placement,96,oring::capture::report_step}))
       throw std::runtime_error("Unexpected replay fixture");
     std::ifstream actions(argv[5],std::ios::binary);
     auto tape=read_targets(actions);

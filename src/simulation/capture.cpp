@@ -1,5 +1,6 @@
 // A second YAM takes the lifted arc before the first clip withdraws.
 #include "../physics/capture.h"
+#include "../physics/calibration.h"
 #include "../physics/peel.h"
 #include "../physics/tray.h"
 #include "../physics/deposit.h"
@@ -42,14 +43,14 @@ struct Clip {
     }
   }
 
-  void check_pose(const mjModel* m,const mjData* d) const {
+  void check_pose(const mjModel* m,const mjData* d,double offset) const {
     const auto* q=d->site_xpos+3*mj_name2id(m,mjOBJ_SITE,(prefix+"tool_tip").c_str());
     const double a=opposed?std::numbers::pi:right?angle:0;
     for (int sign:{-1,1}) {
       const auto name=prefix+(sign<0?"terminal":"heel");
       const auto* p=d->geom_xpos+3*mj_name2id(m,mjOBJ_GEOM,name.c_str());
-      const double error=std::hypot(p[0]-q[0]-sign*.00156*std::cos(a),
-                                    p[1]-q[1]+sign*.00156*std::sin(a),p[2]-q[2]);
+      const double error=std::hypot(p[0]-q[0]-sign*offset*std::cos(a),
+                                    p[1]-q[1]+sign*offset*std::sin(a),p[2]-q[2]);
       if (!(error<1e-6)) throw std::runtime_error(prefix+"pad misalignment um "+std::to_string(error*1e6));
     }
   }
@@ -155,8 +156,9 @@ Sample simulate(mjModel* m,mjData* d,Clip& left,Clip& right,const Script& s,
   const bool placing=s.run.deposit();
   const int base=placing?deposit::configure(m,s.run):-1;
   auto arm=scripted_drive(m,d,s);
-  left.check_pose(m,d);
-  right.check_pose(m,d);
+  const double offset=oring::variation::jaw_offset(s.run.mode);
+  left.check_pose(m,d,offset);
+  right.check_pose(m,d,offset);
   if ((std::abs(d->flexvert_xpos[3*(s.run.nodes/2)+1])>1e-9)!=s.run.half())
     throw std::runtime_error("Unexpected mesh rotation");
   Clearance a(m),b(m,"right_");
@@ -261,7 +263,7 @@ Sample simulate(mjModel* m,mjData* d,Clip& left,Clip& right,const Script& s,
             drop.arrived=carry.arrived(prior.r);
             if (!drop.arrived) r.faults|=2048;
           }
-          if (k>boundary && (k<=opening_step || s.run.mode=="closed") &&
+          if (k>boundary && (s.run.closed() || t<=s.run.opening_time()) &&
               std::min({l.tip,l.heel,v.tip,v.heel})<=loaded) r.faults|=256;
           const bool sample=landing?(k-opening_step)%std::lround(.001/fine)==0:k%stride==0;
           const double lz=std::min(d->geom_xpos[3*a.tip_geom+2],d->geom_xpos[3*left.pads.inner()+2])-.000070;
@@ -498,18 +500,17 @@ int main(int argc,char** argv) try {
   const bool collect=argc>=8 && std::string_view(argv[7])=="--collect";
   if (!targets && ((collect?(argc!=9 && argc!=10):(argc!=7 && argc!=8)) || std::string_view(argv[4])!="hook"))
     throw std::runtime_error("Usage: oring_capture scene output plate hook experiment case [--collect seed] [frames]");
-  char error[2048]{};
-  std::unique_ptr<mjModel,decltype(&mj_deleteModel)> model(
-      mj_loadXML(argv[targets?2:1],nullptr,error,sizeof(error)),mj_deleteModel);
+  auto model=oring::variation::load(argv[targets?2:1],collect?argv[6]:"");
   auto* m=model.get();
-  if (!m || *error) throw std::runtime_error(*error?error:"Station not loaded");
   const int floor=mj_name2id(m,mjOBJ_GEOM,"groove_floor");
   if (floor<0 || m->nflex!=1 || m->nu!=18 || m->flex_vertnum[0]!=m->flex_edgenum[0])
     throw std::runtime_error("Expected two driven clips");
   const Trial c{argv[3],targets?"deposit":argv[5],argv[targets?4:6],m->flex_vertnum[0],m->opt.timestep};
   const double center=m->geom_pos[3*floor+2]+m->geom_size[3*floor+2]+section;
-  const bool valid=targets ? outward(c.mode) && c.nodes==96 && c.dt==report_step
-                           : cases(c.experiment).contains({c.mode,c.nodes,c.dt});
+  const bool standard=c.nodes==96 && c.dt==report_step;
+  const bool valid=targets ? standard && outward(c.mode) :
+      (collect && standard && c.experiment=="deposit" && pilot(c.mode)) ||
+      cases(c.experiment).contains({c.mode,c.nodes,c.dt});
   if ((c.plate!="A" && c.plate!="B") || !valid ||
       std::abs(center+section-(c.plate=="A"?.00883:.00833))>1e-9 ||
       std::abs(m->flex_radius[0]-section)>1e-10) throw std::runtime_error("Wrong trial or fixture");
