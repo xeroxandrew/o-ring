@@ -191,12 +191,20 @@ def reconcile():
     print(f"Workspace metered {total:.8f}, items {items:.8f}, billed {billed:.8f}. Provider readings may lag.")
 
 
-def launch(cfg, experiment, plate, tool, video_draft=None):
+def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None):
     from cloud.worker import make_job
 
     phase = PHASE.get(experiment)
     if not phase or cfg.get("phase", "reference") != phase:
         raise Blocked("Experiment differs from the approved allocation.")
+    if (experiment == "guardcheck") != (replay_from is not None):
+        raise Blocked("Only guardcheck requires --replay-from with a pi05ring recording.")
+    replay = None
+    if replay_from is not None:
+        replay = lookup(replay_from)
+        if (not replay_from.startswith(f"hook-{plate.lower()}-")
+                or replay["name"] != artifacts._RECORDINGS["pi05ring"]["name"]):
+            raise Blocked("Expected a pretrained recording from the same plate.")
     if phase == "policy" and (plate not in ("A", "B") or tool != "hook" or
                               (experiment in ("stockcheck", "pi05block") and plate != "A")):
         raise Blocked("Invalid policy fixture.")
@@ -241,7 +249,8 @@ def launch(cfg, experiment, plate, tool, video_draft=None):
         print(f"Run reserved for {key}", flush=True)
         try:
             with app.run():
-                result = job.remote(key, commit, plate, tool, video_draft)
+                kwargs = {"replay": replay} if replay is not None else {}
+                result = job.remote(key, commit, plate, tool, video_draft, **kwargs)
             if "failure" in result:
                 record("failed", artifact_id=key, stage=result["failure"])
                 print("Native diagnostic", result["detail"])
@@ -277,7 +286,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None):
         lock.unlink()
 
 
-def retrieve(key, name):
+def lookup(key):
     rows = artifacts.read_manifest()
     if key not in rows:
         raise Blocked("Artifact absent from the public index.")
@@ -289,6 +298,11 @@ def retrieve(key, name):
         if len(matches) != 1:
             raise Blocked("Missing or ambiguous private recording lookup.")
         expected = matches[0]
+    return expected
+
+
+def retrieve(key, name):
+    expected = lookup(key)
     bundle = expected["artifact_id"]
     result, data = artifacts.read_remote(volume_name(), bundle, name)
     if result != expected:
@@ -325,6 +339,7 @@ def main():
     run.add_argument("--plate", choices=("A", "B"), default="A")
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")
+    run.add_argument("--replay-from", metavar="ID", help="Source pi05ring recording for guardcheck")
     cmds.add_parser("verify").add_argument("artifact_id")
     fetch = cmds.add_parser("fetch")
     fetch.add_argument("artifact_id")
@@ -338,7 +353,7 @@ def main():
     expected, upper = estimate(cfg, getattr(args, "experiment", None))
     print(f"Worker estimate {expected:.6f}, conservative planning estimate {upper:.6f}.")
     if args.cmd == "run":
-        launch(cfg, args.experiment, args.plate, args.tool, args.video_draft)
+        launch(cfg, args.experiment, args.plate, args.tool, args.video_draft, args.replay_from)
 
 
 if __name__ == "__main__":

@@ -35,7 +35,7 @@ STATION = (
 )
 
 INFERENCE = ("pi05block", "pi05ring")
-POLICY = ("interface", "stockcheck", *INFERENCE)
+POLICY = ("interface", "stockcheck", "guardcheck", *INFERENCE)
 
 
 def worker_cores(experiment):
@@ -122,7 +122,7 @@ def make_job(volume_name: str, experiment: str):
         retries=0,
         scaledown_window=2,
     )
-    def run_job(artifact_id: str, commit: str, plate: str, tool: str, video_draft=None) -> dict:
+    def run_job(artifact_id: str, commit: str, plate: str, tool: str, video_draft=None, replay=None) -> dict:
         import hashlib
         import json
         import re
@@ -331,7 +331,7 @@ def make_job(volume_name: str, experiment: str):
                         nonlocal stage
                         stage = label
 
-                    evaluate(build, run, plate, experiment, execute, mark, volume)
+                    evaluate(build, run, plate, experiment, execute, mark, volume, replay)
                 elif contact:
                     from cloud.contact_report import render_report
                     test_contact(build, run)

@@ -44,6 +44,26 @@ class PolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             policy.check(row, [10, 15], "ring", 4)
 
+    def test_guard_replay_uses_the_recorded_targets(self):
+        header = bytes(56) + b"".join(bytes([v])*policy.PIXELS for v in range(3))
+        data = b"".join(struct.pack("<I", k) + header for k in (0, 4))
+        tape = [struct.pack("<14f", *([i+1]*14)) for i in range(5)]
+        def process():
+            return SimpleNamespace(stdout=io.BytesIO(data), stdin=io.BytesIO())
+        proc = process()
+        policy.respond(proc, None, "guard_prefix", 4, tape)
+        self.assertEqual(proc.stdin.getvalue(), b"".join(tape) + bytes(11*56) + tape[4] + bytes(15*56))
+        for bad in (None, tape[:4]):
+            with self.assertRaises(ValueError):
+                policy.respond(process(), None, "guard_prefix", 4, bad)
+        with self.assertRaises(ValueError):
+            policy.respond(process(), object(), "guard_prefix", 4, tape)
+
+    def test_guard_source_is_required_and_exclusive(self):
+        for experiment, source in (("guardcheck", None), ("interface", "hook-a-123456789abc")):
+            with self.assertRaisesRegex(launch.Blocked, "replay-from"):
+                launch.launch({"phase": "policy"}, experiment, "A", "hook", "station-example", source)
+
     def test_independent_reservations(self):
         cfg = dict(phase="policy", cpu_runs=1, gpu_runs=1, max_runs=2,
                    allocation=20000, verified_credit=20000, lifetime_limit=20000,

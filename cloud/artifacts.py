@@ -183,6 +183,8 @@ _TRAYTIME = {
 }
 _RECORDINGS = {"interface": {**_LINKED, "name": "YAM policy interface",
                              "description": "Check RGB input, command order and replay on both grippers."},
+               "guardcheck": {**_LINKED, "name": "YAM guard replay",
+                              "description": "Replay the first predicted target at three timesteps and identify contact pairs."},
                "stockcheck": {**_LINKED, "name": "YAM scripted block trials",
                               "description": "Test the stock tasks with known 30 Hz joint targets."},
                "pi05block": {**_LINKED, "name": "YAM pretrained block trials",

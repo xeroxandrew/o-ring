@@ -23,7 +23,9 @@ PROMPTS = {
 }
 # First pair compares horizons at fixed noise. The second tests a fresh noise stream.
 STOCK = ("reach", "block", "both")
+GUARDS = ("guard_base", "guard_half", "guard_quarter", "guard_prefix")
 CASES = {"interface": [("mock", 0, 4), ("hold", 0, 4)],
+         "guardcheck": [(name, int(name == "guard_prefix"), 4) for name in GUARDS],
          "stockcheck": [("demo_"+name, 0, 4) for name in STOCK],
          "pi05block": [(name, 0, 4) for name in STOCK],
          "pi05ring": [("ring", seed, window) for seed in (0, 1) for window in (4, 16)]}
@@ -41,7 +43,7 @@ def _receive(pipe, size):
     return data
 
 
-def respond(proc, model, task, window):
+def respond(proc, model, task, window, tape=None):
     timings = []
     while header := proc.stdout.read(4):
         if struct.unpack("<I", header)[0] != len(timings)*window or len(timings)*window >= 150:
@@ -50,7 +52,18 @@ def respond(proc, model, task, window):
         rgb = [_receive(proc.stdout, PIXELS) for _ in range(3)]
         if not all(map(math.isfinite, struct.unpack("<14f", q))) or len(set(rgb)) != 3:
             raise ValueError("Invalid observation")
-        if model is None:
+        if task in GUARDS:
+            if model is not None or not tape:
+                raise ValueError("Expected recorded targets only")
+            start = len(timings)*window
+            rows = tape[start:start+16]
+            if not rows:
+                raise ValueError("Replay exhausted")
+            # The runner stops at the last recorded frame. The rest of the
+            # fixed width reply is padding and must never be executed.
+            reply = b"".join(rows).ljust(16*56, b"\0")
+            elapsed = 0
+        elif model is None:
             if task not in ("mock", "hold") and task not in {"demo_"+name for name in STOCK}:
                 raise ValueError("Missing checkpoint")
             reply = q*16
@@ -71,14 +84,14 @@ def respond(proc, model, task, window):
     return timings
 
 
-def episode(command, model, task, seed, window, mark):
+def episode(command, model, task, seed, window, mark, tape=None):
     if model is not None:
         model.reset(seed)
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE) as proc:
         try:
             mark("policy-" + task)
-            timings = respond(proc, model, task, window)
+            timings = respond(proc, model, task, window, tape)
         except Exception:
             proc.kill()
             raise
@@ -106,7 +119,32 @@ def check(row, timings, task, window):
     return result
 
 
-def evaluate(build, run, plate, experiment, execute, mark, volume):
+def guard_inputs(source, plate):
+    from cloud.artifacts import verify
+
+    root = Path("/artifacts")
+    if not source or verify(root, source["artifact_id"]) != source:
+        raise ValueError("Invalid source recording")
+    path = root / source["artifact_id"]
+    original = json.loads((path / "summary.json").read_text())
+    cases = [tuple(t) for t in original["protocol"]["cases"]]
+    if (original["experiment"] != "pi05ring" or original["plate"] != plate
+            or cases != CASES["pi05ring"] or not original["replay_identical"]):
+        raise ValueError("Mismatched policy protocol")
+    with (path / "trajectory.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    inputs = {}
+    for task, seed, _ in CASES["guardcheck"]:
+        n = 19 if task == "guard_prefix" else 1
+        sample = [row for row in rows if int(row["case"]) == 2*seed][:n]
+        if [int(row["frame"]) for row in sample] != list(range(n)):
+            raise ValueError("Missing source frames")
+        tape = [struct.pack("<14f", *(float(row[f"target_{j}"]) for j in range(14))) for row in sample]
+        inputs[task] = tape, sample
+    return inputs
+
+
+def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
     from cloud.scene import make_station
     from cloud.pi05 import OPENPI, REVISION
     frames = build / "frames"
@@ -114,7 +152,12 @@ def evaluate(build, run, plate, experiment, execute, mark, volume):
     protocol = dict(cases=CASES[experiment], fps=30, chunk=16, shape=[360, 640, 3],
                     cameras=["overhead", "left_wrist_cam", "right_wrist_cam"])
     model = None
-    if experiment not in ("interface", "stockcheck"):
+    inputs = {}
+    if experiment == "guardcheck":
+        mark("guard-source")
+        inputs = guard_inputs(replay, plate)
+        protocol.update(source_sha256=replay["video"]["sha256"], source_commit=replay["git_commit"])
+    elif experiment not in ("interface", "stockcheck"):
         from cloud.pi05 import Yam
         cache = Path("/artifacts/checkpoints")
         model = Yam(cache, stage=mark)
@@ -134,7 +177,7 @@ def evaluate(build, run, plate, experiment, execute, mark, volume):
         task, seed, window = CASES[experiment][i]
         work = build / f"rollout-{i}"
         (work/"frames").mkdir(parents=True)
-        ring = task in ("ring", "hold")
+        ring = task in ("ring", "hold", *GUARDS)
         fixture, scene = work/"fixture.xml", work/"station.xml"
         if ring:
             execute(build/"oring_fixture", plate, "96", "0.00000625", fixture)
@@ -143,7 +186,7 @@ def evaluate(build, run, plate, experiment, execute, mark, volume):
         cmd = [build/"oring_policy", scene, work, work/"frames", plate, task, str(window), str(seed)]
         # Each client owns its own noise stream. Only the immutable model
         # weights and serialized inference call are shared across rollouts.
-        return episode(cmd, copy.copy(model), task, seed, window, mark)
+        return episode(cmd, copy.copy(model), task, seed, window, mark, inputs[task][0] if inputs else None)
 
     mark("policy-scene")
     with ThreadPoolExecutor(max_workers=4 if experiment == "pi05ring" else 1) as pool:
@@ -161,8 +204,20 @@ def evaluate(build, run, plate, experiment, execute, mark, volume):
             row, = csv.reader((work/"result.csv").read_text().splitlines())
             item = check(row, times, task, window)
             states = (work/"states.csv").read_text().splitlines()
+            item["guard_pair"] = (work/"pair.txt").read_text()
             if len(states) != item["frames"]:
                 raise ValueError("Short trajectory")
+            if inputs:
+                source = inputs[task][1]
+                if len(states) != len(source):
+                    raise ValueError("Unexpected guard time")
+                for line, old in zip(states, source, strict=True):
+                    keys = cols[1:]
+                    if task in ("guard_half", "guard_quarter"):
+                        keys = [k for k in keys if k.startswith(("target_", "state_"))]
+                    new = dict(zip(cols[1:], line.split(","), strict=True))
+                    if any(new[k] != old[k] for k in keys):
+                        raise ValueError("Changed guard input or original trace")
             for idx, line in enumerate(states):
                 values = list(map(float, line.split(",")))
                 if (len(values)+1 != len(cols) or values[0] != idx or not all(map(math.isfinite, values))
@@ -171,7 +226,7 @@ def evaluate(build, run, plate, experiment, execute, mark, volume):
                 trace.write(f"{i},{line}\n")
             total += len(states)
             # Hold the last labelled ring frame for one second in the movie.
-            for j in range(len(states)+(30 if task == "ring" else 0)):
+            for j in range(len(states)+(30 if task == "ring" or inputs else 0)):
                 os.link(work/"frames"/f"{min(j, len(states))}.ppm", frames/f"{video_frames}.ppm")
                 video_frames += 1
             item.update(seed=seed, window=window, latency_ms=times)
@@ -188,11 +243,13 @@ def evaluate(build, run, plate, experiment, execute, mark, volume):
 def render_report(run, tag):
     data = json.loads((run/"summary.json").read_text())
     name = {"interface": "Interface check", "stockcheck": "Scripted stock controls",
+            "guardcheck": "Replay of recorded commands",
             "pi05block": "Block and reach",
             "pi05ring": "Ring extraction"}[data["experiment"]]
     policy = _policy(tag).replace("script-src 'unsafe-inline'", "script-src 'none'")
     columns = ["task", "seed", "window", "outcome", "elapsed_s", "limited", "slewed"]
-    columns += (["engaged", "retained", "captured", "cleared", "hits", "deposited"]
+    columns += (["dt_s", "guard_pair", "overlap_m", "hits"] if data["experiment"] == "guardcheck" else
+                ["engaged", "retained", "captured", "cleared", "hits", "deposited"]
                 if data["experiment"] == "pi05ring" else ["nearest_m", "lift_m", "touched"])
     def fmt(x):
         return f"{x:.5g}" if isinstance(x, float) else escape(str(x))

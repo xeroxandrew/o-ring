@@ -23,9 +23,11 @@ class Sequence {
 
  protected:
   static constexpr double dt=6.25e-6;
-  static constexpr int hold_samples=16001, capture_samples=1601;  // include both endpoints
+  int hold_samples, capture_samples;  // include both endpoints
 
  public:
+  explicit Sequence(int factor=1)
+      : hold_samples(16000*factor+1),capture_samples(1600*factor+1) {}
   std::string stop;
   bool engaged=false, lifted=false, retained=false, captured=false, cleared=false;
   bool arrived=false, released=false, deposited=false;
@@ -69,8 +71,8 @@ class Sequence {
     }
     support.push_back(e.support);
     sum+=e.support;
-    if (support.size()>hold_samples) { sum-=support.front(); support.pop_front(); }
-    deposited=support.size()==hold_samples &&
+    if (int(support.size())>hold_samples) { sum-=support.front(); support.pop_front(); }
+    deposited=int(support.size())==hold_samples &&
               std::abs(sum/hold_samples-deposit::weight)<=.05*deposit::weight;
   }
 };
@@ -135,8 +137,8 @@ class Extraction : public Sequence {
   int hits=0;
   double peak_n=0, overlap=0, gap=1;
 
-  Extraction(mjModel* model,mjData* d,const std::string& plate)
-      : m(model),trial{plate,"deposit","nominal",nodes,capture::report_step},
+  Extraction(mjModel* model,mjData* d,const std::string& plate,int factor)
+      : Sequence(factor),m(model),trial{plate,"deposit","nominal",nodes,capture::report_step},
         left(m,"left_",trial.response()),right(m,"right_",trial.response()) {
     center=left.clearance.plate.floor+capture::section;
     if ((plate!="A" && plate!="B") || m->nflex!=1 || m->flex_vertnum[0]!=nodes ||
@@ -144,7 +146,7 @@ class Extraction : public Sequence {
         std::abs(m->flex_radius[0]-capture::section)>1e-10 ||
         std::abs(center+capture::section-(plate=="A"?.00883:.00833))>1e-9)
       throw std::runtime_error("Unexpected policy fixture");
-    m->opt.timestep=dt;
+    m->opt.timestep=dt/factor;
     m->opt.impratio=trial.impedance_ratio();
     base=deposit::configure(m,trial);
     mj_resetData(m,d);
@@ -235,6 +237,24 @@ class Extraction : public Sequence {
 
   void finish(const mjData* d) {
     hits=deposit::Inspection(d->flexvert_xpos,nodes,left.clearance.plate.floor).hits;
+  }
+
+  // Read the active constraint before forward kinematics refreshes contacts.
+  std::string stop_pair(const mjData* d) const {
+    if (stop!="invalid_overlap" && stop!="rigid_contact") return "none";
+    auto surface=[&](int g)->std::string {
+      if (g<0) return "ring";
+      if (const auto* name=mj_id2name(m,mjOBJ_GEOM,g)) return name;
+      const auto* body=mj_id2name(m,mjOBJ_BODY,m->geom_bodyid[g]);
+      return std::string(body?body:"body")+"_geom_"+std::to_string(g);
+    };
+    for (int i=0;i<d->ncon;++i) {
+      const auto& c=d->contact[i];
+      if (c.efc_address<0) continue;
+      if (stop=="invalid_overlap" ? -c.dist==overlap : c.geom[0]>=0 && c.geom[1]>=0)
+        return surface(c.geom[0])+" / "+surface(c.geom[1]);
+    }
+    throw std::runtime_error("Missing guard contact");
   }
 };
 

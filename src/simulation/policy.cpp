@@ -106,15 +106,17 @@ struct Block {
   }
 };
 
-struct Result { std::string trace,metrics; bool operator==(const Result&) const = default; };
+struct Result { std::string trace,metrics,pair; bool operator==(const Result&) const = default; };
 Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::string& plate,
            const std::string& task,int window,int seed,std::vector<Chunk>& tape) {
-  const bool ring=task=="ring" || task=="hold";
-  const int length=task=="hold"?15:task=="mock"?45:ring?150:90;
+  const bool probe=task=="guard_base" || task=="guard_half" || task=="guard_quarter";
+  const bool prefix=task=="guard_prefix";
+  const bool ring=task=="ring" || task=="hold" || probe || prefix;
+  const int length=probe?1:prefix?19:task=="hold"?15:task=="mock"?45:ring?150:90;
   mj_resetData(m,d);
   std::optional<Extraction> seal;
   std::optional<Block> block;
-  if(ring) seal.emplace(m,d,plate);
+  if(ring) seal.emplace(m,d,plate,task=="guard_half"?2:task=="guard_quarter"?4:1);
   else block.emplace(m,d);
   const double dt=m->opt.timestep;
   Joints drive(m,ring);
@@ -191,6 +193,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
       for(float x:v) trace<<','<<x;
     trace<<'\n';
   }
+  const std::string pair=ring?seal->stop_pair(d):"none";
   if(ring) {
     mj_fwdPosition(m,d);
     seal->finish(d);
@@ -200,13 +203,14 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
     if(task=="hold") success=seal->hits==128 && !seal->engaged;
     else if(task=="mock") success=moved[0]>.015 && moved[1]>.01 && finger[0]>.2 && finger[1]>.1;
     else if(task=="ring") success=seal->deposited;
+    else if(probe || prefix) success=false;  // a replay prefix cannot qualify
     else if(task=="reach" || task=="demo_reach") success=block->reached;
     else if(task=="block" || task=="demo_block") success=block->lift;
     else if(task=="both" || task=="demo_both") success=block->coordinated;
     else throw std::runtime_error("Unknown task");
     stop=success?"success":"horizon";
   }
-  if(cam && task=="ring") {
+  if(cam && (task=="ring" || probe || prefix)) {
     // Freeze the terminal state for the viewer without advancing physics.
     cam->capture(d);
     cam->save(frames/(std::to_string(frame)+".ppm"),
@@ -220,7 +224,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
      <<(ring && seal->captured)<<','<<(ring && seal->cleared)<<','<<(ring && seal->arrived)<<','
      <<(ring && seal->released)<<','<<(ring && seal->deposited)<<','<<(ring?seal->hits:0)<<','
      <<(ring?seal->peak_n:0)<<','<<(ring?seal->overlap:0)<<','<<(ring?seal->gap:0);
-  return {trace.str(),row.str()};
+  return {trace.str(),row.str(),pair};
 }
 }
 
@@ -246,8 +250,9 @@ int main(int argc,char** argv) try {
   if(sample!=run(m,d.get(),nullptr,argv[3],plate,task,window,seed,tape))
     throw std::runtime_error("Policy replay mismatch");
   const fs::path dir=argv[2];
-  std::ofstream trace(dir/"states.csv"),out(dir/"result.csv");
-  if(!(trace<<sample.trace) || !(out<<sample.metrics<<'\n')) throw std::runtime_error("Policy output");
+  std::ofstream trace(dir/"states.csv"),out(dir/"result.csv"),pair(dir/"pair.txt");
+  if(!(trace<<sample.trace) || !(out<<sample.metrics<<'\n') || !(pair<<sample.pair))
+    throw std::runtime_error("Policy output");
   return 0;
 } catch(const std::exception& e) {
   std::cerr<<e.what()<<'\n';
