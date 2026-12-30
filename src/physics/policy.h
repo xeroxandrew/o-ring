@@ -180,8 +180,6 @@ class Extraction : public Sequence {
     peak_n=std::max(peak_n,force);
     overlap=std::max(overlap,l.overlap);
     gap=std::min(left.margin(),right.margin());
-    const deposit::Inspection scan(d->flexvert_xpos,nodes,left.clearance.plate.floor);
-    hits=scan.hits;
     if (l.strike) { stop="rigid_contact"; return; }
     if (gap<=0) { stop="plate_clearance"; return; }
     if (l.other || r.other) { stop="unexpected_contact"; return; }
@@ -220,7 +218,12 @@ class Extraction : public Sequence {
     e.below=opening.top-motion.top;
     e.left=left.height(d);
     e.right=right.height(d);
-    e.empty=scan.clear && !scan.hits;
+    // Whole-ring clearance is impossible while any segment is under
+    // the lip. Once clear, test the groove on every step through landing.
+    if (e.lip>=.0005 || cleared) {
+      const deposit::Inspection scan(v,nodes,left.clearance.plate.floor);
+      e.empty=scan.clear && !scan.hits;
+    }
     e.top=motion.top;
     e.speed=motion.speed;
     e.vz=motion.vz;
@@ -228,6 +231,10 @@ class Extraction : public Sequence {
     reaction.read(m,d,base);
     e.support=reaction.up;
     observe(e);
+  }
+
+  void finish(const mjData* d) {
+    hits=deposit::Inspection(d->flexvert_xpos,nodes,left.clearance.plate.floor).hits;
   }
 };
 

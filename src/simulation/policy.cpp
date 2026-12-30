@@ -76,7 +76,7 @@ struct Block {
 
 struct Result { std::string trace,metrics; bool operator==(const Result&) const = default; };
 Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::string& plate,
-           const std::string& task,int window,int offset,std::vector<Chunk>& tape) {
+           const std::string& task,int window,int seed,std::vector<Chunk>& tape) {
   const bool ring=task=="ring" || task=="hold";
   const int length=task=="hold"?15:task=="mock"?45:ring?150:90;
   mj_resetData(m,d);
@@ -100,8 +100,9 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
     const auto state=drive.read(d);
     if(cam) {
       cam->capture(d);
-      cam->save(frames/(std::to_string(offset+frame)+".ppm"),
-                task+"   "+plate+"   "+std::to_string(frame)+" / "+std::to_string(length));
+      cam->save(frames/(std::to_string(frame)+".ppm"),
+                task+"   "+plate+"   seed "+std::to_string(seed)+"   window "+std::to_string(window)+
+                "   "+std::to_string(frame)+" / "+std::to_string(length));
       if(frame%window==0) {
         auto chunk=request(frame,state,*cam);
         // Interface mode sends an echo through the same binary bridge.
@@ -153,6 +154,10 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
       for(float x:v) trace<<','<<x;
     trace<<'\n';
   }
+  if(ring) {
+    mj_fwdPosition(m,d);
+    seal->finish(d);
+  }
   bool success=false;
   if(stop.empty()) {
     if(task=="hold") success=seal->hits==128 && !seal->engaged;
@@ -163,6 +168,13 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
     else if(task=="both") success=block->coordinated;
     else throw std::runtime_error("Unknown task");
     stop=success?"success":"horizon";
+  }
+  if(cam && task=="ring") {
+    // Freeze the terminal state for the viewer without advancing physics.
+    cam->capture(d);
+    cam->save(frames/(std::to_string(frame)+".ppm"),
+              plate+"   seed "+std::to_string(seed)+"   window "+std::to_string(window)+
+              "   "+stop+"   "+std::to_string(step*dt*1000)+" ms");
   }
   row<<task<<','<<frame<<','<<step<<','<<step*dt<<','<<dt<<','<<stop<<','<<success<<','
      <<bounds<<','<<slew<<','<<moved[0]<<','<<moved[1]<<','<<finger[0]<<','<<finger[1]<<','
@@ -179,10 +191,10 @@ int main(int argc,char** argv) try {
   if(argc==2 && std::string_view(argv[1])=="--test") {
     test_policy(); test_score(); return 0;
   }
-  if(argc!=8) throw std::runtime_error("Expected scene work frames plate task window offset");
+  if(argc!=8) throw std::runtime_error("Expected scene work frames plate task window seed");
   const std::string plate=argv[4],task=argv[5];
-  const int window=std::stoi(argv[6]),offset=std::stoi(argv[7]);
-  if((plate!="A" && plate!="B") || (window!=16 && window!=4) || offset<0)
+  const int window=std::stoi(argv[6]),seed=std::stoi(argv[7]);
+  if((plate!="A" && plate!="B") || (window!=16 && window!=4) || seed<0)
     throw std::runtime_error("Invalid policy run");
   char error[1024]{};
   std::unique_ptr<mjModel,decltype(&mj_deleteModel)> model(
@@ -193,8 +205,8 @@ int main(int argc,char** argv) try {
   if(!d) throw std::runtime_error("Missing policy state");
   Cameras cam(m);
   std::vector<Chunk> tape;
-  auto sample=run(m,d.get(),&cam,argv[3],plate,task,window,offset,tape);
-  if(sample!=run(m,d.get(),nullptr,argv[3],plate,task,window,offset,tape))
+  auto sample=run(m,d.get(),&cam,argv[3],plate,task,window,seed,tape);
+  if(sample!=run(m,d.get(),nullptr,argv[3],plate,task,window,seed,tape))
     throw std::runtime_error("Policy replay mismatch");
   const fs::path dir=argv[2];
   std::ofstream trace(dir/"states.csv"),out(dir/"result.csv");

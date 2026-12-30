@@ -1,13 +1,17 @@
 """Local pipes for one simulator and one optional OpenPI policy per Modal job."""
 import csv
+import copy
+from concurrent.futures import ThreadPoolExecutor
 from html import escape
 import json
 import math
+import os
 from pathlib import Path
 import re
 import struct
 import subprocess
 import time
+import threading
 
 from cloud.station_report import _policy, player
 
@@ -25,6 +29,7 @@ FIELDS = ("task frames steps elapsed_s dt_s outcome success limited slewed left_
           "left_closing right_opening nearest_m lift_m touched engaged lifted retained captured "
           "cleared arrived released deposited hits peak_n overlap_m gap_m").split()
 PIXELS = 360*640*3
+_inference = threading.Lock()
 
 
 def _receive(pipe, size):
@@ -51,9 +56,10 @@ def respond(proc, model, task, window):
         else:
             import numpy as np
             images = [np.frombuffer(b, np.uint8).reshape(360, 640, 3) for b in rgb]
-            started = time.perf_counter()
-            actions = model.infer(images, np.frombuffer(q, "<f4"), PROMPTS[task])
-            elapsed = (time.perf_counter()-started)*1000
+            with _inference:
+                started = time.perf_counter()
+                actions = model.infer(images, np.frombuffer(q, "<f4"), PROMPTS[task])
+                elapsed = (time.perf_counter()-started)*1000
             if actions.shape != (16, 14) or actions.dtype != np.float32 or not np.isfinite(actions).all():
                 raise ValueError("Invalid prediction")
             reply = actions.tobytes()
@@ -122,24 +128,34 @@ def evaluate(build, run, plate, experiment, execute, mark, volume):
                 protocol["recorded"] = {"unavailable": error if re.fullmatch("recorded-[a-z-]+", error) else "recorded"}
     results = []
     total = 0
+    def simulate(i):
+        task, seed, window = CASES[experiment][i]
+        work = build / f"rollout-{i}"
+        (work/"frames").mkdir(parents=True)
+        ring = task in ("ring", "hold")
+        fixture, scene = work/"fixture.xml", work/"station.xml"
+        if ring:
+            execute(build/"oring_fixture", plate, "96", "0.00000625", fixture)
+        make_station(Path("/opt/yam"), scene, fixture, clip=ring, flexible=ring,
+                     capture=ring, opposed=ring, stock=not ring)
+        cmd = [build/"oring_policy", scene, work, work/"frames", plate, task, str(window), str(seed)]
+        # Each client owns its own noise stream. Only the immutable model
+        # weights and serialized inference call are shared across rollouts.
+        return episode(cmd, copy.copy(model), task, seed, window, mark)
+
+    mark("policy-scene")
+    with ThreadPoolExecutor(max_workers=4 if experiment == "pi05ring" else 1) as pool:
+        timings = list(pool.map(simulate, range(len(CASES[experiment]))))
+    mark("policy-review")
+    video_frames = 0
     with (run/"trajectory.csv").open("w") as trace, (run/"validation.csv").open("w") as table:
         cols = ["case", "frame", "start_s", "end_s", "limited", "slewed"]
         cols += [f"{k}_{i}" for k in ("state", "target", "applied", "next") for i in range(14)]
         trace.write(",".join(cols)+"\n")
         csv.writer(table).writerow(["case", "seed", "window", *FIELDS])
         for i, (task, seed, window) in enumerate(CASES[experiment]):
-            mark("policy-scene")
             work = build / f"rollout-{i}"
-            work.mkdir()
-            ring = task in ("ring", "hold")
-            fixture, scene = work/"fixture.xml", work/"station.xml"
-            if ring:
-                execute(build/"oring_fixture", plate, "96", "0.00000625", fixture)
-            make_station(Path("/opt/yam"), scene, fixture, clip=ring, flexible=ring,
-                         capture=ring, opposed=ring, stock=not ring)
-            cmd = [build/"oring_policy", scene, work, frames, plate, task, str(window), str(total)]
-            times = episode(cmd, model, task, seed, window, mark)
-            mark("policy-review")
+            times = timings[i]
             row, = csv.reader((work/"result.csv").read_text().splitlines())
             item = check(row, times, task, window)
             states = (work/"states.csv").read_text().splitlines()
@@ -152,11 +168,15 @@ def evaluate(build, run, plate, experiment, execute, mark, volume):
                     raise ValueError("Invalid control timing")
                 trace.write(f"{i},{line}\n")
             total += len(states)
+            # Hold the last labelled ring frame for one second in the movie.
+            for j in range(len(states)+(30 if task == "ring" else 0)):
+                os.link(work/"frames"/f"{min(j, len(states))}.ppm", frames/f"{video_frames}.ppm")
+                video_frames += 1
             item.update(seed=seed, window=window, latency_ms=times)
             results.append(item)
             csv.writer(table).writerow([i, seed, window, *row])
     summary = dict(plate=plate, tool="hook", experiment=experiment, protocol=protocol,
-                   frames=total, steps=sum(int(x["steps"]) for x in results),
+                   frames=total, video_frames=video_frames, steps=sum(int(x["steps"]) for x in results),
                    duration_s=sum(x["elapsed_s"] for x in results),
                    timestep_s=results[0]["dt_s"], replay_identical=True, mujoco_version="4.2.0",
                    passed=all(x["success"] for x in results), results=results)
