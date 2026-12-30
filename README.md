@@ -12,13 +12,13 @@ Start with the [C++20 simulation](src/simulation/capture.cpp). It drives [both a
 
 Both grooves are 4 mm wide. Cut the second groove half a millimeter deeper and the hook has 60% less rubber above the surface.
 
-Both arms peeled the ring from plates A and B and held it above the tray for 100 ms in simulation. The first grip let the ring touch the right carriage during travel. Increasing pad damping prevented that contact on the same path. [Measurements and limits](STATUS.md#tray-transfer).
+In simulation, both arms peeled the ring from plates A and B, lowered it into the tray and withdrew. The groove stayed clear for the final 100 ms in all 36 distinct deposit cases. [Results and failed attempts](STATUS.md#tray-release).
 
-[A · transfer](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-a-dbde34627068.mp4) · [B · transfer](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-b-52e9d58eb6fd.mp4) · [A · carriage contact](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-a-b6c7146571c5.mp4) · [B · carriage contact](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-b-4d7b4a1f7c7d.mp4) · [All recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-tray)
+[A · full sequence](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-a-5ce196383f35.mp4) · [B · full sequence](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-b-c3c09ba87a1a.mp4) · [All release attempts](https://github.com/xeroxandrew/o-ring/releases/tag/station-deposit)
 
 ## Run the station
 
-Follow the [transfer instructions](docs/cloud.md#tray-transfer) to reproduce the full comparison. For the earlier press and slide test, use a draft release and run the following command.
+Follow the [release instructions](docs/cloud.md#tray-release) to reproduce the full comparison. For the earlier press and slide test, use a draft release and run the following command.
 
 ```sh
 python -m cloud.launch run contact --plate A --tool hook --video-draft station-example

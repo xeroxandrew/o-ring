@@ -181,13 +181,26 @@ Use a fresh draft release and the `extraction` phase. Start with the two [blade 
 
 Use `tray` for the four placements, half-distance control and solver check. `traymesh` and `traytime` compare the three primary placements. Check `qualified` for the full sweep. The video and `outcome` cover only the nominal case at 96 nodes and 25 µs. A null `max_change` means no refinement was requested or a required arrival failed. See the [criteria](../PLAN.md#tray-transfer).
 
+### Tray release
+
+Use the `extraction` phase and a fresh draft release. Run `bend` on A and B first, as in [tray transfer](#tray-transfer). Check each report and commit its manifest row before the next command.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run depositmesh --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run depositmesh --plate B --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run deposittime --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run deposittime --plate B --tool hook --video-draft $tag
+```
+
+Check `qualified` in each summary. For `depositmesh`, expect ten deposits, one `held` and one `blocked`. A clear groove alone cannot pass. For `deposittime`, require eleven deposits. Both sweeps must have `max_change` below 0.1. They share three reference cases per plate. Run `deposit` alone for the shorter comparison with four placements and two controls. See the [criteria](../PLAN.md#tray-release) and [recordings](../STATUS.md#release-recordings).
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for inspection or press tests, `extraction` for side contact, lift, seating, handoff, peeling or tray transfer, or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for side contact, lift, seating, handoff, peeling, tray transfer or release, or `reference` for the sphere drop |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |
 | `allocation`, `lifetime_limit`, `verified_credit` | Approved amount, lifetime ceiling and eligible credit at baseline |

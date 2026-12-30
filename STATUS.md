@@ -1,8 +1,73 @@
 # Results
 
+## Tray release
+
+**Both arms released the ring into the tray and withdrew on A and B.** The groove was clear throughout the last 100 ms. This was a continuous 4.7 s simulation from insertion through inspection. The script used fixed timing and the [transfer grip](#why-the-grip-changed).
+
+### From opening to rest
+
+Both wrists descended 19.5 mm before the clips opened at 4.4 s. The first simultaneous drop below the pad force threshold preceded full separation by 6.25 µs in both nominal runs. No pad picked up load again. The tools started to rise 40 ms after the opening command.
+
+| Nominal, 96 nodes | A | B |
+|---|---:|---:|
+| Bottom of ring above tray floor at opening (mm) | 2.296 | 1.796 |
+| Separation after opening (ms) | 0.744 | 0.744 |
+| Tray support detected after opening (ms) | 22.556 | 20.075 |
+| Downward impact speed (m/s) | 0.214 | 0.190 |
+| Peak tray overlap (µm) | 2.125 | 2.509 |
+| Mean settled support (mN) | 9.81 | 9.81 |
+| Smaller tip retreat (mm) | 11.989 | 11.989 |
+| Minimum tip clearance above ring (mm) | 12.771 | 12.271 |
+
+Both controls ended with an empty groove. When both clips stayed closed, the ring never loaded the tray. When the clips opened but the wrists stayed down, the tray supported the full weight. The smaller tip retreat was under 0.003 mm. The [checker](src/physics/deposit.h) rejected both outcomes on each plate.
+
+### Why the first releases failed
+
+Opening at transfer height gave nominal impact speeds of 0.653 m/s on A and 0.645 m/s on B. Across the four placements, peak tray overlap reached 7.46 and 7.03 µm respectively. Both exceeded the 5 µm limit. The first detector also saw pad force return after unloading. Force alone could not tell whether the surfaces had separated.
+
+Lowering before a 4 ms opening ramp brought nominal speeds down to 0.214 and 0.190 m/s. All cases still failed clearance. The [tool check](src/physics/clearance.h) extended the groove wall planes under the tray. It now bounds those planes by the plate footprint and checks the swept path across the edge. The revised check requires both unloading and physical separation.
+
+### Contact after separation
+
+With a 0.8 ms opening ramp, all four placements passed on the unshifted 96-node loop. The 145 µm insertion with a 50 µm outward error failed on both plates under refinement. At 192 nodes a pad overlapped the ring again without exceeding the 0.1 µN force threshold. Shifting the 96-node loop half an edge produced about 17.8 µN of renewed load one 6.25 µs step after separation. Those four runs failed even though the rings ended up in the tray.
+
+We halved the opening ramp to 0.4 ms at the same 19.38 mN per slide. The recontact rule stayed unchanged.
+
+### Release refinement
+
+All 36 distinct deposit cases passed. We counted 18 per plate and excluded six exact repeats of the three reference placements across A and B. The four incomplete controls are separate. These deterministic cases measure numerical sensitivity under the [specified conditions](PLAN.md#tray-release).
+
+| Plate | Mesh at 25 µs | Timestep only | Outward mesh at 12.5 µs | Peak overlap (µm) |
+|---|---:|---:|---:|---:|
+| A | 3.54% | 0.78% | 2.83% | 3.24 |
+| B | 4.74% | 0.78% | 3.76% | 2.97 |
+
+The percentages give the largest normalized change. Flight duration varied most with mesh. Separation timing varied most with timestep. The 12.5 µs comparison repeats the two outward meshes that failed at the slower opening rate. The timestep sweep includes that mesh comparison in its maximum. Landing steps ranged from 6.25 to 1.5625 µs. Peak overlap has a separate 5 µm limit.
+
+No pad reloaded after unloading. The ring stayed at least 9.93 mm inside the walls. During inspection the top sat 10.47 mm below the rim, peak node speed stayed below 0.001 mm/s and both tools cleared the ring by at least 12.27 mm.
+
+Every placement started with 128 blocked probes. All probes and the segment check stayed clear during final inspection. They use the modeled ring geometry. They cannot detect loose debris or establish a camera false-clear rate. The loop has a fixed cross-section and no self-contact. The pad response, opening speed and tray impact model still need hardware calibration.
+
+### Release recordings
+
+The table pairs each [recording](https://github.com/xeroxandrew/o-ring/releases/tag/station-deposit) with its source revision. The release videos show the nominal case. The outward recontacts appear only in the off-center measurements. The [run instructions](docs/cloud.md#tray-release) explain how to repeat the comparisons.
+
+| Check | A | B |
+|---|---|---|
+| Initial seating | [hook-a-95389375823e](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-a-95389375823e.mp4) · [7e7ab75](https://github.com/xeroxandrew/o-ring/commit/7e7ab750792708fbc3854f2e0ec55d432c18ed2c) | [hook-b-f3c77c74c858](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-b-f3c77c74c858.mp4) · [02c064b](https://github.com/xeroxandrew/o-ring/commit/02c064b6c352239714b6153c84bd77b2cb76c651) |
+| High release | [hook-a-dd06dab1e18c](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-a-dd06dab1e18c.mp4) · [42f3b9b](https://github.com/xeroxandrew/o-ring/commit/42f3b9b29d4290f7265f58b86c6ff28359d0885e) | [hook-b-88a45649c19c](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-b-88a45649c19c.mp4) · [33e8f42](https://github.com/xeroxandrew/o-ring/commit/33e8f42a54e3368280f2eef7b02d2a3bda777584) |
+| Seating before lowering | [hook-a-a06bcbcf3a6b](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-a-a06bcbcf3a6b.mp4) · [a2cf252](https://github.com/xeroxandrew/o-ring/commit/a2cf252a442061513135890cc7ffcbb279dac802) | [hook-b-49acd96f8b27](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-b-49acd96f8b27.mp4) · [f798ab0](https://github.com/xeroxandrew/o-ring/commit/f798ab0e9f1d8ed930f8cbb7378539a57bb3b7cf) |
+| Lowered release, clearance fault | [hook-a-d803b7405d94](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-a-d803b7405d94.mp4) · [b2022de](https://github.com/xeroxandrew/o-ring/commit/b2022dec97fa54fb0c3b0fc7ca2cf0cf3cea5771) | [hook-b-24ac20b125f0](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-b-24ac20b125f0.mp4) · [89ae935](https://github.com/xeroxandrew/o-ring/commit/89ae935cc33dfc384271128a1464c4b12419e7d4) |
+| Seating with the plate bounds | [hook-a-70eb6426208b](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-a-70eb6426208b.mp4) · [9010f7f](https://github.com/xeroxandrew/o-ring/commit/9010f7f1ed505bd6699b400b145c373c4b4c78c5) | [hook-b-eafde5540089](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-b-eafde5540089.mp4) · [5586e0e](https://github.com/xeroxandrew/o-ring/commit/5586e0e2e7d0989ff53dd32720f5a9d406c92218) |
+| 0.8 ms release and controls | [hook-a-4ef692d52861](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-a-4ef692d52861.mp4) · [077bfd0](https://github.com/xeroxandrew/o-ring/commit/077bfd09cd32074976bd663cc0d82261d4b0d5b4) | [hook-b-f10c3fd43805](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-b-f10c3fd43805.mp4) · [0497ff7](https://github.com/xeroxandrew/o-ring/commit/0497ff7dce0a604ae5d5d1dabcd1d3aa9b88b823) |
+| 0.8 ms mesh sensitivity | [hook-a-738b734c8c5b](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-a-738b734c8c5b.mp4) · [64070fb](https://github.com/xeroxandrew/o-ring/commit/64070fbe1ba4f6d2412d8ccff6e6854d39fc2ccf) | [hook-b-c56823e801ad](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-b-c56823e801ad.mp4) · [73cd70d](https://github.com/xeroxandrew/o-ring/commit/73cd70d657e45857dfc9f1faa514f29583efff2e) |
+| Seating before faster opening | [hook-a-cacb7f2219b1](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-a-cacb7f2219b1.mp4) · [c78f66f](https://github.com/xeroxandrew/o-ring/commit/c78f66f8e72a176150d5b30a6645af95f340901d) | [hook-b-ec8db9a78669](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-b-ec8db9a78669.mp4) · [2533a30](https://github.com/xeroxandrew/o-ring/commit/2533a30c0cad3479c5601d941ee62dbbfc8541a0) |
+| 0.4 ms release, controls and mesh | [hook-a-5ce196383f35](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-a-5ce196383f35.mp4) · [6286c3f](https://github.com/xeroxandrew/o-ring/commit/6286c3fe188dadb2fac82ece5ae19f2967688531) | [hook-b-c3c09ba87a1a](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-b-c3c09ba87a1a.mp4) · [8c1fd80](https://github.com/xeroxandrew/o-ring/commit/8c1fd80d9cd2c7fb18cfaf7091ab9c6a09b9a800) |
+| 0.4 ms timestep and outward checks | [hook-a-e60a3bb65803](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-a-e60a3bb65803.mp4) · [86024b8](https://github.com/xeroxandrew/o-ring/commit/86024b8705d647bf82444cd38d474bc537a08f0e) | [hook-b-3c76b6b0eb0b](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-b-3c76b6b0eb0b.mp4) · [fd17c81](https://github.com/xeroxandrew/o-ring/commit/fd17c81cc5db899fc965292dc905223ac59e9dc8) |
+
 ## Tray transfer
 
-**Both arms carried the ring over the tray on A and B and held it there for 100 ms.** All 32 distinct full-distance trials with the revised grip and default solver setting arrived. These are deterministic simulation cases. The script stops with the ring still in the clips. Release, landing and tool withdrawal remain untested.
+**Both arms carried the ring over the tray on A and B and held it there for 100 ms.** All 32 distinct full-distance trials with the revised grip and default solver setting arrived. These are deterministic simulation cases. This transfer test stops before the [release](#tray-release).
 
 ### Where the ring stopped
 

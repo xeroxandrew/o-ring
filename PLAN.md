@@ -205,6 +205,24 @@ Keep the 180 µm insertion target. On the left, also test 145 µm at the nominal
 
 Repeat the nominal, shallow and shallow outward placements at 192 nodes and with the 96-node mesh shifted half an edge. At 96 nodes halve the timestep from 25 to 12.5 and 6.25 µs. Require arrival and less than 10% change, including the last halving. Scale differences in gap, inset, peak bend and peak joint speed by the refined value, XY error by 1 mm, slip by 100 µm and each side’s support by the ring weight. Compare drift separately.
 
+### Tray release
+
+Continue from the [loaded hold](#tray-transfer) at 4.1 s in the same simulation. [Lower both wrists](src/physics/capture.h) by 19.5 mm over 300 ms. Keep all four pads loaded through 4.4 s. Ramp the opening force on each slide to 19.38 mN over 0.4 ms. Command both wrists up 12 mm from 4.44 to 4.60 s. The times are fixed. Contact measurements determine the outcome.
+
+The [release check](src/physics/deposit.h) records when all four pad forces first fall to 0.1 µN or less. Record any subsequent load above that threshold. Require zero pad overlap as well as low force for separation. Reject any renewed overlap or load after separation. Measure downward center-of-mass speed when upward tray support first exceeds 0.1 µN. This must happen after separation.
+
+Use a 13 µs contact time constant on the tray base. Keep the ring friction and impedance there. From 4.4 s onward, divide the simulation step by four to resolve impact. Require less than 5 µm of contact overlap, less than 5% strain, less than 150 µm of tracking error and no unintended contact throughout the episode. Include the tube radius when checking the 2 mm inset from all four walls from 4.1 s onward.
+
+Inspect the last 100 ms at every step.
+
+- Keep the ring at least 2 mm below the rim. Limit every node to 5 mm/s and require mean vertical support within 5% of the ring's 9.81 mN weight.
+- Measure the lower pad surface of each tool. Require at least 10 mm of rise since opening and 10 mm of vertical clearance above the whole ring.
+- Start with all 128 vertical probes blocked in the groove. Require zero hits throughout inspection. Also reject any ring segment whose radial and vertical bounds could intersect the channel between probes. This test uses simulator geometry.
+
+Repeat the four transfer placements. Keep the clips closed as one control. Open them without lifting the tools as the other. Require `held` and `blocked` respectively, even when the groove is empty.
+
+Repeat the three primary placements with the same mesh and timestep changes as the transfer. At 12.5 µs repeat the shallow outward placement on both the denser mesh and the shifted mesh. Compare each to the unshifted 96-node loop at that same timestep. Require every deposit to pass and each change to stay below 10%, including the last timestep halving. Compare flight duration, impact speed, wall and rim margins, tool retreat and tip clearance relative to the refined value. Scale changes in separation time by the 0.4 ms opening ramp, peak settling speed by 5 mm/s and mean support by 9.81 mN. Check peak overlap separately against the absolute limit.
+
 ## Planned extraction trial
 
 Reset from a recorded seed and let the ring settle. Move the left tool into the groove, lift and hold for a fixed interval. Measure slip. Close the right gripper on the loop, transfer tension gradually and peel the remaining circumference free. Release over the tray. Withdraw the tools, inspect the groove and compare the decision with simulator truth. Bound retries and flag uncertain cases for human review.
