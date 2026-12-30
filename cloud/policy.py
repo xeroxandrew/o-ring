@@ -1,0 +1,191 @@
+"""Local pipes for one simulator and one optional OpenPI policy per Modal job."""
+import csv
+from html import escape
+import json
+import math
+from pathlib import Path
+import re
+import struct
+import subprocess
+import time
+
+from cloud.station_report import _policy, player
+
+PROMPTS = {
+    "reach": "Move the left gripper close to the red block.",
+    "block": "Pick up the red block with the left gripper.",
+    "both": "Raise both grippers together.",
+    "ring": "Remove the black O-ring from the groove with both arms, put it in the green tray and withdraw both tools.",
+}
+# First pair compares horizons at fixed noise. The second tests a fresh noise stream.
+CASES = {"interface": [("mock", 0, 4), ("hold", 0, 4)],
+         "pi05block": [(name, 0, 4) for name in ("reach", "block", "both")],
+         "pi05ring": [("ring", seed, window) for seed in (0, 1) for window in (4, 16)]}
+FIELDS = ("task frames steps elapsed_s dt_s outcome success limited slewed left_yaw right_yaw "
+          "left_closing right_opening nearest_m lift_m touched engaged lifted retained captured "
+          "cleared arrived released deposited hits peak_n overlap_m gap_m").split()
+PIXELS = 360*640*3
+
+
+def _receive(pipe, size):
+    data = pipe.read(size)
+    if len(data) != size:
+        raise ValueError("Incomplete observation")
+    return data
+
+
+def respond(proc, model, task, window):
+    timings = []
+    while header := proc.stdout.read(4):
+        if struct.unpack("<I", header)[0] != len(timings)*window or len(timings)*window >= 150:
+            raise ValueError("Invalid control frame")
+        q = _receive(proc.stdout, 56)
+        rgb = [_receive(proc.stdout, PIXELS) for _ in range(3)]
+        if not all(map(math.isfinite, struct.unpack("<14f", q))) or len(set(rgb)) != 3:
+            raise ValueError("Invalid observation")
+        if model is None:
+            if task not in ("mock", "hold"):
+                raise ValueError("Missing checkpoint")
+            reply = q*16
+            elapsed = 0
+        else:
+            import numpy as np
+            images = [np.frombuffer(b, np.uint8).reshape(360, 640, 3) for b in rgb]
+            started = time.perf_counter()
+            actions = model.infer(images, np.frombuffer(q, "<f4"), PROMPTS[task])
+            elapsed = (time.perf_counter()-started)*1000
+            if actions.shape != (16, 14) or actions.dtype != np.float32 or not np.isfinite(actions).all():
+                raise ValueError("Invalid prediction")
+            reply = actions.tobytes()
+        timings.append(elapsed)
+        proc.stdin.write(reply)
+        proc.stdin.flush()
+    return timings
+
+
+def episode(command, model, task, seed, window, mark):
+    if model is not None:
+        model.reset(seed)
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as proc:
+        try:
+            mark("policy-" + task)
+            timings = respond(proc, model, task, window)
+        except Exception:
+            proc.kill()
+            raise
+        if proc.wait():
+            raise subprocess.CalledProcessError(proc.returncode, command, output=proc.stderr.read())
+    return timings
+
+
+def check(row, timings, task, window):
+    if len(row) != len(FIELDS) or row[0] != task or not re.fullmatch("[a-z_]+", row[5]):
+        raise ValueError("Unexpected policy report")
+    result = dict(zip(FIELDS, row, strict=True))
+    for k, v in result.items():
+        if k in ("task", "outcome"):
+            continue
+        result[k] = float(v)
+        if not math.isfinite(result[k]):
+            raise ValueError("Invalid policy result")
+    n = int(result["frames"])
+    if (n < 1 or n > 150 or len(timings) != (n+window-1)//window
+            or result["success"] != (result["outcome"] == "success")
+            or abs(result["elapsed_s"]-result["steps"]*result["dt_s"]) > 1e-9
+            or task == "ring" and result["success"] != result["deposited"]):
+        raise ValueError("Inconsistent policy outcome")
+    return result
+
+
+def evaluate(build, run, plate, experiment, execute, mark, volume):
+    from cloud.scene import make_station
+    from cloud.pi05 import OPENPI, REVISION
+    frames = build / "frames"
+    frames.mkdir()
+    protocol = dict(cases=CASES[experiment], fps=30, chunk=16, shape=[360, 640, 3],
+                    cameras=["overhead", "left_wrist_cam", "right_wrist_cam"])
+    model = None
+    if experiment != "interface":
+        from cloud.pi05 import Yam
+        cache = Path("/artifacts/checkpoints")
+        model = Yam(cache, stage=mark)
+        volume.commit()
+        protocol.update(weights=REVISION, openpi=OPENPI, prompts=PROMPTS, denoising_steps=10)
+        if experiment == "pi05block":
+            from cloud.recorded import compare
+            mark("recorded")
+            try:
+                protocol["recorded"] = compare(model, cache)
+            except RuntimeError as exc:
+                error = str(exc)
+                protocol["recorded"] = {"unavailable": error if re.fullmatch("recorded-[a-z-]+", error) else "recorded"}
+    results = []
+    total = 0
+    with (run/"trajectory.csv").open("w") as trace, (run/"validation.csv").open("w") as table:
+        cols = ["case", "frame", "start_s", "end_s", "limited", "slewed"]
+        cols += [f"{k}_{i}" for k in ("state", "target", "applied", "next") for i in range(14)]
+        trace.write(",".join(cols)+"\n")
+        csv.writer(table).writerow(["case", "seed", "window", *FIELDS])
+        for i, (task, seed, window) in enumerate(CASES[experiment]):
+            mark("policy-scene")
+            work = build / f"rollout-{i}"
+            work.mkdir()
+            ring = task in ("ring", "hold")
+            fixture, scene = work/"fixture.xml", work/"station.xml"
+            if ring:
+                execute(build/"oring_fixture", plate, "96", "0.00000625", fixture)
+            make_station(Path("/opt/yam"), scene, fixture, clip=ring, flexible=ring,
+                         capture=ring, opposed=ring, stock=not ring)
+            cmd = [build/"oring_policy", scene, work, frames, plate, task, str(window), str(total)]
+            times = episode(cmd, model, task, seed, window, mark)
+            mark("policy-review")
+            row, = csv.reader((work/"result.csv").read_text().splitlines())
+            item = check(row, times, task, window)
+            states = (work/"states.csv").read_text().splitlines()
+            if len(states) != item["frames"]:
+                raise ValueError("Short trajectory")
+            for idx, line in enumerate(states):
+                values = list(map(float, line.split(",")))
+                if (len(values)+1 != len(cols) or values[0] != idx or not all(map(math.isfinite, values))
+                        or abs(values[1] - idx/30) > item["dt_s"]/2 + 1e-10):
+                    raise ValueError("Invalid control timing")
+                trace.write(f"{i},{line}\n")
+            total += len(states)
+            item.update(seed=seed, window=window, latency_ms=times)
+            results.append(item)
+            csv.writer(table).writerow([i, seed, window, *row])
+    summary = dict(plate=plate, tool="hook", experiment=experiment, protocol=protocol,
+                   frames=total, steps=sum(int(x["steps"]) for x in results),
+                   duration_s=sum(x["elapsed_s"] for x in results),
+                   timestep_s=results[0]["dt_s"], replay_identical=True, mujoco_version="4.2.0",
+                   passed=all(x["success"] for x in results), results=results)
+    (run/"summary.json").write_text(json.dumps(summary, allow_nan=False)+"\n")
+
+
+def render_report(run, tag):
+    data = json.loads((run/"summary.json").read_text())
+    name = {"interface": "Interface check", "pi05block": "Block and reach",
+            "pi05ring": "Ring extraction"}[data["experiment"]]
+    policy = _policy(tag).replace("script-src 'unsafe-inline'", "script-src 'none'")
+    columns = ["task", "seed", "window", "outcome", "elapsed_s", "limited", "slewed"]
+    columns += (["engaged", "retained", "captured", "cleared", "hits", "deposited"]
+                if data["experiment"] == "pi05ring" else ["nearest_m", "lift_m", "touched"])
+    def fmt(x):
+        return f"{x:.5g}" if isinstance(x, float) else escape(str(x))
+    table = "<tr>"+"".join(f"<th>{c}</th>" for c in columns)+"</tr>"
+    for r in data["results"]:
+        table += "<tr>"+"".join(f"<td>{fmt(r[c])}</td>" for c in columns)+"</tr>"
+    title = name + (" · "+data["plate"] if data["experiment"] != "pi05block" else "")
+    html = f"""<!doctype html><html lang="en"><meta charset="utf-8">{policy}
+<title>{title}</title><style>body{{font:16px system-ui;max-width:1150px;margin:3em auto;color:#173449}}
+video{{width:100%}}table{{border-collapse:collapse}}td,th{{padding:6px;border-bottom:1px solid #ccc}}
+pre{{white-space:pre-wrap;overflow-wrap:anywhere}}</style><h1>{title}</h1>
+<p>Three RGB inputs and 14 joint and gripper values. The station view is for review only.
+The video joins trials in table order. Each starts at reset.</p>{player(run.name, tag)}
+<table>{table}</table><p>Window is the number of absolute commands used from each 16-step prediction.
+Limited counts frames with a range correction. Slewed counts frames that ended before a target was reached.
+Distances use metres. State and action traces are private.</p>
+<details><summary>Protocol, measurements and inference times</summary>
+<pre>{escape(json.dumps(data, indent=2))}</pre></details></html>"""
+    (run/"report.html").write_text(html, encoding="utf-8")

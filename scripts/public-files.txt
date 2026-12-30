@@ -20,6 +20,9 @@ cloud/fixture.py
 cloud/gate.py
 cloud/launch.py
 cloud/peel_report.py
+cloud/pi05.py
+cloud/policy.py
+cloud/recorded.py
 cloud/report.py
 cloud/requirements.txt
 cloud/scene.py
@@ -49,6 +52,7 @@ src/physics/fixture.cpp
 src/physics/friction.cpp
 src/physics/patch.h
 src/physics/peel.h
+src/physics/policy.h
 src/physics/review.cpp
 src/physics/seams.cpp
 src/physics/shallow.h
@@ -56,12 +60,15 @@ src/physics/squeeze.cpp
 src/physics/tray.h
 src/physics/validation.cpp
 src/rendering/contact.h
+src/rendering/policy.h
 src/robotics/arms.h
 src/robotics/contact.h
+src/robotics/policy.h
 src/robotics/roll.h
 src/simulation/capture.cpp
 src/simulation/contact.cpp
 src/simulation/extraction.cpp
+src/simulation/policy.cpp
 src/simulation/reference.cpp
 src/simulation/station.cpp
 tests/reference.cmake
@@ -74,7 +81,9 @@ tests/test_fixture.py
 tests/test_gate.py
 tests/test_launch.py
 tests/test_peel_report.py
+tests/test_policy.py
 tests/test_publication.py
+tests/test_recorded.py
 tests/test_report.py
 tests/test_station_report.py
 tests/test_tray_report.py

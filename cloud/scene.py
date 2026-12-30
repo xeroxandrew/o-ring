@@ -37,7 +37,7 @@ def _receiver(opposed=False):
 
 
 def make_station(yam_dir: Path, output: Path, fixture: Path, *, tool="hook", pads=False, clip=False,
-                 flexible=False, capture=False, opposed=False):
+                 flexible=False, capture=False, opposed=False, stock=False):
     """Merge the native fixture and tool with the pinned robot assets."""
     if (tool not in ("probe", "hook") or ((pads or clip) and tool != "hook") or (pads and clip)
             or (flexible and not clip) or (capture and not flexible) or (opposed and not capture)):
@@ -57,7 +57,8 @@ def make_station(yam_dir: Path, output: Path, fixture: Path, *, tool="hook", pad
         receiver.find(".//body[@name='link_6']").append(_receiver(opposed))
     receiver.write(output.with_name("receiver.xml"), encoding="utf-8")
     model = "blade" if flexible else "clip" if clip else "pads" if pads else tool
-    arm.find(".//body[@name='link_6']").append(ET.parse(MODELS / "tools" / f"{model}.xml").getroot())
+    if not stock:
+        arm.find(".//body[@name='link_6']").append(ET.parse(MODELS / "tools" / f"{model}.xml").getroot())
     arm.write(output.with_name("picker.xml"), encoding="utf-8")
 
     scene = ET.parse(MODELS / "station.xml")
@@ -72,9 +73,17 @@ def make_station(yam_dir: Path, output: Path, fixture: Path, *, tool="hook", pad
                               ctrllimited="true", ctrlrange="0 .020", forcelimited="true", forcerange="0 .020")
         scene.find(".//camera[@name='contact']").attrib.update(
             pos="-.055 .013 .022", xyaxes="-.25 -.968 0 .32 -.08 1", fovy="18")
-    ring = ET.parse(fixture)
-    scene.find("option").attrib.update(ring.find("option").attrib)
-    for section in ("asset", "worldbody"):
-        scene.find(section).extend(ring.find(section))
+    if stock:
+        if capture or clip or pads:
+            raise ValueError("Stock fingers only")
+        block = ET.SubElement(scene.find("worldbody"), "body", name="block", pos="-.100 0 .016")
+        ET.SubElement(block, "freejoint")
+        ET.SubElement(block, "geom", type="box", name="red_block", size=".016 .016 .016",
+                      mass=".035", rgba=".94 .08 .06 1", friction=".8 .005 .0001")
+    else:
+        ring = ET.parse(fixture)
+        scene.find("option").attrib.update(ring.find("option").attrib)
+        for section in ("asset", "worldbody"):
+            scene.find(section).extend(ring.find(section))
     scene.write(output, encoding="utf-8")
     return output
