@@ -17,7 +17,7 @@ import warnings
 
 from cloud import artifacts
 from cloud.trials import DUAL_ARM, SHALLOW
-from cloud.worker import INFERENCE, POLICY, worker_cores, worker_timeout
+from cloud.worker import INFERENCE, POLICY, worker_cores, worker_memory_gib, worker_timeout
 
 PRIVATE = Path(".private")
 LEDGER = PRIVATE / "ledger.jsonl"
@@ -28,6 +28,7 @@ REPO = "xeroxandrew/o-ring"
 REQUIRES_BEND = ("tolerance", "margin", *SHALLOW, *DUAL_ARM)
 EXTRACTION = ("flank", "lift", "replay", "seat", "clasp", "bend", *REQUIRES_BEND)
 PHASE = {"reference": "reference", "station": "station", "contact": "station",
+         "collect": "collection",
          **dict.fromkeys(POLICY, "policy"),
          **dict.fromkeys(EXTRACTION, "extraction")}
 
@@ -50,6 +51,8 @@ def amount(value):
 def estimate(cfg, experiment=None):
     if experiment is None and cfg.get("phase") == "policy":
         experiment = "pi05refined"
+    if experiment is None and cfg.get("phase") == "collection":
+        experiment = "collect"
     # A phase-wide estimate covers the widest sweep. Each reservation uses
     # the actual experiment's worker limits.
     phase_wide = experiment is None and cfg.get("phase") == "extraction"
@@ -57,7 +60,7 @@ def estimate(cfg, experiment=None):
     cores = max(map(worker_cores, runs))
     timeout = max(map(worker_timeout, runs))
     gpu = experiment in INFERENCE
-    rate = cores * amount(cfg["cpu_second"]) + (64 if gpu else 8) * amount(cfg["gib_second"])
+    rate = cores * amount(cfg["cpu_second"]) + worker_memory_gib(experiment) * amount(cfg["gib_second"])
     if gpu:
         rate += amount(cfg["gpu_second"])
         if not amount(cfg["gpu_second"]):
@@ -197,8 +200,10 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *, 
     phase = PHASE.get(experiment)
     if not phase or cfg.get("phase", "reference") != phase:
         raise Blocked("Experiment differs from the approved allocation.")
-    if fixed_kernels and experiment not in ("pi05ring", "pi05refined"):
-        raise Blocked("Only pi05ring and pi05refined accept --fixed-kernels.")
+    if phase == "collection" and (fixed_kernels is not True or plate not in ("A", "B") or tool != "hook"):
+        raise Blocked("Collection requires A or B, the hook and --fixed-kernels.")
+    if fixed_kernels and experiment not in ("pi05ring", "pi05refined", "collect"):
+        raise Blocked("Only pi05ring, pi05refined and collect accept --fixed-kernels.")
     if (experiment in ("guardcheck", "impact", "focus")) != (replay_from is not None):
         raise Blocked("Only guardcheck, impact and focus require --replay-from with a ring recording.")
     replay = None
@@ -351,7 +356,7 @@ def main():
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")
     run.add_argument("--replay-from", metavar="ID", help="Source pi05ring recording, or pi05refined for impact")
-    run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning for a ring benchmark")
+    run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning. Required for collection.")
     cmds.add_parser("verify").add_argument("artifact_id")
     fetch = cmds.add_parser("fetch")
     fetch.add_argument("artifact_id")

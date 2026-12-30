@@ -1,0 +1,92 @@
+import csv
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from cloud import collection as c, launch, policy, worker
+
+
+class CollectionTests(unittest.TestCase):
+    def test_scope(self):
+        cfg = dict(phase="collection", cpu_second=1, gib_second=1, overhead_reserve=1)
+        self.assertEqual(launch.estimate(cfg), (24*600, 24*1622+1))
+        self.assertNotIn("collect", worker.INFERENCE)
+        self.assertEqual(launch.estimate(cfg), launch.estimate(cfg, "collect"))
+        for plate, tool, fixed in (("A", "hook", False), ("C", "hook", True), ("B", "probe", True)):
+            with self.assertRaises(launch.Blocked):
+                launch.launch(cfg, "collect", plate, tool, fixed_kernels=fixed)
+        with self.assertRaises(ValueError):
+            c.plan("C")
+
+    def test_separate_controls_and_failures(self):
+        plans = c.plan("A")+c.plan("B")
+        self.assertEqual(len(plans), 12)
+        self.assertEqual({(p["split"], p["group"]) for p in plans}, {("development", "scripted-deposit-v1")})
+        self.assertEqual(sum(p["control"] for p in plans), 4)
+        good = dict(success=True, outcome="success")
+        self.assertEqual(c.disposition("nominal", "deposited", good), "executable")
+        for case in ("closed", "stay"):
+            self.assertEqual(c.disposition(case, "deposited", good), "negative_control")
+        self.assertEqual(c.disposition("limit", "held", good), "script_failure")
+        for stop, expected in (("grip_loss", "replay_failure"), ("invalid_overlap", "invalid_replay")):
+            self.assertEqual(c.disposition("edge", "deposited", dict(success=False, outcome=stop)), expected)
+
+    def test_manifest_last(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/"sample"
+            root.mkdir()
+            member = root/"scene.json"
+            member.write_text("{}")
+            meta = c.seal(root, dict(version=1))
+            c.persist(root, Path(tmp)/"copy", meta)
+            self.assertEqual(meta["files"], 1)
+            self.assertEqual(c._inventory(root), json.loads((root/"manifest.json").read_text())["files"])
+            member.write_text("[]")
+            with self.assertRaisesRegex(ValueError, "differs"):
+                c.persist(root, Path(tmp)/"bad", meta)
+            self.assertFalse((Path(tmp)/"bad"/"manifest.json").exists())
+            (root/"raw.bin").touch()
+            with self.assertRaisesRegex(ValueError, "Unexpected"):
+                c.seal(root, {})
+
+    @patch.object(c, "STEPS", 2)
+    def test_atomic_observations(self):
+        rows, labels = [], []
+        views = [dict(frame=i, camera=k) for i in range(2) for k in c.CAMERAS]
+        for i, (a, b) in enumerate([(0, 1333), (1333, 2667)]):
+            r = dict(frame=i, tick=a, next_tick=b, time_s=a*25e-6, next_time_s=b*25e-6)
+            for name in ("state", "next", "command", "applied", "velocity"):
+                r.update({f"{name}_{j}": j+i+int(name=="next") for j in range(14)})
+            rows.append(r)
+            labels.append(dict(frame=i, time_s=a*25e-6, **{str(j): 0 for j in range(316)}))
+
+        def read():
+            with patch.object(c, "_read", side_effect=[rows, labels, views]):
+                return c.transitions(Path("."))
+        self.assertEqual(read(), rows)
+        for row, key, wrong in ((rows[1], "state_7", 0), (rows[0], "velocity_6", float("nan")),
+                                (labels[1], "time_s", 0), (views[1], "camera", "right_wrist_cam"),
+                                (rows[1], "next_tick", 2668)):
+            with patch.dict(row, {key: wrong}), self.assertRaises(ValueError):
+                read()
+
+    def test_early_guard_preserves_exact_command(self):
+        rows = [{f"{name}_{j}": j for name in ("state", "command") for j in range(14)}]
+        fields = dict.fromkeys(policy.FIELDS, 0)
+        fields.update(task="replay", frames=1, steps=16, elapsed_s=6.25e-6, dt_s=6.25e-6,
+                      outcome="plate_clearance")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"camera_gap.txt").write_text("0.1")
+            (root/"pair.txt").write_text("plate")
+            with (root/"result.csv").open("w", newline="") as fh:
+                csv.writer(fh).writerow(fields.values())
+            line = [0, 0, 6.25e-6, 0, 0] + list(range(14))*4
+            with (root/"states.csv").open("w", newline="") as fh:
+                csv.writer(fh).writerow(line)
+            self.assertEqual(c.check_replay(root, rows)["outcome"], "plate_clearance")
+            for key in ("state_6", "command_13"):
+                with patch.dict(rows[0], {key: 1}), self.assertRaises(ValueError):
+                    c.check_replay(root, rows)

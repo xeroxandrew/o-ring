@@ -27,6 +27,7 @@ STATION = (
     "src/physics/blade.h", "src/physics/shallow.h", "cloud/trials.py", "models/tools/blade.xml",
     "cloud/extraction_report.py", "models/tools/pads.xml", "models/tools/clip.xml",
     "src/simulation/capture.cpp", "src/physics/capture.h", "cloud/capture_report.py",
+    "src/simulation/collection.h",
     "src/physics/peel.h", "cloud/peel_report.py",
     "src/physics/tray.h", "cloud/tray_report.py",
     "src/physics/deposit.h", "cloud/deposit_report.py",
@@ -40,14 +41,22 @@ POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE
 
 
 def worker_cores(experiment):
-    if experiment in ("impact", "pi05refined", "pi05repeat"):
+    if experiment in ("impact", "pi05refined", "pi05repeat", "collect"):
         return 8
     if experiment in POLICY:
         return 4
     return 8 if experiment in ("bend", *SHALLOW, *DUAL_ARM) else 2
 
 
+def worker_memory_gib(experiment):
+    if experiment == "collect":
+        return 16
+    return 64 if experiment in INFERENCE else 8
+
+
 def worker_timeout(experiment):
+    if experiment == "collect":
+        return 1500
     if experiment == "pi05repeat":
         return 940
     if experiment == "pi05refined":
@@ -61,6 +70,8 @@ def make_job(volume_name: str, experiment: str):
     import modal
 
     cores = worker_cores(experiment)
+    memory = worker_memory_gib(experiment)*1024
+    collection = experiment == "collect"
     policy = experiment in POLICY
     gpu = experiment in INFERENCE
     capture = experiment in DUAL_ARM
@@ -69,7 +80,7 @@ def make_job(volume_name: str, experiment: str):
     peel = experiment in PEEL or tray
     blades = capture or experiment in ("bend", "tolerance", "margin", *SHALLOW)
     extraction = blades or experiment in {"flank", "lift", "replay", "seat", "clasp"}
-    if not extraction and not policy and experiment not in {"reference", "station", "contact"}:
+    if not extraction and not policy and not collection and experiment not in {"reference", "station", "contact"}:
         raise ValueError("Unknown experiment")
     contact = experiment == "contact"
     tools = ("hook",) if blades else ("hook", "probe")
@@ -108,7 +119,12 @@ def make_job(volume_name: str, experiment: str):
     if gpu:
         from cloud.pi05 import configure
         image = configure(image)
-    for source in SOURCES + (STATION if station else ()):
+    extra = ()
+    if collection:
+        from cloud.episodes import configure
+        image = configure(image)
+        extra = ("cloud/collection.py", "cloud/episodes.py")
+    for source in SOURCES + (STATION if station else ()) + extra:
         image = image.add_local_file(source_path(source), f"/root/{source}")
 
     app = modal.App("oring-" + experiment, include_source=False)
@@ -121,7 +137,8 @@ def make_job(volume_name: str, experiment: str):
         include_source=False,
         name=experiment,
         cpu=(cores, cores),
-        memory=(65536, 65536) if gpu else (8192, 8192),
+        memory=(memory, memory),
+        block_network=collection,
         **({"gpu": "A100-80GB"} if gpu else {}),
         max_containers=1,
         startup_timeout=120,
@@ -148,7 +165,9 @@ def make_job(volume_name: str, experiment: str):
                 raise ValueError
             if station and not VIDEO_TAG.fullmatch(video_draft or ""):
                 raise ValueError
-            if fixed_kernels and experiment not in ("pi05ring", "pi05refined"):
+            if collection and (fixed_kernels is not True or tool != "hook" or plate not in ("A", "B") or replay):
+                raise ValueError
+            if fixed_kernels and experiment not in ("pi05ring", "pi05refined", "collect"):
                 raise ValueError
             if extraction and (plate not in ("A", "B") or tool not in ("hook", "probe")
                                or ((blades or experiment in ("flank", "seat", "clasp")) and tool != "hook")
@@ -312,11 +331,11 @@ def make_job(volume_name: str, experiment: str):
                 frames = build / "frames"
                 stage = "encode"
                 encode = ("ffmpeg", "-v", "error", "-nostdin")
-                execute(*encode, "-framerate", "30" if policy else "20", "-i", frames / "%d.ppm", "-an", "-c:v",
+                execute(*encode, "-framerate", "30" if policy or collection else "20", "-i", frames / "%d.ppm", "-an", "-c:v",
                         "libx264", "-threads", "2", "-crf", "17", "-pix_fmt", "yuv420p",
                         *(["-vf", "tpad=stop_mode=clone:stop=19"] if capture or experiment in SHALLOW else []),
                         "-movflags", "+faststart", build / "views.mp4")
-                preview = ("0.ppm" if policy else "320.ppm" if deposit else "200.ppm" if tray else "115.ppm" if peel else
+                preview = ("0.ppm" if policy or collection else "320.ppm" if deposit else "200.ppm" if tray else "115.ppm" if peel else
                            "29.ppm" if experiment == "station" else "17.ppm")
                 still = build / "calibration.ppm" if (build / "calibration.ppm").is_file() else frames / preview
                 execute(*encode, "-i", still,
@@ -335,13 +354,15 @@ def make_job(volume_name: str, experiment: str):
                 stage = "simulation"
                 run.mkdir(exist_ok=False)
                 (run / "ctest.log").write_bytes(log)
-                if policy:
+                def mark(label):
+                    nonlocal stage
+                    stage = label
+
+                if collection:
+                    from cloud.collection import collect, render_report
+                    collect(build, run, plate, commit, execute, mark)
+                elif policy:
                     from cloud.policy import evaluate, render_report
-
-                    def mark(label):
-                        nonlocal stage
-                        stage = label
-
                     evaluate(build, run, plate, experiment, execute, mark, volume, replay,
                              fixed_kernels=fixed_kernels)
                 elif contact:
@@ -396,7 +417,7 @@ def make_job(volume_name: str, experiment: str):
                     "model": "models/station.xml" if station else "models/fixtures/reference.xml",
                     "mujoco_version": version,
                     "mujoco_archive_sha256": digest,
-                    "steps": summary["steps"] if deposit or policy else round(summary["duration_s"] / summary["timestep_s"]),
+                    "steps": summary["steps"] if deposit or policy or collection else round(summary["duration_s"] / summary["timestep_s"]),
                     "timestep_s": summary["timestep_s"],
                     "build_type": "Release",
                     "location": {"provider": "modal", "volume": volume_name, "directory": artifact_id},
@@ -415,6 +436,9 @@ def make_job(volume_name: str, experiment: str):
                                        "size_bytes": len(clip)}
                     config.update(plate=plate, tool=tool, nodes=48 if experiment == "station" else 96,
                                   upstream=json.loads(Path("/opt/yam/source.json").read_text()))
+                    if collection:
+                        config.update(protocol=summary["protocol"], dataset=summary["dataset"],
+                                      landing_dt_s=summary["landing_dt_s"])
                     if policy:
                         stock = experiment in ("stockcheck", "pi05block", "yamcheck")
                         config.update(protocol=summary["protocol"],
@@ -438,6 +462,10 @@ def make_job(volume_name: str, experiment: str):
                 root = Path(work)
                 result = prepare(root)
                 stage = "persistence"
+                if collection:
+                    from cloud.collection import persist
+                    persist(root / "episodes", Path("/artifacts/datasets") / artifact_id,
+                            json.loads((root / artifact_id / "summary.json").read_text())["dataset"])
                 destination = Path("/artifacts") / artifact_id
                 destination.mkdir(exist_ok=False)
                 files = sorted(p.name for p in (root / artifact_id).iterdir() if p.name != "private.json")
@@ -455,6 +483,12 @@ def make_job(volume_name: str, experiment: str):
             detail = re.sub(r"/tmp/[^/ ]+/", "build/", detail)
             return {"failure": stage, "detail": " ".join(detail.split())[-1200:]}
         except Exception as exc:
-            return {"failure": stage, "detail": type(exc).__name__}
+            detail = type(exc).__name__
+            if collection:
+                import traceback
+                sites = [str(f.lineno) for f in traceback.extract_tb(exc.__traceback__)
+                         if Path(f.filename).name in ("collection.py", "episodes.py", "lerobot_dataset.py")]
+                detail += " lines " + " ".join(sites)
+            return {"failure": stage, "detail": detail}
 
     return app, run_job

@@ -181,7 +181,9 @@ _TRAYTIME = {
     "name": "YAM tray transfer timestep refinement",
     "description": "Check the tray approach at smaller timesteps.",
 }
-_RECORDINGS = {"interface": {**_LINKED, "name": "YAM policy interface",
+_RECORDINGS = {"collect": {**_LINKED, "name": "YAM scripted collection",
+                           "description": "Check synchronized observations, task outcomes and command replay at 30 Hz."},
+               "interface": {**_LINKED, "name": "YAM policy interface",
                              "description": "Check RGB input, command order and replay on both grippers."},
                "impact": {**_LINKED, "name": "YAM initial contact refinement",
                           "description": "Compare the same tip contact at finer timesteps and mesh alignments."},

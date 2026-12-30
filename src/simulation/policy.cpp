@@ -7,8 +7,10 @@
 #include "../rendering/calibration.h"
 #include <bit>
 #include <cstdint>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <sstream>
 
@@ -16,6 +18,47 @@ namespace fs=std::filesystem;
 using namespace oring::policy;
 namespace {
 static_assert(sizeof(Chunk)==16*14*4 && std::endian::native==std::endian::little);
+
+// The script supplies one target per complete 30 Hz interval. Validate the
+// entire tape up front, including commands beyond a possible early stop.
+constexpr int replay_frames=141;
+static_assert(replay_frames/30. == oring::capture::finish);
+std::vector<Chunk> read_targets(std::istream& in) {
+  std::vector<Chunk> tape((replay_frames+15)/16);
+  for(int frame=0;frame<replay_frames;++frame) {
+    auto& q=tape[frame/16][frame%16];
+    if(!in.read(reinterpret_cast<char*>(q.data()),sizeof q))
+      throw std::runtime_error("Incomplete replay target");
+    for(float x:q) if(!std::isfinite(x)) throw std::runtime_error("Nonfinite replay target");
+  }
+  if(in.peek()!=std::char_traits<char>::eof() || !in.eof() || in.bad())
+    throw std::runtime_error("Unexpected replay data");
+  return tape;
+}
+
+void test_targets() {
+  std::string raw;
+  for(int frame=0;frame<replay_frames;++frame) {
+    State q{};
+    q.back()=frame;
+    raw.append(reinterpret_cast<const char*>(q.data()),sizeof q);
+  }
+  std::istringstream input(raw);
+  const auto tape=read_targets(input);
+  for(int i=0;i<replay_frames;++i)
+    if(tape.at(i/16)[i%16].back()!=i) throw std::runtime_error("Shifted replay target");
+  auto reject=[](const std::string& bytes) {
+    std::istringstream invalid(bytes);
+    try { read_targets(invalid); }
+    catch(const std::runtime_error&) { return; }
+    throw std::runtime_error("Accepted malformed replay");
+  };
+  reject(raw+"x");
+  reject(raw.substr(1));
+  const float bad=std::numeric_limits<float>::quiet_NaN();
+  raw.replace(raw.size()-sizeof bad,sizeof bad,reinterpret_cast<const char*>(&bad),sizeof bad);
+  reject(raw);
+}
 
 Chunk request(int frame,const State& q,const Cameras& views) {
   const uint32_t index=frame;
@@ -159,19 +202,21 @@ struct Clock {
 struct Result { std::string trace,metrics,pair,impact,views; double gap; bool operator==(const Result&) const = default; };
 Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::string& plate,
            const std::string& task,int window,int seed,std::vector<Chunk>& tape,
-           int nodes,int factor,bool shifted,bool first_command) {
+           int nodes,int factor,bool shifted,bool first_command,const std::string& placement="nominal") {
+  const bool replay=task=="replay";
   const bool impact=task=="impact";
   const bool probe=impact || task=="guard_base" || task=="guard_half" || task=="guard_quarter" ||
                    task=="fine_start";
-  const bool refined=task=="refined" || task=="fine_start";
+  const bool refined=replay || task=="refined" || task=="fine_start";
   const bool prefix=task=="guard_prefix" || task=="wide" || task=="protected";
   const bool protect=refined || task=="protected";
   const bool ring=task=="ring" || refined || task=="hold" || probe || prefix;
-  const int length=(first_command || probe)?1:prefix?19:task=="hold"?15:task=="mock"?45:ring?150:90;
+  const int length=replay?replay_frames:(first_command || probe)?1:prefix?19:
+                   task=="hold"?15:task=="mock"?45:ring?150:90;
   mj_resetData(m,d);
   std::optional<Extraction> seal;
   std::optional<Block> block;
-  if(ring) seal.emplace(m,d,plate,factor,nodes,shifted);
+  if(ring) seal.emplace(m,d,plate,factor,nodes,shifted,placement);
   else block.emplace(m,d);
   std::optional<Impact> hit;
   if(impact) hit.emplace(m,factor);
@@ -273,12 +318,13 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   if(ring) {
     mj_fwdPosition(m,d);
     seal->finish(d);
+    if(replay && seal->hits) seal->deposited=false;
   }
   bool success=false;
   if(stop.empty()) {
     if(task=="hold") success=seal->hits==128 && !seal->engaged;
     else if(task=="mock") success=moved[0]>.015 && moved[1]>.01 && finger[0]>.2 && finger[1]>.1;
-    else if(task=="ring" || task=="refined") success=!first_command && seal->deposited;
+    else if(task=="ring" || task=="refined" || replay) success=!first_command && seal->deposited;
     else if(probe || prefix) success=false;  // a replay prefix cannot qualify
     else if(task=="reach" || task=="demo_reach") success=block->reached;
     else if(task=="block" || task=="demo_block") success=block->lift;
@@ -310,6 +356,16 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
      <<(ring?seal->peak_n:0)<<','<<(ring?seal->overlap:0)<<','<<(ring?seal->gap:0);
   return {trace.str(),row.str(),pair,hit?hit->summary():"",views.str(),housing};
 }
+
+void save(const fs::path& dir,const Result& sample) {
+  std::ofstream gap(dir/"camera_gap.txt");
+  if(!(gap<<std::setprecision(17)<<sample.gap)) throw std::runtime_error("Camera clearance output");
+  std::ofstream impact(dir/"impact.csv"),views(dir/"views.csv");
+  if(!(impact<<sample.impact) || !(views<<sample.views)) throw std::runtime_error("Diagnostic output");
+  std::ofstream trace(dir/"states.csv"),out(dir/"result.csv"),pair(dir/"pair.txt");
+  if(!(trace<<sample.trace) || !(out<<sample.metrics<<'\n') || !(pair<<sample.pair))
+    throw std::runtime_error("Policy output");
+}
 }
 
 int main(int argc,char** argv) try {
@@ -318,9 +374,10 @@ int main(int argc,char** argv) try {
     for(int f=0;f<=150;++f)
       if(std::abs(c.time(c.boundary(f))-f/30.)>c.dt/2)
         throw std::runtime_error("Clock drift across refinement");
-    test_policy(); test_score(); test_calibration(); return 0;
+    test_targets(); test_policy(); test_score(); test_calibration(); return 0;
   }
-  if(argc!=3 && argc!=8 && argc!=9 && argc!=11) throw std::runtime_error("Invalid policy arguments");
+  const bool replay=argc==7 && std::string_view(argv[4])=="--replay";
+  if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11) throw std::runtime_error("Invalid policy arguments");
   char error[1024]{};
   std::unique_ptr<mjModel,decltype(&mj_deleteModel)> model(
       mj_loadXML(argv[1],nullptr,error,sizeof(error)),mj_deleteModel);
@@ -334,13 +391,24 @@ int main(int argc,char** argv) try {
     recorded(m,d.get(),mode=="--poses");
     return 0;
   }
+  if(replay) {
+    // oring_policy scene output plate --replay actions.bin placement
+    const std::string plate=argv[3],placement=argv[6];
+    if((plate!="A" && plate!="B") ||
+       !oring::deposit::cases("deposit").contains({placement,96,oring::capture::report_step}))
+      throw std::runtime_error("Unexpected replay fixture");
+    std::ifstream actions(argv[5],std::ios::binary);
+    auto tape=read_targets(actions);
+    save(argv[2],run(m,d.get(),nullptr,{},plate,"replay",16,0,tape,96,1,false,false,placement));
+    return 0;
+  }
   const std::string plate=argv[4],task=argv[5];
   const int window=std::stoi(argv[6]),seed=std::stoi(argv[7]);
   const bool first_command=argc==9;
   if(first_command && (std::string_view(argv[8])!="--first-command" || (task!="ring" && task!="refined")))
     throw std::runtime_error("Invalid first command diagnostic");
   if((plate!="A" && plate!="B") || (window!=16 && window!=4) || seed<0 ||
-     (argc==11)!=(task=="impact")) throw std::runtime_error("Invalid policy run");
+     (argc==11)!=(task=="impact") || task=="replay") throw std::runtime_error("Invalid policy run");
   const int nodes=argc==11?std::stoi(argv[8]):96;
   const int factor=argc==11?std::stoi(argv[9]):task=="guard_half"?2:task=="guard_quarter"?4:1;
   const bool shifted=argc==11 && std::string_view(argv[10])=="half";
@@ -357,14 +425,7 @@ int main(int argc,char** argv) try {
   if(task=="refined" || task=="fine_start") m->opt.timestep=6.25e-6;
   if(sample!=run(m,d.get(),nullptr,argv[3],plate,task,window,seed,tape,nodes,factor,shifted,first_command))
     throw std::runtime_error("Policy replay mismatch");
-  const fs::path dir=argv[2];
-  std::ofstream gap(dir/"camera_gap.txt");
-  if(!(gap<<std::setprecision(17)<<sample.gap)) throw std::runtime_error("Camera clearance output");
-  std::ofstream impact(dir/"impact.csv"),views(dir/"views.csv");
-  if(!(impact<<sample.impact) || !(views<<sample.views)) throw std::runtime_error("Diagnostic output");
-  std::ofstream trace(dir/"states.csv"),out(dir/"result.csv"),pair(dir/"pair.txt");
-  if(!(trace<<sample.trace) || !(out<<sample.metrics<<'\n') || !(pair<<sample.pair))
-    throw std::runtime_error("Policy output");
+  save(argv[2],sample);
   return 0;
 } catch(const std::exception& e) {
   std::cerr<<e.what()<<'\n';

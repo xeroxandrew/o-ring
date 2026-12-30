@@ -13,9 +13,11 @@ artifacts/manifest.jsonl
 cloud/__init__.py
 cloud/artifacts.py
 cloud/capture_report.py
+cloud/collection.py
 cloud/compare.py
 cloud/contact_report.py
 cloud/deposit_report.py
+cloud/episodes.py
 cloud/extraction_report.py
 cloud/fixture.py
 cloud/gate.py
@@ -71,6 +73,7 @@ src/robotics/contact.h
 src/robotics/policy.h
 src/robotics/roll.h
 src/simulation/capture.cpp
+src/simulation/collection.h
 src/simulation/contact.cpp
 src/simulation/extraction.cpp
 src/simulation/policy.cpp
@@ -79,9 +82,11 @@ src/simulation/station.cpp
 tests/reference.cmake
 tests/test_artifacts.py
 tests/test_capture_report.py
+tests/test_collection.py
 tests/test_compare.py
 tests/test_contact_report.py
 tests/test_deposit_report.py
+tests/test_episodes.py
 tests/test_extraction_report.py
 tests/test_fixture.py
 tests/test_gate.py
