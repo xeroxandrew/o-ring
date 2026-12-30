@@ -51,6 +51,28 @@ inline Reference interpolate(double prev,double start,double end,double next,dou
   return {start+u*(a+u*(c+u*h)), (a+u*(2*c+3*u*h))/duration, (2*c+6*u*h)/(duration*duration)};
 }
 
+// Use six consecutive targets as control points of a uniform quintic
+// B-spline. Position, velocity and acceleration are continuous at joins.
+// Subtract the central knot before differencing nearly equal angles.
+struct Blend {
+  double base,c0,c1,c2,c3,c4,c5;
+  Blend(double a,double b,double c,double d,double e,double f):base(c) {
+    a-=c; b-=c; d-=c; e-=c; f-=c;
+    c0=a+26*b+26*d+e;
+    c1=-5*a-50*b+50*d+5*e;
+    c2=10*a+20*b+20*d+10*e;
+    c3=-10*a+20*b-20*d+10*e;
+    c4=5*a-20*b-20*d+5*e;
+    c5=-a+5*b+10*d-5*e+f;
+  }
+  Reference at(double u,double duration) const {
+    const double pos=c0+u*(c1+u*(c2+u*(c3+u*(c4+u*c5))));
+    const double vel=c1+u*(2*c2+u*(3*c3+u*(4*c4+5*u*c5)));
+    const double acc=2*c2+u*(6*c3+u*(12*c4+20*u*c5));
+    return {base+pos/120,vel/(120*duration),acc/(120*duration*duration)};
+  }
+};
+
 class Joints {
   static constexpr double rail=.0475, opening=.000380, spring=51, rate=1.5;
   struct Side {
@@ -168,7 +190,7 @@ class Joints {
   // As in ContactDrive, read the last completed dynamics evaluation
   // before step1 replaces the friction constraint workspace.
   void track(mjData* d,const State& prev,const State& start,const State& end,const State& next,
-             double u,double duration,bool compensate,bool soft) {
+             double u,double duration,bool compensate,bool soft,const std::vector<Blend>* blends=nullptr) {
     const double dt=m->opt.timestep;
     if (!ready || !(u>=0 && u<1 && dt>0 && dt<=duration && duration<.034))
       throw std::runtime_error("Invalid tracking clock");
@@ -184,7 +206,7 @@ class Joints {
       for (int j=0;j<6;++j) {
         const int k=s.joint[j],v=m->jnt_dofadr[k],slot=7*i+j;
         const auto* range=m->jnt_range+2*k;
-        const auto p=sample(slot);
+        const auto p=blends?blends->at(slot).at(u,duration):sample(slot);
         const double goal=std::clamp(p.position,range[0],range[1]);
         const double delta=goal-reference[slot];
         const double change=std::clamp(delta,-step,step);
@@ -247,6 +269,13 @@ class Joints {
 };
 
 inline void test_policy() {
+  const auto uniform=Blend(-2,-1,0,1,2,3).at(.25,.125);
+  const auto a=Blend(0,1,1,1,2,5).at(1.,1.);
+  const auto b=Blend(1,1,1,2,5,9).at(0.,1.);
+  if (uniform.position!=.25 || uniform.velocity!=8 || uniform.acceleration!=0 ||
+      a.position!=b.position || a.velocity!=b.velocity || a.acceleration!=b.acceleration ||
+      Blend(.1,.1,.1,.1,.1,.1).at(.77,.01).position!=.1)
+    throw std::runtime_error("Discontinuous joint blend");
   if (full_open(0.)!=0 || full_open(.0002)!=.5 || full_open(.0004)!=1 ||
       full_open(std::nextafter(.0004,0.))!=1 || full_open(.033)!=1)
     throw std::runtime_error("Invalid full stroke");

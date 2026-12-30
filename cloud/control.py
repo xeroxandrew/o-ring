@@ -12,7 +12,7 @@ from cloud.station_report import _policy, player
 
 
 TRACKER = collection.TRACKER
-COMPARISONS = ("hold", "advance", "cubic", "firm" if TRACKER == "soft" else "soft")
+COMPARISONS = ("hold", "advance", "cubic", "soft")
 
 
 def verified_source(volume, record, plate):
@@ -139,7 +139,7 @@ def evaluate(build, run, plate, record, execute, mark):
                 out.writerow([i, *row, *sample[2:]])
     protocol = dict(cases=cases, fixed_kernels=True, xla_flags=pi05.FIXED_KERNELS,
                     source_commit=record["git_commit"], source_video=record["video"]["sha256"],
-                    dataset_sha256=summary["dataset"]["sha256"], fps=30, preview=2,
+                    dataset_sha256=summary["dataset"]["sha256"], fps=30, preview=collection.PREVIEW,
                     methods=list(COMPARISONS), tracker=TRACKER, original=original)
     collection._dump(run/"summary.json", dict(
         experiment="control", plate=plate, tool="hook", protocol=protocol, results=results,

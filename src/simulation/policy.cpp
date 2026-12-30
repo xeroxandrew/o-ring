@@ -201,8 +201,7 @@ struct Clock {
 
 struct Result { std::string trace,metrics,pair,impact,views; double gap; bool operator==(const Result&) const = default; };
 
-// Only the neighbouring samples are available to the interpolator. The
-// future pair fits inside the existing 16-command chunk with a 4-step refresh.
+// Three future samples fit in a 16-command chunk with a 4-step refresh.
 const State& knot(const std::vector<Chunk>& tape,int index) {
   const int i=std::clamp(index,0,replay_frames-1);
   return tape.at(i/16)[i%16];
@@ -265,10 +264,17 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
     const int last=clock.boundary(frame+1);
     if(step!=begin) throw std::runtime_error("Policy timing drift");
     m->opt.timestep=frame?dt:dt/clock.ratio;
+    std::vector<Blend> blends;
+    if(replay && controller=="blend") {
+      for(int j=0;j<14;++j) {
+        auto q=[&](int offset) {return knot(tape,frame+offset)[j];};
+        blends.emplace_back(q(-2),q(-1),q(0),q(1),q(2),q(3));
+      }
+    }
     const auto track=[&] {
       drive.track(d,knot(tape,frame-1),knot(tape,frame),knot(tape,frame+1),knot(tape,frame+2),
                   double(step-begin)/(last-begin),clock.time(last)-clock.time(begin),
-                  controller!="cubic",controller=="soft");
+                  controller!="cubic",controller=="soft",blends.empty()?nullptr:&blends);
     };
     if(smooth) track();
     mj_step1(m,d);
@@ -434,7 +440,8 @@ int main(int argc,char** argv) try {
     // oring_policy scene output plate --replay actions.bin placement [controller [frames]]
     const std::string plate=argv[3],placement=argv[6];
     const std::string control=argc>=8?argv[7]:"hold";
-    if(control!="hold" && control!="advance" && control!="cubic" && control!="soft" && control!="firm")
+    if(control!="hold" && control!="advance" && control!="cubic" && control!="soft" &&
+       control!="firm" && control!="blend")
       throw std::runtime_error("Unknown replay controller");
     if((plate!="A" && plate!="B") ||
        !oring::deposit::cases("deposit").contains({placement,96,oring::capture::report_step}))

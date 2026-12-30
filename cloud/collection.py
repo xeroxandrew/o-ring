@@ -22,7 +22,8 @@ CONTROLS = {"closed": "held", "stay": "blocked"}
 CAMERAS = ("overhead", "left_wrist_cam", "right_wrist_cam")
 STEPS = episodes.FRAME_COUNT
 JOINTS = struct.Struct("<14f")
-TRACKER = "firm"
+TRACKER = "blend"
+PREVIEW = 3
 
 
 def plan(plate):
@@ -251,7 +252,7 @@ def collect(build, run, plate, commit, execute, mark):
 
     mark("collection-seal")
     protocol = dict(cases=list(CASES), fps=episodes.FPS, chunk=episodes.CHUNK_SIZE, cameras=CAMERAS,
-                    tracker=TRACKER, preview=2,
+                    tracker=TRACKER, preview=PREVIEW,
                     fixed_kernels=True, xla_flags=pi05.FIXED_KERNELS, deterministic_cpu=True,
                     controller="absolute targets sampled before the interval", prompt=policy.PROMPTS["ring"],
                     nodes=96, replay_dt_s=6.25e-6, first_ratio=16, lerobot_revision=episodes.REVISION)
