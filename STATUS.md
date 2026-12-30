@@ -1,5 +1,68 @@
 # Results
 
+## Grip loss and floor impact
+
+[Issue #25](https://github.com/xeroxandrew/o-ring/issues/25) remains open. Both plates reproduced the drop. Only A has completed the pad comparison. Transfer is on hold.
+
+### Where the original peel failed
+
+The [original lift](#coordinated-peeling) failed at MuJoCo's default frictional impedance ratio of 1. The left side slipped first. The right clip was still carrying load when the ring hit the groove floor.
+
+| Event at 25 µs | A | B |
+|---|---:|---:|
+| Peak downward drift before first loss, left / right (µm) | 477.25 / 173.62 | 477.22 / 173.62 |
+| First left outer / inner unloading (ms) | 1104.225 / 1104.250 | 1104.225 / 1104.275 |
+| Lowest gap at first loss (mm) | 1.338 | 0.838 |
+| First overlap above 5 µm (ms) | 1104.300 | 1104.300 |
+| Floor impact (ms) | 1133.600 | 1133.600 |
+| First right outer / inner unloading (ms) | 1134.875 / 1135.000 | 1134.875 / 1135.000 |
+| First sample with all pads unloaded (ms) | 1136.000 | 1136.025 |
+
+Each [trace](ARTIFACTS.md#open-a-private-report) has 20,001 samples. Drift starts at 850 ms, when the coordinated rise begins. Peak overlap before first loss was 3.53 µm on both plates. Just 75 µs after the first loss, the left outer pad exceeded 5 µm. Forces briefly returned after all four pads unloaded. Treat everything after the overlap fault as a diagnostic.
+
+### Floor response
+
+Each row uses the original 4 kN/m pads. The first three change the timestep alone. The final two change only the groove floor relative to the matching timestep. The walls use 300 µs throughout.
+
+| Step (µs) | Floor (µs) | First loss A / B (ms) | Peak before impact A / B (µm) | Floor peak A / B (µm) | Overall peak A / B (µm) |
+|---:|---:|---:|---:|---:|---:|
+| 25 | 300 | 1104.225 / 1104.225 | 8.93 / 10.19 | 38.27 / 40.67 | 38.27 / 40.67 |
+| 12.5 | 300 | 1101.350 / 1101.363 | 10.08 / 9.94 | 37.75 / 37.25 | 37.75 / 37.25 |
+| 6.25 | 300 | 1100.594 / 1100.600 | 9.93 / 10.28 | 37.42 / 37.42 | 37.42 / 37.42 |
+| 12.5 | 26 | 1101.263 / 1101.275 | 10.08 / 9.49 | 4.53 / 4.58 | 27.22 / 27.28 |
+| 6.25 | 26 | 1100.519 / 1100.531 | 9.93 / 9.92 | 3.63 / 4.14 | 27.83 / 27.83 |
+
+The left outer pad lost load first in all ten cases. At matched steps the floor change shifted first loss by less than 0.1 ms. The faster floor reduced penetration there, but the largest overlap moved to the right clip. All ten drops failed. The qualification runs keep the original floor.
+
+### Pad response on A
+
+At 96 nodes and 25 µs the 16 kN/m candidate kept both grips through the hold, but the left pad reached 9.64 µm of overlap during insertion at 437.9 ms. The 5 µm limit applies throughout the run. The video shows a lift and the run is invalid.
+
+| Pad stiffness (kN/m) | Time constant (µs) | Ratio | Peak overlap (µm) | Result |
+|---:|---:|---:|---:|---|
+| 4 | 300 | 1 | 38.27 | Drop |
+| 8 | 300 | 1 | 3.55 | Clear |
+| 12 | 300 | 1 | 11.11 | Excess overlap |
+| 16 | 300 | 1 | 9.64 | Excess overlap |
+| 40 | 300 | 1 | 15.51 | Excess overlap |
+| 4 | 1200 | 1 | 15.50 | Excess overlap |
+| 16 | 75 | 1 | 42.32 | Drop |
+| 16 | 300 | 5 / 10 / 20 | 10.86 / 8.76 / 9.26 | Excess overlap |
+
+The 8 kN/m case held 2.856 mm of clearance with 81.60 µm of left slip and 45.97 µm of right slip during the hold. That is one nominal placement. Repeat the pad comparison on B before choosing a response. Both plates still need placement, impedance, mesh and timestep checks.
+
+### Grip recordings
+
+The [five recordings](artifacts/manifest.jsonl) are in the GitHub release draft for this comparison. The drop videos show the original pads. The A pad sweep films the invalid 16 kN/m candidate. See the [run commands](docs/cloud.md#coordinated-peeling) and [report format](ARTIFACTS.md#open-a-private-report).
+
+| Check | Recording | Source |
+|---|---|---|
+| A seating | `hook-a-188b772b908f` | [de67097](https://github.com/xeroxandrew/o-ring/commit/de670970d4e01d411a988c6f2a1e86ab3e44e822) |
+| B seating | `hook-b-6a543ad76e1e` | [c2ea97f](https://github.com/xeroxandrew/o-ring/commit/c2ea97fc8d73eae2df8aa207d1a7a16e8f9d4dc3) |
+| A drop | `hook-a-d806c81bc7ce` | [8c846d7](https://github.com/xeroxandrew/o-ring/commit/8c846d7258453efb2b78828e455aebdae1cb8f99) |
+| B drop | `hook-b-f4e0685c13e7` | [39601fe](https://github.com/xeroxandrew/o-ring/commit/39601fe03345ae5ded2249a25c11e2fa34cdec66) |
+| A pad response | `hook-a-4c1e17cfd1ca` | [98553fd](https://github.com/xeroxandrew/o-ring/commit/98553fdf9424c4ebf921f0bbc83e71abd5bf7a2c) |
+
 ## Coordinated peeling
 
 **The 6 mm lift cleared both plates with opposing grips. Both plates failed the default solver control.** The [script](PLAN.md#coordinated-peeling) seats two clips 180° apart and lifts one side first. It starts from a reset with a different mount from the [handoff](#second-arm-capture). Neither run attempted transfer to the tray.

@@ -4,7 +4,7 @@
 
 1. **Reference.** The sphere drop and missing-floor regression pass on the remote worker.
 2. **Workstation.** Both arms reach and hold the inspection pose. The hook and probe pass the [press and slide tests](STATUS.md#mesh-convergence) on A and B, including mesh, timestep and alignment checks.
-3. **Extraction.** The [opposed lift](STATUS.md#coordinated-peeling) cleared A and B at the selected contact settings. Resolve the drop at default frictional impedance before testing transfer and deposit.
+3. **Extraction.** The [drop traces](STATUS.md#grip-loss-and-floor-impact) show the left clip slipping before floor contact on A and B. Verify both grips at the default impedance and repeat mesh and timestep checks before testing transfer and deposit.
 4. **Pretrained policy.** Check the camera and joint mappings on simple tasks, then evaluate π0.5 on extraction before training.
 5. **Demonstrations.** Round-trip one episode through the training loader. Freeze the splits and collect successes, corrections and recoveries.
 6. **Adaptation.** Test LoRA on increasing subsets. Compare controllers on the same held-out cases, with and without recovery examples.

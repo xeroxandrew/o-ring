@@ -12,7 +12,7 @@ Start with the [C++20 simulation](src/simulation/capture.cpp). It drives [both a
 
 Both grooves are 4 mm wide. Cut the second groove half a millimeter deeper and the hook has 60% less rubber above the surface.
 
-Two clips on opposite sides lifted the entire ring and held it clear of both plates for 100 ms. The result depends on how the solver handles sliding. At the default setting the ring fell back into the groove, so both control sweeps failed. [Measurements and limits](STATUS.md#coordinated-peeling).
+The [first opposed lift](STATUS.md#coordinated-peeling) cleared both plates for 100 ms at an impedance ratio of 5. At the default ratio of 1 the left grip slipped while the whole ring was above the plate. The [drop traces](STATUS.md#grip-loss-and-floor-impact) separate the lost grip from the impact that followed. The replacement pad response is under test.
 
 [A · peel](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-a-797287543a80.mp4) · [B · peel](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-b-2786a04073a7.mp4) · [A · failed lift](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-a-9d498aad5f46.mp4) · [B · failed lift](https://github.com/xeroxandrew/o-ring/releases/download/station-peel/hook-b-d826cc824c01.mp4) · [All recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-peel)
 

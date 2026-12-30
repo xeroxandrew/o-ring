@@ -161,7 +161,7 @@ Require the same capture decision and less than 10% change in picker height and 
 
 ### Coordinated peeling
 
-Both arms start a fresh trial with [spring clips](models/tools/blade.xml) on opposite sides of the ring. The left wrist uses 79° pitch. The right uses 55° with an 82.57 mm horizontal extension. Both use 51 N/m slides and 4000 N/m pads with a 300 µs time constant. The handoff uses a different tool mount. Switching setups requires a reset. The [C++ script](src/physics/capture.h) commands the arm servos. It never writes a ring position or attaches the ring to a tool.
+Both arms start a fresh trial with [spring clips](models/tools/blade.xml) on opposite sides of the ring. The left wrist uses 79° pitch. The right uses 55° with an 82.57 mm horizontal extension. Both use 51 N/m slides. The current trial tests 16 kN/m pads with a 300 µs time constant. The handoff uses a different tool mount. Switching setups requires a reset. The [C++ script](src/physics/capture.h) commands the arm servos. It never writes a ring position or attaches the ring to a tool.
 
 | Time (ms) | Command |
 |---|---|
@@ -174,9 +174,17 @@ The [clearance test](src/physics/peel.h) intersects each edge of the loop with a
 
 Keep the handoff limits on strain, overlap, tracking, blade bend, slide travel and corrected tool clearance. Check for contact on both pads of each clip, at least 10 ms of shared load before the second lift, continuous grip during the peel, positive combined mean support and no more than 100 µm of downward slip relative to either wrist during the final hold. Also check the initial picker hold against its original limits.
 
-Use 6 mm at a ratio of 5 for the primary trials. Vary the stroke and the [frictional impedance ratio](https://mujoco.readthedocs.io/en/stable/XMLreference.html#option-impratio) in separate controls. The elliptic solver can allow slow sliding under load. Increasing the ratio stiffens the tangential response. Both friction coefficients stay fixed. Treat any dependence on this setting as a simulation limitation.
+Use 6 mm at the default ratio of 1 for the primary trials. Vary the stroke and the [frictional impedance ratio](https://mujoco.readthedocs.io/en/stable/XMLreference.html#option-impratio) in separate controls. The elliptic solver can allow slow sliding under load. Increasing the ratio stiffens the tangential response. Both friction coefficients stay fixed. Treat any dependence on this setting as a simulation limitation.
 
 Repeat the target, shallow and shallow outward placements with 192 nodes and with a half-edge shift at 25 µs. At 96 nodes compare 25, 12.5 and 6.25 µs, including the last halving. Require clearance in each trial and less than 10% change. Normalize time to the 400 ms stroke, force to the 9.81 mN ring weight, slip to the 100 µm allowance, and height, gap and bend to the refined values.
+
+### Grip loss and floor impact
+
+The [original pad](STATUS.md#coordinated-peeling) had a stiffness of 4 kN/m. Reproduce the failed stroke at 25, 12.5 and 6.25 µs. At each finer step, shorten the floor time constant from 300 to 26 µs from reset. Keep the walls and pads unchanged. The floor response remains above the solver minimum of two steps.
+
+Monitor all four normal forces. Mark the first reading at or below 0.1 µN after the coordinated rise starts. Record when all four pads are unloaded together and when the ring contacts the floor again. Either can happen first. A fault after release still invalidates the run.
+
+The [pad model](src/physics/patch.h) gives nominal damping of 2kT for stiffness k and time constant T. At 300 µs, compare 4, 8, 12, 16 and 40 kN/m. Try 16 kN/m at 75 µs to keep the original damping and 4 kN/m at 1200 µs to keep the original stiffness. Vary the solver ratio separately on the selected pair. The stroke and friction coefficients stay fixed. These are simulated contact parameters. A real pad needs force and slip measurements under load.
 
 ## Planned extraction trial
 

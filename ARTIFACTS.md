@@ -33,7 +33,11 @@ The [depth sweeps](STATUS.md#shallow-insertion-limit) record the first offset ca
 
 The [capture report](cloud/capture_report.py) plots the filmed case from `trajectory.csv` at 50 µs intervals. The [receiver runs](STATUS.md#receiver-recordings) film `smooth` for `slipout` and `nominal` for the other capture sweeps. Version 3 records receiver parameters in `validation.csv`. For `slipout` and the three matched controls in `capture` and `handoff`, `release.csv` records each slide's velocity, pad overlap and normal force at every solver step from 850 to 940 ms. See the [original capture series](STATUS.md#handoff-recordings) for the earlier schema.
 
-The [peel reports](cloud/peel_report.py) link to [these recordings](STATUS.md#peel-recordings). The worker saves the filmed case at 0.5 ms intervals in `trajectory.csv`. See `validation.csv` for the minimum gap, fraction clear, mean tool loads and slip during the hold. The C++ checks use every solver step. A filmed `clear` can coexist with a failed sweep when another case fails.
+The [peel reports](cloud/peel_report.py) identify the [new recordings](STATUS.md#grip-recordings) and [original series](STATUS.md#peel-recordings). The worker saves the filmed case at 0.5 ms intervals in `trajectory.csv`. See `validation.csv` for the minimum gap, fraction clear, mean tool loads and slip during the hold. The C++ checks use every solver step. A filmed `clear` can coexist with a failed sweep when another case fails.
+
+For `peeldrop`, the private `release.csv` contains 20,001 samples from the start of the coordinated rise at 850 ms through 1350 ms. Each row has the four normal forces, four pad depths, signed material drift at each grip, peak overlap across the scene, floor overlap and the lowest gap to the plate. The report plots the coarser trajectory. Use the native samples to time loss of contact.
+
+The new peel rows in `validation.csv` distinguish first pad loss, the first sample with all four unloaded, and the first floor contact after pad loss. Missing times are −1. Drift is the maximum downward motion relative to each wrist from 850 ms until the first loss or the end. Overlap before loss and before impact includes insertion. `floor_peak_m` starts with the first pad loss. `max_impedance` records the highest requested pad impedance.
 
 ## Register a run
 
