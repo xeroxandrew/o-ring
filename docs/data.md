@@ -1,17 +1,21 @@
 # Data sources for the YAM experiments
 
-**Start with one recorded YAM observation and a closed-loop simulation.** Keep the weights fixed for both. The recorded example checks the interface. The simulator measures the consequences of actions. No public source reviewed here establishes that the robot can remove a recessed industrial seal.
+**Use recorded YAM motion to check the interface.** Keep the checkpoint fixed. Measure the consequences of its actions in closed-loop simulation. No public source here establishes that the robot can remove a recessed industrial seal.
 
 ## YAM recordings
 
 | Source | Available signal | Decision |
 |---|---|---|
-| [AllenAI block session 13](https://huggingface.co/datasets/allenai/19012026-block-13) | Three 360 × 640 views, 14 state and action channels at 30 Hz, LeRobot v3 | **Phase 4 calibration only.** Compare the first 16 actions with one prediction and a hold baseline. Robocurve used this session for model selection. Keep the entire session out of training. |
+| [AllenAI block session 13](https://huggingface.co/datasets/allenai/19012026-block-13) | Three 360 × 640 views, 14 state and action channels at 30 Hz, LeRobot v3 | **Phase 4 calibration only.** Compare the initial observation and moving windows with a hold baseline. Robocurve used this session for model selection. Keep the entire session out of training and independent evaluation. |
 | [MolmoAct2 Bimanual YAM](https://huggingface.co/datasets/allenai/MolmoAct2-BimanualYAM-Dataset) | Bimanual demonstrations with top and wrist cameras | Check data conventions against the [checkpoint card](https://huggingface.co/robocurve/pi0.5-yam). Its original training sessions cannot establish independent generalization. Resolve overlap at the original session level before considering any reuse. |
 | [XDOF ABC-130k](https://huggingface.co/datasets/XDOF/ABC-130k) | YAM teleoperation in MCAP with calibration, joint commands and optional subtask annotations | **First external training candidate.** Select a small set of coordinated grasps, handoffs and precise placements. Verify time alignment, base frames and hand calibration before mapping actions. |
 | [NVIDIA YAM FailureGen](https://huggingface.co/datasets/nvidia/yam-bimanual-failuregen-unannotated) | 80 real reel transfers with three views and 14-channel telemetry at 30 Hz | **First recovery candidate.** Review and label handoff, loss, recovery and bin placement. The source does not supply outcomes. Keep failed actions out of positive imitation targets. |
 
 The AllenAI and XDOF cards list Apache 2.0. NVIDIA lists CC BY 4.0. Record the exact version, notices and any additional upstream conditions before use. A dataset license and a model license apply to different artifacts.
+
+Select the first two non-overlapping cycles in the first minute of episode 0 using measured joints before inference. Each cycle needs 10 mm of descent, a drop of at least 0.15 in normalized aperture and 10 mm of rise with the hand still closing or closed. Height comes from [C++ forward kinematics](../src/simulation/policy.cpp). A rising wrist alone does not prove a grasp. Search the remainder of the session separately for a right-hand cycle. If none qualifies, use the first right-hand window with at least 0.05 rad of joint motion or 0.10 of aperture change.
+
+Require all three image timestamps within 5 ms. Compare each 16-step prediction with the recorded targets starting at the observation row. Score final target direction on channels moving by at least 0.02 rad or 0.05 aperture units. Estimate delay per channel by correlating three-frame changes in command and state at offsets from −6 to +6 frames. Report the strongest absolute correlation with its sign. Quiet channels give unreliable delays. See the [moving-window results](../STATUS.md#moving-yam-observations).
 
 ## Contact and deformable objects
 

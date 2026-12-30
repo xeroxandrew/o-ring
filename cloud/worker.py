@@ -31,20 +31,25 @@ STATION = (
     "src/physics/tray.h", "cloud/tray_report.py",
     "src/physics/deposit.h", "cloud/deposit_report.py",
     "src/robotics/policy.h", "src/rendering/policy.h", "src/physics/policy.h",
+    "src/physics/impact.h", "src/rendering/calibration.h",
     "src/simulation/policy.cpp", "cloud/policy.py", "cloud/pi05.py", "cloud/recorded.py",
 )
 
-INFERENCE = ("pi05block", "pi05ring")
-POLICY = ("interface", "stockcheck", "guardcheck", *INFERENCE)
+INFERENCE = ("pi05block", "pi05ring", "yamcheck", "pi05refined")
+POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE)
 
 
 def worker_cores(experiment):
+    if experiment in ("impact", "pi05refined"):
+        return 8
     if experiment in POLICY:
         return 4
     return 8 if experiment in ("bend", *SHALLOW, *DUAL_ARM) else 2
 
 
 def worker_timeout(experiment):
+    if experiment == "pi05refined":
+        return 2400
     if experiment in POLICY:
         return 1500 if experiment in INFERENCE else 600
     return 600 if experiment in DUAL_ARM else 300
@@ -308,7 +313,8 @@ def make_job(volume_name: str, experiment: str):
                         "-movflags", "+faststart", build / "views.mp4")
                 preview = ("0.ppm" if policy else "320.ppm" if deposit else "200.ppm" if tray else "115.ppm" if peel else
                            "29.ppm" if experiment == "station" else "17.ppm")
-                execute(*encode, "-i", frames / preview,
+                still = build / "calibration.ppm" if (build / "calibration.ppm").is_file() else frames / preview
+                execute(*encode, "-i", still,
                         "-q:v", "2", run / "preview.jpg")
 
             def prepare(root):
@@ -404,8 +410,9 @@ def make_job(volume_name: str, experiment: str):
                     config.update(plate=plate, tool=tool, nodes=48 if experiment == "station" else 96,
                                   upstream=json.loads(Path("/opt/yam/source.json").read_text()))
                     if policy:
-                        stock = experiment in ("stockcheck", "pi05block")
-                        config.update(protocol=summary["protocol"], nodes=0 if stock else 96)
+                        stock = experiment in ("stockcheck", "pi05block", "yamcheck")
+                        config.update(protocol=summary["protocol"],
+                                      nodes=[96,192] if experiment=="impact" else 0 if stock else 96)
                     if extraction:
                         model = "blade" if blades else "clip" if passive else "pads" if tool == "hook" else "probe"
                         config["tool_model"] = f"models/tools/{model}.xml"

@@ -267,6 +267,16 @@ The [native policy runner](src/simulation/policy.cpp) reads state in left then r
 - **Extraction.** Start at the nominal pre-insertion pose with the same loop and clips as the script. Run up to five seconds at 6.25 µs per step. Pair seeds 0 and 1 with windows of four and sixteen actions on each plate. Use one instruction throughout. Treat the first guard stop as the end of the attempt. Report numerical faults separately. The [evaluator](src/physics/policy.h) scores engagement, 100 ms retention, 10 ms shared load, full clearance, arrival and deposit by event order. It does not assume scripted timestamps.
 - **Guard replay.** Reuse the original four-action-window traces. At seed 0 play just the first target at 6.25, 3.125 and 1.5625 µs. At seed 1 replay the first 19 commands at the original timestep on both plates. Require identical traces at the original step and identical starting states and targets at the finer steps. Read the active pair before recomputing the terminal pose. Keep all the original stop limits. These replays test the cause and timing of stops. They add no policy trials.
 
+### First command refinement
+
+Keep the [original runs](STATUS.md#pretrained-yam) intact. Use the same command tapes for these controls.
+
+1. Replay the left outer tip strike at seed 0. Compare speed, depth and normal load at the original stop sample. Keep the 5 µm overlap limit. Require the same decision at 0.78125 and 0.390625 µs on 96 and 192 nodes with both aligned and half-edge offsets. Report the peak and impulse sensitivity separately.
+2. Replay 19 commands at seed 1. Measure the projected image margin of each ring node including its radius. Compare the original right wrist lens with 75% focal length. Repeat the wide view with a 1 mm stop between camera housings. Measure the gap at every observation and at intervals of at most 250 µs. A sampled stop has no model of braking distance.
+3. Check [moving YAM recordings](docs/data.md#yam-recordings) against the stock simulation at the recorded joint poses. Compare raw predictions with holding the observed pose on the same 16 targets. Report joint angles and normalized aperture separately.
+
+For the paired rerun, use the original lenses, prompts, weights, seeds and feedback windows. Enable the housing stop. Subdivide each of the first 5,333 physics steps into 16 parts. Resume 6.25 µs steps at 33.33125 ms. This preserves the 30 Hz sampling grid and limits the finer solve to the first action. Check the seed 0 transition against a CPU replay on each plate. If the initial prediction changes, run the mesh sweep on the new target too. Count any later numerical stop separately.
+
 ## Train and compare
 
 Use the [data source and architecture plan](docs/data.md) to choose public demonstrations. Keep the checkpoint's training and selection sessions out of the independent benchmark. Vary public data separately from the architecture, and report outcomes for the task-only comparison first.

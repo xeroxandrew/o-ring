@@ -50,6 +50,7 @@ src/physics/clearance.h
 src/physics/deposit.h
 src/physics/extraction.h
 src/physics/fixture.cpp
+src/physics/impact.h
 src/physics/friction.cpp
 src/physics/patch.h
 src/physics/peel.h
@@ -60,6 +61,7 @@ src/physics/shallow.h
 src/physics/squeeze.cpp
 src/physics/tray.h
 src/physics/validation.cpp
+src/rendering/calibration.h
 src/rendering/contact.h
 src/rendering/policy.h
 src/robotics/arms.h
