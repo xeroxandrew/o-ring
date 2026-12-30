@@ -1,8 +1,69 @@
 # Results
 
+## Tray transfer
+
+**Both arms carried the ring over the tray on A and B and held it there for 100 ms.** All 32 distinct full-distance trials with the revised grip and default solver setting arrived. These are deterministic simulation cases. The script stops with the ring still in the clips. Release, landing and tool withdrawal remain untested.
+
+### Where the ring stopped
+
+The arms lifted another 14 mm after peeling, crossed 158 mm in 2.3 s and held for 100 ms. The target was (50, 150) mm on the approach side of the opening. The 17 mm rim, the tube radius and both opposing clips are included in the [checks](PLAN.md#tray-transfer).
+
+| Left insertion | A / B rim gap (mm) | Inside margin (mm) | XY error (µm) | Hold slip (µm) |
+|---|---:|---:|---:|---:|
+| 180 µm | 7.714 / 7.214 | 9.975 | 3.31 | 2.35 |
+| 145 µm | 7.572 / 7.072 | 9.975 | 3.12 | 2.72 |
+| 145 µm, 50 µm outward | 7.558 / 7.057 | 9.938 | 24.95 | 2.75 |
+| 145 µm, 50 µm inward | 7.582 / 7.082 | 10.012 | 25.40 | 2.71 |
+
+The table uses 96 nodes and 25 µs. Rim gap is the minimum over the crossing and hold. The remaining columns give the worst hold value across both plates. Both clips stayed loaded. Mean combined support was 9.81 mN in the nominal hold. With the crossing cut in half, both rings stayed in the clips and finished outside the opening. The checker classified both as short.
+
+### Why the grip changed
+
+The [peel pads](#revised-grip) held the ring through the first 1.35 s. During the longer crossing, the ring touched the right clip’s inner carriage at 3.6031 s on A and 3.6030 s on B. The four pad loads stayed positive. The original nominal trials failed even though the ring ended above the tray.
+
+The first contact trace reproduced the original measurements on both plates. It flags an active contact outside the four pads and the plate. It does not measure how much load the carriage bore. The largest overlap was at the groove floor much earlier, near 0.85 s.
+
+| Pad stiffness (kN/m) | Response (µs) | Nominal damping (N·s/m) | A / B drift (µm) | Outcome on both |
+|---:|---:|---:|---:|---|
+| 40 | 300 | 24 | 264.96 / 264.98 | Carriage contact |
+| 120 | 100 | 24 | 250.49 / 250.49 | Carriage contact |
+| 40 | 600 | 48 | 123.88 / 123.86 | Arrived |
+| 80 | 300 | 48 | 105.72 / 105.71 | Arrived |
+| 80 | 450 | 72 | 79.89 / 79.87 | Arrived |
+| 120 | 300 | 72 | 71.05 / 71.04 | Arrived |
+
+Drift is the largest downward movement of either tracked ring point relative to its wrist after 1.35 s. The rows use the same placement, path and impedance ratio of 1. Increasing stiffness at equal nominal damping still allowed contact. Raising damping at the original stiffness avoided it. Use 120 kN/m at 300 µs for the transfer checks because it gave the least drift in this comparison. Each case uses one pad model from reset, including the initial peel.
+
+The pad model remains uncalibrated. The original contact rules, jaw springs, friction coefficients and plate geometry stay fixed. Changing only the impedance ratio from 1 to 5 reduced nominal drift from about 71 to 25 µm. Both settings reached the tray. The numerical checks below apply to the mesh and timestep at ratio 1.
+
+### Transfer refinement
+
+| Plate | Worst mesh change | Worst timestep change | Minimum rim gap (mm) | Minimum tool clearance (µm) |
+|---|---:|---:|---:|---:|
+| A | 2.37% | 0.27% | 7.384 | 1.77 |
+| B | 2.54% | 0.29% | 6.883 | 1.75 |
+
+The 32 cases comprise 16 per plate. Three placements each ran on the base mesh, the denser mesh, the shifted mesh and two finer timesteps. The inward offset ran only on the base case. Repeated baselines matched exactly. Both plates passed the 10% limit. Rim gap changed most in the shallow shifted trial and in the outward trial at 6.25 µs. Drift, tracked separately, changed by at most 2.10 µm with mesh and 0.70 µm with timestep.
+
+The ring stayed at least 9.93 mm inside the opening throughout each final hold. Peak joint speed was 1.107 rad/s. The largest XY error was 25.4 µm and neither clip slipped more than 2.77 µm during the hold. Peak overlap was 2.92 µm. The smallest tool clearance occurred during insertion at the outward offset. Check that clearance and measure the pad response under load before applying these settings to hardware.
+
+### Transfer recordings
+
+Each link pairs a [GitHub recording](https://github.com/xeroxandrew/o-ring/releases/tag/station-tray) with its source revision. The grip comparison and three transfer sweeps on each plate film the same nominal motion. Their videos match byte for byte. Other placements and refinements are in the [reports](ARTIFACTS.md#open-a-private-report).
+
+| Check | A | B |
+|---|---|---|
+| Original seating | [hook-a-69b9cb97f108](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-a-69b9cb97f108.mp4) · [4d9f3fc](https://github.com/xeroxandrew/o-ring/commit/4d9f3fcced651fad7c313a55e39fc81279cfb0ea) | [hook-b-f9dcb29190c6](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-b-f9dcb29190c6.mp4) · [243e4aa](https://github.com/xeroxandrew/o-ring/commit/243e4aadd72a84b868bcad6289eada243f8508c5) |
+| Carriage contact | [hook-a-b6c7146571c5](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-a-b6c7146571c5.mp4) · [c1f374f](https://github.com/xeroxandrew/o-ring/commit/c1f374fe3ae077860f3f52eb0aa60c7a26167c7a) | [hook-b-4d7b4a1f7c7d](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-b-4d7b4a1f7c7d.mp4) · [ac39c18](https://github.com/xeroxandrew/o-ring/commit/ac39c18631268ad6142a89023f02a5080af28aeb) |
+| Revised seating | [hook-a-bcf582dbd48b](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-a-bcf582dbd48b.mp4) · [316cdb5](https://github.com/xeroxandrew/o-ring/commit/316cdb5df112ff0ecbac63d5b3d92417c3e9ab17) | [hook-b-0a6d95e2c909](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-b-0a6d95e2c909.mp4) · [d417c02](https://github.com/xeroxandrew/o-ring/commit/d417c028a245c409273757c1a329acb26201445a) |
+| Grip comparison | [hook-a-ebddeec70129](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-a-ebddeec70129.mp4) · [614fae1](https://github.com/xeroxandrew/o-ring/commit/614fae1c50e4fa5c2fbe6b07857f2ca405b7b81a) | [hook-b-1a528254d84a](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-b-1a528254d84a.mp4) · [a2efad0](https://github.com/xeroxandrew/o-ring/commit/a2efad018ef20244198aac29e2d5c0f189cf4c65) |
+| Transfer and controls | [hook-a-dbde34627068](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-a-dbde34627068.mp4) · [2b57089](https://github.com/xeroxandrew/o-ring/commit/2b5708902bece803330c0dff1b8f2b093af1cf58) | [hook-b-52e9d58eb6fd](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-b-52e9d58eb6fd.mp4) · [2816ffb](https://github.com/xeroxandrew/o-ring/commit/2816ffbcd54f9ef245506b59ffecf27a591e8a96) |
+| Mesh refinement | [hook-a-bbc02f478e0f](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-a-bbc02f478e0f.mp4) · [6ad7413](https://github.com/xeroxandrew/o-ring/commit/6ad7413442dae163f2a358a5b7c3200c50ace4d2) | [hook-b-37675b302185](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-b-37675b302185.mp4) · [a2cff6c](https://github.com/xeroxandrew/o-ring/commit/a2cff6c3f092ce717463acc0e85dd6fe1f5652b1) |
+| Timestep refinement | [hook-a-7dcb7e1899c3](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-a-7dcb7e1899c3.mp4) · [a5248cb](https://github.com/xeroxandrew/o-ring/commit/a5248cb041b63bf84de4d643149f223900c643fd) | [hook-b-57516884fc86](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-b-57516884fc86.mp4) · [ba7d43e](https://github.com/xeroxandrew/o-ring/commit/ba7d43e40e5db1adeb31308ef4b0ce6f55bff682) |
+
 ## Grip loss and floor impact
 
-**Both plates passed the revised 6 mm peel at the default solver setting.** Opening the jaws during descent kept the pads from overloading at insertion. The stiffer pad response kept the ring in the clips during the rise. [Issue #25](https://github.com/xeroxandrew/o-ring/issues/25) covers this simulated stroke. Tray transfer and physical calibration remain untested.
+**Both plates passed the revised 6 mm peel at the default solver setting.** Opening the jaws during descent kept the pads from overloading at insertion. The stiffer pad response kept the ring in the clips during the rise. [Issue #25](https://github.com/xeroxandrew/o-ring/issues/25) covers this simulated stroke. The [tray transfer](#tray-transfer) tests how long this grip lasts.
 
 ### Revised grip
 

@@ -162,13 +162,32 @@ The [script](../PLAN.md#coordinated-peeling) uses opposite sides of the groove. 
 
 The other three sweeps film `nominal` at the default impedance ratio of 1. Check `passed` for numerical validity, `qualified` for the sweep and `outcome` for the filmed stroke. For `peel`, `max_change` compares ratios 5, 10 and 20 against ratio 1 at nominal placement. For the two refinements, it compares like placements. See the [normalization](../PLAN.md#coordinated-peeling). A null means no comparison was requested or a required lift failed.
 
+### Tray transfer
+
+Use a fresh draft release and the `extraction` phase. Start with the two [blade checks](#blade-compliance-and-placement) on the same revision. Run one command at a time. Check and commit each manifest entry before launching again.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run traygrip --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run traygrip --plate B --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run tray --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run tray --plate B --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run traymesh --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run traymesh --plate B --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run traytime --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run traytime --plate B --tool hook --video-draft $tag
+```
+
+`traygrip` compares fixed pad responses. The `original` case repeats the earlier peel settings for the entire transfer. Invalid contacts in this diagnostic stay in the report. The sweep cannot qualify.
+
+Use `tray` for the four placements, half-distance control and solver check. `traymesh` and `traytime` compare the three primary placements. Check `qualified` for the full sweep. The video and `outcome` cover only the nominal case at 96 nodes and 25 µs. A null `max_change` means no refinement was requested or a required arrival failed. See the [criteria](../PLAN.md#tray-transfer).
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for inspection or press tests, `extraction` for side contact, lift, seating, handoff or peeling, or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for side contact, lift, seating, handoff, peeling or tray transfer, or `reference` for the sphere drop |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |
 | `allocation`, `lifetime_limit`, `verified_credit` | Approved amount, lifetime ceiling and eligible credit at baseline |

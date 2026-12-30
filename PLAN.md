@@ -193,6 +193,18 @@ In `peelseat`, finish descending at 350 ms with the same 180 µm target. Compare
 
 Test the 40 kN/m pads at 150 and 300 µs and repeat the lower stiffness cases. Vary the solver ratio separately on the selected pair. The stroke and friction coefficients stay fixed. These are simulated contact parameters. A real pad needs force and slip measurements under load.
 
+### Tray transfer
+
+Continue the [coordinated peel](#coordinated-peeling) without resetting the ring. At 1.35 s, raise both wrists another 14 mm over 350 ms. Then translate both by (50, 150) mm over 2.3 s and hold for 100 ms. Both lifts and the crossing start and end at rest. The [arm controller](src/robotics/contact.h) solves for each wrist pose every millisecond along the commanded path and interpolates joint targets. The wrist orientation stays fixed. The script ends with both clips closed.
+
+The [tray check](src/physics/tray.h) reads the four inner faces and the rim from the model. The opening spans 24–186 mm in X and 123–225 mm in Y. Aim near the approach corner to limit arm travel. Check all ring vertices including the tube radius. Require at least 0.5 mm above plate height after the peel, 2 mm above the rim throughout the crossing and hold, and 2 mm inside every wall during the hold. Keep the mean node position within 1 mm of the XY target throughout the hold.
+
+Require the peel to pass, all four pads to stay loaded from 450 ms onward and positive combined mean support during the final hold. Limit downward slip at either wrist during that hold to 100 µm. Report cumulative downward drift from 1.35 s separately. Check contacts and margins every simulation step. Any contact with the ring outside the plate and four pads invalidates the run, even if the final position looks right.
+
+Keep the 180 µm insertion target. On the left, also test 145 µm at the nominal radius and 50 µm to either side. Use half the XY travel as a negative control. The ring must stay gripped and stop outside the opening. Repeat the full nominal motion at impedance ratio 5. Use ratio 1 for primary trials.
+
+Repeat the nominal, shallow and shallow outward placements at 192 nodes and with the 96-node mesh shifted half an edge. At 96 nodes halve the timestep from 25 to 12.5 and 6.25 µs. Require arrival and less than 10% change, including the last halving. Scale differences in gap, inset, peak bend and peak joint speed by the refined value, XY error by 1 mm, slip by 100 µm and each side’s support by the ring weight. Compare drift separately.
+
 ## Planned extraction trial
 
 Reset from a recorded seed and let the ring settle. Move the left tool into the groove, lift and hold for a fixed interval. Measure slip. Close the right gripper on the loop, transfer tension gradually and peel the remaining circumference free. Release over the tray. Withdraw the tools, inspect the groove and compare the decision with simulator truth. Bound retries and flag uncertain cases for human review.

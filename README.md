@@ -12,13 +12,13 @@ Start with the [C++20 simulation](src/simulation/capture.cpp). It drives [both a
 
 Both grooves are 4 mm wide. Cut the second groove half a millimeter deeper and the hook has 60% less rubber above the surface.
 
-Both arms held the ring clear for 100 ms on plates A and B. Opening the jaws during descent and changing the pad response fixed a drop at the default solver setting. The tightest approach left just 1.75 µm between the tool and the plate in simulation. [Measurements and limits](STATUS.md#grip-loss-and-floor-impact).
+Both arms peeled the ring from plates A and B and held it above the tray for 100 ms in simulation. The first grip let the ring touch the right carriage during travel. Increasing pad damping prevented that contact on the same path. [Measurements and limits](STATUS.md#tray-transfer).
 
-[A · peel](https://github.com/xeroxandrew/o-ring/releases/download/station-grip/hook-a-101dee5b8576.mp4) · [B · peel](https://github.com/xeroxandrew/o-ring/releases/download/station-grip/hook-b-8b840049e0c1.mp4) · [A · original drop](https://github.com/xeroxandrew/o-ring/releases/download/station-grip/hook-a-d806c81bc7ce.mp4) · [B · original drop](https://github.com/xeroxandrew/o-ring/releases/download/station-grip/hook-b-f4e0685c13e7.mp4) · [All recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-grip)
+[A · transfer](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-a-dbde34627068.mp4) · [B · transfer](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-b-52e9d58eb6fd.mp4) · [A · carriage contact](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-a-b6c7146571c5.mp4) · [B · carriage contact](https://github.com/xeroxandrew/o-ring/releases/download/station-tray/hook-b-4d7b4a1f7c7d.mp4) · [All recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-tray)
 
 ## Run the station
 
-Follow the [peel instructions](docs/cloud.md#coordinated-peeling) to reproduce the full comparison. For the earlier press and slide test, use a draft release and run the following command.
+Follow the [transfer instructions](docs/cloud.md#tray-transfer) to reproduce the full comparison. For the earlier press and slide test, use a draft release and run the following command.
 
 ```sh
 python -m cloud.launch run contact --plate A --tool hook --video-draft station-example
