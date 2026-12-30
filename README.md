@@ -20,7 +20,7 @@ The [pretrained YAM baseline](STATUS.md#pretrained-yam) missed all three stock t
 
 [Block tasks](https://github.com/xeroxandrew/o-ring/releases/download/station-policy/hook-a-b4c5b7e76db3.mp4) · [Refined π0.5 on A](https://github.com/xeroxandrew/o-ring/releases/download/station-calibration/hook-a-7dc0a7ece5de.mp4) · [Refined π0.5 on B](https://github.com/xeroxandrew/o-ring/releases/download/station-calibration/hook-b-c6345179f767.mp4) · [All calibration videos](https://github.com/xeroxandrew/o-ring/releases/tag/station-calibration) · [Data and training options](docs/data.md)
 
-The [data collection run](STATUS.md#scripted-collection) recovered every recorded image and action through LeRobot. Replaying the targets at 30 Hz stopped before engagement on both plates. [Run the recorder](docs/cloud.md#scripted-collection) · [Watch the native scripts](https://github.com/xeroxandrew/o-ring/releases/tag/station-episodes)
+The [30 Hz controller](STATUS.md#guarded-command-replay) replayed all eight scripted deposits on A and B and rejected four incomplete deposits. The tightest clearance was 0.968 µm. [Run the check](docs/cloud.md#guarded-command-replay) · [Watch the replays](https://github.com/xeroxandrew/o-ring/releases/tag/station-tracking)
 
 ## Run the station
 

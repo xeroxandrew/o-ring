@@ -22,6 +22,8 @@ CONTROLS = {"closed": "held", "stay": "blocked"}
 CAMERAS = ("overhead", "left_wrist_cam", "right_wrist_cam")
 STEPS = episodes.FRAME_COUNT
 JOINTS = struct.Struct("<14f")
+TRACKER = "primed"
+PREVIEW = 3
 
 
 def plan(plate):
@@ -151,6 +153,17 @@ def check_replay(path, rows):
     return dict(item, min_camera_gap_m=gap, pair=(path/"pair.txt").read_text())
 
 
+def qualifies(mode, result):
+    if (result["frames"] != STEPS or result["hits"] or result["limited"]
+            or result["min_camera_gap_m"] <= .001 or result["gap_m"] <= 0 or result["overlap_m"] >= 5e-6
+            or not all(result[k] for k in ("engaged", "lifted", "retained", "captured", "cleared", "arrived"))):
+        return False
+    if mode in CONTROLS:
+        return (result["outcome"] == "horizon" and not result["success"] and not result["deposited"]
+                and bool(result["released"]) == (mode == "stay"))
+    return result["outcome"] == "success" and bool(result["deposited"] and result["released"])
+
+
 def disposition(mode, outcome, replay):
     if mode in CONTROLS:
         return "negative_control"
@@ -158,7 +171,7 @@ def disposition(mode, outcome, replay):
         return "script_failure"
     if replay["outcome"].startswith("invalid_"):
         return "invalid_replay"
-    return "executable" if replay["success"] else "replay_failure"
+    return "executable" if replay["success"] and qualifies(mode, replay) else "replay_failure"
 
 
 def collect(build, run, plate, commit, execute, mark):
@@ -188,7 +201,7 @@ def collect(build, run, plate, commit, execute, mark):
         tape.write_bytes(b"".join(JOINTS.pack(*_vector(row, "command")) for row in rows))
         out = folder/"replay"
         out.mkdir()
-        execute(build/"oring_policy", scene, out, plate, "--replay", tape, case["mode"])
+        execute(build/"oring_policy", scene, out, plate, "--replay", tape, case["mode"], TRACKER)
         return check_replay(out, rows)
 
     mark("collection-capture")
@@ -239,6 +252,7 @@ def collect(build, run, plate, commit, execute, mark):
 
     mark("collection-seal")
     protocol = dict(cases=list(CASES), fps=episodes.FPS, chunk=episodes.CHUNK_SIZE, cameras=CAMERAS,
+                    tracker=TRACKER, preview=PREVIEW,
                     fixed_kernels=True, xla_flags=pi05.FIXED_KERNELS, deterministic_cpu=True,
                     controller="absolute targets sampled before the interval", prompt=policy.PROMPTS["ring"],
                     nodes=96, replay_dt_s=6.25e-6, first_ratio=16, lerobot_revision=episodes.REVISION)
@@ -247,6 +261,7 @@ def collect(build, run, plate, commit, execute, mark):
     shutil.copyfile(nominal/"transitions.csv", run/"trajectory.csv")
     summary.update(experiment="collect", protocol=protocol, dataset=bundle, results=cases,
                    video_frames=STEPS, frames=STEPS*len(cases),
+                   controls_correct=all(qualifies(c["mode"], c["replay"]) for c in cases if c["control"]),
                    executable=sum(c["disposition"] == "executable" for c in cases))
     _dump(run/"summary.json", summary)
 

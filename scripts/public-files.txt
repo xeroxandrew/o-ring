@@ -16,6 +16,7 @@ cloud/capture_report.py
 cloud/collection.py
 cloud/compare.py
 cloud/contact_report.py
+cloud/control.py
 cloud/deposit_report.py
 cloud/episodes.py
 cloud/extraction_report.py

@@ -9,6 +9,34 @@ from cloud import collection as c, launch, policy, worker
 
 
 class CollectionTests(unittest.TestCase):
+    def test_control_requires_original_recording_and_fixed_kernels(self):
+        cfg = dict(phase="collection", cpu_second=1, gib_second=1, overhead_reserve=1)
+        self.assertEqual(launch.estimate(cfg), launch.estimate(cfg, "control"))
+        self.assertNotIn("control", worker.INFERENCE)
+        with self.assertRaises(launch.Blocked):
+            launch.launch(cfg, "control", "A", "hook", fixed_kernels=True)
+        with patch.object(launch, "lookup", return_value={"name": "YAM scripted collection"}):
+            for plate, fixed in (("B", True), ("A", False)):
+                with self.assertRaises(launch.Blocked):
+                    launch.launch(cfg, "control", plate, "hook", replay_from="hook-a-example", fixed_kernels=fixed)
+
+    def test_tracking_requires_full_trajectory_and_correct_negative(self):
+        r = dict(frames=141, hits=0, limited=0, gap_m=.00001, overlap_m=.000002, min_camera_gap_m=.02,
+                 engaged=1, lifted=1, retained=1, captured=1, cleared=1, arrived=1,
+                 released=1, deposited=1, success=1, outcome="success")
+        self.assertTrue(c.qualifies("edge", r))
+        self.assertEqual(c.disposition("nominal", "deposited", r), "executable")
+        for key, value in (("frames", 140), ("limited", 1), ("gap_m", 0), ("hits", 1),
+                           ("min_camera_gap_m", .001), ("overlap_m", 5e-6), ("retained", 0)):
+            self.assertFalse(c.qualifies("nominal", r | {key: value}))
+            self.assertEqual(c.disposition("nominal", "deposited", r | {key: value}), "replay_failure")
+        for mode in ("stay", "closed"):
+            self.assertFalse(c.qualifies(mode, r))
+            expected = dict(r, outcome="horizon", success=0, deposited=0, released=mode=="stay")
+            self.assertTrue(c.qualifies(mode, expected))
+            self.assertFalse(c.qualifies(mode, dict(expected, outcome="rigid_contact")))
+            self.assertFalse(c.qualifies(mode, dict(expected, released=mode!="stay")))
+
     def test_scope(self):
         cfg = dict(phase="collection", cpu_second=1, gib_second=1, overhead_reserve=1)
         self.assertEqual(launch.estimate(cfg), (24*600, 24*1622+1))
@@ -26,7 +54,6 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual({(p["split"], p["group"]) for p in plans}, {("development", "scripted-deposit-v1")})
         self.assertEqual(sum(p["control"] for p in plans), 4)
         good = dict(success=True, outcome="success")
-        self.assertEqual(c.disposition("nominal", "deposited", good), "executable")
         for case in ("closed", "stay"):
             self.assertEqual(c.disposition(case, "deposited", good), "negative_control")
         self.assertEqual(c.disposition("limit", "held", good), "script_failure")
