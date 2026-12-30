@@ -39,7 +39,7 @@ STATION = (
 INFERENCE = ("pi05block", "pi05ring", "yamcheck", "pi05refined", "pi05repeat")
 POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE)
 PILOT = ("pilot", "holdout", "recovery", "stress")
-COLLECTION = ("collect", "control", "outward", *PILOT)
+COLLECTION = ("collect", "control", "outward", "readback", *PILOT)
 
 
 def worker_cores(experiment):
@@ -127,14 +127,14 @@ def make_job(volume_name: str, experiment: str):
         image = configure(image)
     extra = ()
     if collection:
-        if experiment in ("collect", *PILOT):
+        if experiment in ("collect", "readback", *PILOT):
             from cloud.episodes import configure
             image = configure(image)
         if experiment == "recovery":
             from cloud.teleop import configure
             image = configure(image)
         extra = ("cloud/collection.py", "cloud/episodes.py", "cloud/control.py", "cloud/outward.py")
-        if experiment in PILOT:
+        if experiment in (*PILOT, "readback"):
             extra += ("cloud/pilot.py", "cloud/corpus.py", "cloud/teleop.py")
     for source in SOURCES + (STATION if station else ()) + extra:
         image = image.add_local_file(source_path(source), f"/root/{source}")
@@ -175,6 +175,12 @@ def make_job(volume_name: str, experiment: str):
                 r"[0-9a-f]{40}", commit
             ):
                 raise ValueError
+            if experiment == "readback":
+                if not fixed_kernels or plate != "AB" or tool != "hook" or video_draft or not replay:
+                    raise ValueError
+                from cloud.corpus import readback
+                stage = "private-readback"
+                return {"counts": readback(replay)}
             if station and not VIDEO_TAG.fullmatch(video_draft or ""):
                 raise ValueError
             if collection and (fixed_kernels is not True or tool != "hook" or plate not in ("A", "B")

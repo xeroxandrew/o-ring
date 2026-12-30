@@ -21,6 +21,8 @@ def select(manifests, split, *, both_plates=True):
         if (m["version"] != 2 or m["license"] != "private" or not protocol["fixed_kernels"]
                 or protocol["xla_flags"] != pi05.FIXED_KERNELS or protocol["tracker"] != collection.TRACKER
                 or protocol["fps"] != episodes.FPS or protocol["chunk"] != episodes.CHUNK_SIZE
+                or tuple(protocol["cameras"]) != collection.CAMERAS or protocol["preview"] != collection.PREVIEW
+                or protocol["nodes"] != 96 or not protocol["deterministic_cpu"]
                 or protocol["prompt"] != policy.PROMPTS["ring"]
                 or protocol["lerobot_revision"] != episodes.REVISION or (plate, experiment) in seen):
             raise ValueError("Unexpected data source")
@@ -32,7 +34,7 @@ def select(manifests, split, *, both_plates=True):
                 raise ValueError("Unexpected episode family")
             clean = (experiment in ("pilot", "holdout") and c["source"] == "script" and c["correct"]
                      and c["outcome"] == "deposited" and c["disposition"] == "executable"
-                     and collection.qualifies(c["mode"], c["replay"]))
+                     and c["replay"]["success"] == 1 and collection.qualifies(c["mode"], c["replay"]))
             if c["eligible"] != (clean and c["split"] == "train"):
                 raise ValueError("Unsafe training admission")
             if c["eligible"]:
@@ -130,6 +132,13 @@ def check_samples(root, digest, experiment):
     return counts
 
 
+def evaluation_roster(manifests):
+    """A failed demonstration stays in the denominator for closed-loop evaluation."""
+    return [dict(plate=m["plate"], mode=c["mode"], split=c["split"], group=c["group"], seed=c["seed"],
+                 native=c["outcome"], playback=c["replay"]["outcome"])
+            for m in manifests if m["experiment"] == "holdout" for c in m["episodes"]]
+
+
 def index(recordings):
     """Read only private metadata. Return pins for use on the training worker."""
     import hashlib
@@ -158,14 +167,24 @@ def index(recordings):
                 or m["episodes"] != s["results"] or m["protocol"] != s["protocol"]
                 or m["experiment"] != s["experiment"] or m["plate"] != s["plate"]):
             raise ValueError("Dataset provenance mismatch")
+        if s["training_eligible"] != len(m["training_ids"]):
+            raise ValueError("Admission count differs")
+        for split in ("train", "validation", "test"):
+            if s["windows"][split] != WINDOWS*len(select([m], split, both_plates=False)):
+                raise ValueError("Window count differs")
+        if m["experiment"] == "recovery" and (
+                not s["controls_correct"] or m["recovery_pair"] != s["recovery_pair"]
+                or not m["recovery_pair"]["qualified"]):
+            raise ValueError("Unverified recovery pair")
         manifests.append(m)
-        sources.append(dict(recording=key, experiment=m["experiment"], plate=m["plate"],
+        sources.append(dict(recording=key, experiment=m["experiment"], plate=m["plate"], passed=s["passed"],
                             session=session, sha256=sha, source_commit=m["source_commit"]))
     if {(m["plate"], m["experiment"]) for m in manifests} != {
             (p, e) for p in ("A", "B") for e in pilot.PLACEMENTS}:
         raise ValueError("Incomplete pilot inventory")
     splits = {name: select(manifests, name) for name in ("train", "validation", "test")}
-    return dict(version=1, sources=sources, splits=splits, full_windows_per_episode=WINDOWS)
+    return dict(version=1, sources=sources, splits=splits, full_windows_per_episode=WINDOWS,
+                evaluation=evaluation_roster(manifests))
 
 
 def from_index(pins, split, directory=Path("/artifacts/datasets")):
@@ -184,6 +203,29 @@ def from_index(pins, split, directory=Path("/artifacts/datasets")):
     if data.ids != list(map(tuple, pins["splits"][split])):
         raise ValueError("Split differs from the frozen index")
     return data
+
+
+def readback(pins):
+    """Read the mounted copies through the policy adapter with no model or optimizer."""
+    import torch
+    pi05._select_kernels(True)
+    torch.set_num_threads(1)
+    torch.use_deterministic_algorithms(True)
+    counts = {}
+    for split in ("train", "validation", "test"):
+        dataset = from_index(pins, split)
+        for j, (session, mode) in enumerate(dataset.ids):
+            rows = collection.transitions(Path("/artifacts/datasets")/session/mode/"native")
+            for i in range(WINDOWS):
+                sample = dataset[j*WINDOWS+i]
+                if (sample["state"].tolist() != collection._vector(rows[i], "state")
+                        or sample["actions"].tolist() != [collection._vector(row, "command")
+                                                         for row in rows[i:i+episodes.CHUNK_SIZE]]
+                        or tuple(sample["image"]) != pi05.CAMERAS):
+                    raise ValueError("Invalid persisted training window")
+        counts[split] = len(dataset)
+        del dataset
+    return counts
 
 
 if __name__ == "__main__":

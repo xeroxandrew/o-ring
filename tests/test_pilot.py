@@ -15,6 +15,7 @@ def manifest(plate, experiment):
         c.update(eligible=experiment=="pilot", id=key, correct=True, commands_sha256=key, rgb_sha256=key,
                  replay=r, outcome="deposited", disposition="executable")
     protocol = dict(fixed_kernels=True, xla_flags=pi05.FIXED_KERNELS, tracker=collection.TRACKER,
+                    cameras=collection.CAMERAS, preview=3, nodes=96, deterministic_cpu=True,
                     lerobot_revision=episodes.REVISION, fps=30, chunk=16, prompt=policy.PROMPTS["ring"])
     return dict(version=2, session=session, plate=plate, experiment=experiment, license="private",
                 episodes=rows, protocol=protocol, training_enabled=experiment=="pilot",
@@ -22,6 +23,14 @@ def manifest(plate, experiment):
 
 
 class PilotTests(unittest.TestCase):
+    def test_readback_scope(self):
+        self.assertNotIn("readback", worker.INFERENCE)
+        cfg = dict(phase="collection")
+        for plate, fixed, draft in (("A", False, None), ("C", True, None), ("B", True, None),
+                                    ("A", True, "station-example")):
+            with self.assertRaises(launch.Blocked):
+                launch.launch(cfg, "readback", plate, "hook", draft, fixed_kernels=fixed)
+
     def test_scope(self):
         for experiment in worker.PILOT:
             self.assertEqual(launch.PHASE[experiment], "collection")
@@ -64,6 +73,17 @@ class PilotTests(unittest.TestCase):
         sources[0]["episodes"][0]["replay"]["hits"] = 1
         with self.assertRaises(ValueError):
             corpus.select(sources, "train")
+
+    def test_failed_holdout_stays_in_evaluation(self):
+        sources = [manifest(p, "holdout") for p in ("A", "B")]
+        sources[0]["episodes"][0]["replay"].update(success=0, outcome="plate_clearance")
+        self.assertEqual(len(corpus.select(sources, "validation")), 3)
+        self.assertEqual(len(corpus.evaluation_roster(sources)), 8)
+        for k, v in (("preview", 0), ("cameras", collection.CAMERAS[::-1]), ("deterministic_cpu", False)):
+            bad = copy.deepcopy(sources)
+            bad[0]["protocol"][k] = v
+            with self.assertRaises(ValueError):
+                corpus.select(bad, "test")
 
     def test_negative_control(self):
         row = dict(valid="1", faults="0", outcome="held", release_ms="-1", impact_ms="-1")
