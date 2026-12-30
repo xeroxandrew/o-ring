@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from cloud import collection as c, control, launch, policy, worker
+from cloud import collection as c, launch, policy, worker
 
 
 class CollectionTests(unittest.TestCase):
@@ -24,16 +24,18 @@ class CollectionTests(unittest.TestCase):
         r = dict(frames=141, hits=0, limited=0, gap_m=.00001, overlap_m=.000002, min_camera_gap_m=.02,
                  engaged=1, lifted=1, retained=1, captured=1, cleared=1, arrived=1,
                  released=1, deposited=1, success=1, outcome="success")
-        self.assertTrue(control.qualifies("edge", r))
+        self.assertTrue(c.qualifies("edge", r))
+        self.assertEqual(c.disposition("nominal", "deposited", r), "executable")
         for key, value in (("frames", 140), ("limited", 1), ("gap_m", 0), ("hits", 1),
                            ("min_camera_gap_m", .001), ("overlap_m", 5e-6), ("retained", 0)):
-            self.assertFalse(control.qualifies("nominal", r | {key: value}))
+            self.assertFalse(c.qualifies("nominal", r | {key: value}))
+            self.assertEqual(c.disposition("nominal", "deposited", r | {key: value}), "replay_failure")
         for mode in ("stay", "closed"):
-            self.assertFalse(control.qualifies(mode, r))
+            self.assertFalse(c.qualifies(mode, r))
             expected = dict(r, outcome="horizon", success=0, deposited=0, released=mode=="stay")
-            self.assertTrue(control.qualifies(mode, expected))
-            self.assertFalse(control.qualifies(mode, dict(expected, outcome="rigid_contact")))
-            self.assertFalse(control.qualifies(mode, dict(expected, released=mode!="stay")))
+            self.assertTrue(c.qualifies(mode, expected))
+            self.assertFalse(c.qualifies(mode, dict(expected, outcome="rigid_contact")))
+            self.assertFalse(c.qualifies(mode, dict(expected, released=mode!="stay")))
 
     def test_scope(self):
         cfg = dict(phase="collection", cpu_second=1, gib_second=1, overhead_reserve=1)
@@ -52,7 +54,6 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual({(p["split"], p["group"]) for p in plans}, {("development", "scripted-deposit-v1")})
         self.assertEqual(sum(p["control"] for p in plans), 4)
         good = dict(success=True, outcome="success")
-        self.assertEqual(c.disposition("nominal", "deposited", good), "executable")
         for case in ("closed", "stay"):
             self.assertEqual(c.disposition(case, "deposited", good), "negative_control")
         self.assertEqual(c.disposition("limit", "held", good), "script_failure")

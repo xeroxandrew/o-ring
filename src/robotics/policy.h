@@ -31,6 +31,15 @@ struct Reference {
   double position,velocity,acceleration;
 };
 
+inline double full_open(double seconds) {
+  // Evaluate from the nearer endpoint. Near full stroke, cancellation
+  // in the expanded quintic can produce an aperture just above one.
+  const double x=std::clamp(seconds/.0004,0.,1.);
+  const double u=std::min(x,1.-x);
+  const double y=u*u*u*(10+u*(-15+6*u));
+  return x<=.5?y:1.-y;
+}
+
 inline Reference interpolate(double prev,double start,double end,double next,double u,double duration) {
   auto tangent=[](double a,double b) {
     if (a*b<=0) return 0.;
@@ -195,10 +204,7 @@ class Joints {
       double aperture=sample(g).position;
       // A full-stroke opening edge commands the fast clip release.
       // Partial openings and all closure commands follow the spline.
-      if (clip && start[g]==0 && end[g]==1) {
-        const double x=std::min(1.,u*duration/.0004);
-        aperture=x*x*x*(10+x*(-15+6*x));
-      }
+      if (clip && start[g]==0 && end[g]==1) aperture=full_open(u*duration);
       reference[g]=std::clamp(aperture,0.,1.);
       limited|=reference[g]!=aperture;
       d->ctrl[s.grip]=rail*(clip?.45:reference[g]);
@@ -241,6 +247,9 @@ class Joints {
 };
 
 inline void test_policy() {
+  if (full_open(0.)!=0 || full_open(.0002)!=.5 || full_open(.0004)!=1 ||
+      full_open(std::nextafter(.0004,0.))!=1 || full_open(.033)!=1)
+    throw std::runtime_error("Invalid full stroke");
   if (tick(1,25e-6)!=1333 || tick(2,25e-6)!=2667 || tick(30,25e-6)!=40000 ||
       tick(141,6.25e-6)!=752000) throw std::runtime_error("Policy frame drift");
 

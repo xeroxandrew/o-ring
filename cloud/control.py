@@ -11,8 +11,8 @@ from cloud import collection, pi05, policy
 from cloud.station_report import _policy, player
 
 
-TRACKER = "soft"
-COMPARISONS = ("hold", "advance", "cubic", "firm")
+TRACKER = collection.TRACKER
+COMPARISONS = ("hold", "advance", "cubic", "firm" if TRACKER == "soft" else "soft")
 
 
 def verified_source(volume, record, plate):
@@ -88,17 +88,6 @@ def tracking(work, rows, labels, result):
     return drive
 
 
-def qualifies(mode, result):
-    if (result["frames"] != collection.STEPS or result["hits"] or result["limited"]
-            or result["min_camera_gap_m"] <= .001 or result["gap_m"] <= 0 or result["overlap_m"] >= 5e-6
-            or not all(result[k] for k in ("engaged", "lifted", "retained", "captured", "cleared", "arrived"))):
-        return False
-    if mode in collection.CONTROLS:
-        return (result["outcome"] == "horizon" and not result["success"] and not result["deposited"]
-                and bool(result["released"]) == (mode == "stay"))
-    return result["outcome"] == "success" and bool(result["deposited"] and result["released"])
-
-
 def evaluate(build, run, plate, record, execute, mark):
     pi05._select_kernels(True)
     mark("control-inputs")
@@ -118,7 +107,7 @@ def evaluate(build, run, plate, record, execute, mark):
                 *([build/"frames"] if not index else []))
         item = collection.check_replay(work, rows)
         measurements = tracking(work, rows, labels, item)
-        item.update(mode=mode, method=method, correct=qualifies(mode, item))
+        item.update(mode=mode, method=method, correct=collection.qualifies(mode, item))
         with (work/"states.csv").open() as fh:
             states = list(csv.reader(fh))
         return item, states, measurements
@@ -130,8 +119,9 @@ def evaluate(build, run, plate, record, execute, mark):
     if trials[0] != trials[len(collection.CASES)]:
         raise ValueError("Reset changed replay")
     results = [trial[0] for trial in trials]
-    legacy = results[len(collection.CASES)+1]
-    if any(legacy[k] != v for k, v in meta["episodes"][0]["replay"].items()):
+    original = meta["protocol"].get("tracker", "hold")
+    prior = results[cases.index(("nominal", original))]
+    if any(prior[k] != v for k, v in meta["episodes"][0]["replay"].items()):
         raise ValueError("Original replay changed")
     with (run/"validation.csv").open("w", newline="") as fh:
         fields = ["mode", "method", "correct", *policy.FIELDS, "min_camera_gap_m", "pair"]
@@ -150,7 +140,7 @@ def evaluate(build, run, plate, record, execute, mark):
     protocol = dict(cases=cases, fixed_kernels=True, xla_flags=pi05.FIXED_KERNELS,
                     source_commit=record["git_commit"], source_video=record["video"]["sha256"],
                     dataset_sha256=summary["dataset"]["sha256"], fps=30, preview=2,
-                    methods=list(COMPARISONS), tracker=TRACKER)
+                    methods=list(COMPARISONS), tracker=TRACKER, original=original)
     collection._dump(run/"summary.json", dict(
         experiment="control", plate=plate, tool="hook", protocol=protocol, results=results,
         mujoco_version=summary["mujoco_version"], timestep_s=results[0]["dt_s"],
