@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from cloud.trials import DUAL_ARM, PEEL, SHALLOW, extraction_cases
+from cloud.trials import DUAL_ARM, PEEL, SHALLOW, TRAY, extraction_cases
 
 
 SOURCES = (
@@ -28,6 +28,7 @@ STATION = (
     "cloud/extraction_report.py", "models/tools/pads.xml", "models/tools/clip.xml",
     "src/simulation/capture.cpp", "src/physics/capture.h", "cloud/capture_report.py",
     "src/physics/peel.h", "cloud/peel_report.py",
+    "src/physics/tray.h", "cloud/tray_report.py",
 )
 
 
@@ -44,7 +45,8 @@ def make_job(volume_name: str, experiment: str):
 
     cores = worker_cores(experiment)
     capture = experiment in DUAL_ARM
-    peel = experiment in PEEL
+    tray = experiment in TRAY
+    peel = experiment in PEEL or tray
     blades = capture or experiment in ("bend", "tolerance", "margin", *SHALLOW)
     extraction = blades or experiment in {"flank", "lift", "replay", "seat", "clasp"}
     if not extraction and experiment not in {"reference", "station", "contact"}:
@@ -287,7 +289,8 @@ def make_job(volume_name: str, experiment: str):
                         "libx264", "-threads", "2", "-crf", "17", "-pix_fmt", "yuv420p",
                         *(["-vf", "tpad=stop_mode=clone:stop=19"] if capture or experiment in SHALLOW else []),
                         "-movflags", "+faststart", build / "views.mp4")
-                preview = "115.ppm" if peel else "29.ppm" if experiment == "station" else "17.ppm"
+                preview = ("200.ppm" if tray else "115.ppm" if peel else
+                           "29.ppm" if experiment == "station" else "17.ppm")
                 execute(*encode, "-i", frames / preview,
                         "-q:v", "2", run / "preview.jpg")
 
@@ -308,7 +311,9 @@ def make_job(volume_name: str, experiment: str):
                     from cloud.contact_report import render_report
                     test_contact(build, run)
                 elif extraction:
-                    if peel:
+                    if tray:
+                        from cloud.tray_report import render_report
+                    elif peel:
                         from cloud.peel_report import render_report
                     elif capture:
                         from cloud.capture_report import render_report

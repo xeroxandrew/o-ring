@@ -23,6 +23,7 @@ cloud/report.py
 cloud/requirements.txt
 cloud/scene.py
 cloud/station_report.py
+cloud/tray_report.py
 cloud/trials.py
 cloud/worker.py
 cloud/yam.py
@@ -50,6 +51,7 @@ src/physics/review.cpp
 src/physics/seams.cpp
 src/physics/shallow.h
 src/physics/squeeze.cpp
+src/physics/tray.h
 src/physics/validation.cpp
 src/rendering/contact.h
 src/robotics/arms.h
@@ -72,3 +74,4 @@ tests/test_peel_report.py
 tests/test_publication.py
 tests/test_report.py
 tests/test_station_report.py
+tests/test_tray_report.py

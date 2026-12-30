@@ -9,14 +9,20 @@ constexpr double radius=.01426, section=.001765, end=1.1;
 constexpr double receiver_spring=58;  // N/m per slide
 constexpr double angle=std::numbers::pi/8;
 constexpr double report_step=25e-6,trace_step=50e-6;
+constexpr double depart=1.35,cross=1.70,arrive=4.0,stop=4.10;
 
 struct Trial {
   std::string plate, experiment, mode;
   int nodes;
   double dt;
+  bool tray() const {
+    return experiment=="tray" || experiment=="traymesh" || experiment=="traytime";
+  }
+  double travel_x() const { return mode=="near"?.025:.050; }
+  double travel_y() const { return mode=="near"?.075:.150; }
   bool staged() const {
     return experiment=="peel" || experiment=="peelmesh" || experiment=="peeltime" ||
-           experiment=="peelseat";
+           experiment=="peelseat" || tray();
   }
   bool peel() const { return staged() || experiment=="peeldrop" || experiment=="peelpad"; }
   bool diagnostic() const {
@@ -96,17 +102,28 @@ struct Script {
   // The left side leads by 1.5 mm. The opposite clip holds the far side
   // in the groove until the coordinated rise catches up to the picker.
   double rise(double t) const { return run.stroke()*ramp(t,.85,1.25); }
+  // Both mounts translate together after the complete peel and hold.
+  // The tips follow the commanded path even if the seal slips out.
+  std::array<double,3> carry(std::array<double,3> p,double t) const {
+    if (run.tray() && t>depart) {
+      const double u=ramp(t,cross,arrive);
+      p[0]+=run.travel_x()*u;
+      p[1]+=run.travel_y()*u;
+      p[2]+=.014*ramp(t,depart,cross);
+    }
+    return p;
+  }
   // ContactDrive tracks the bottom of the left pad and the right midpoint.
   std::array<double,3> picker(double t) const {
     const double depth=descent(t);
     const double second=run.mode=="still"?0:rise(t)-.0015*ramp(t,.85,1.25);
     const double lift=.0015*ramp(t,.48,.60)+(run.peel()?second:.0017*ramp(t,.90,1.));
     const double x=-radius-run.radial()*1e-6*(run.peel()?1:1-ramp(t,.85,.89));
-    return {x,0,center+.00116-.000070-depth+lift+run.shallow()*1e-6};
+    return carry({x,0,center+.00116-.000070-depth+lift+run.shallow()*1e-6},t);
   }
   std::array<double,3> receiver(double t) const {
     if (run.peel())
-      return {radius,0,center+.00116-descent(t)+rise(t)};
+      return carry({radius,0,center+.00116-descent(t)+rise(t)},t);
     const double z=std::lerp(.0031,run.target()*1e-6,ramp(t,.70,.80));
     return {-radius*std::cos(angle),radius*std::sin(angle),
             center+z+.00035*ramp(t,.88,.99)};

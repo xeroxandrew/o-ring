@@ -161,6 +161,21 @@ _PEELSEAT = {
     "name": "YAM peel seating",
     "description": "Compare open and passive jaw descent before peeling at different placements.",
 }
+_TRAY = {
+    **_LINKED,
+    "name": "YAM tray transfer",
+    "description": "Carry the ring over the tray with both clips and hold without releasing.",
+}
+_TRAYMESH = {
+    **_LINKED,
+    "name": "YAM tray transfer mesh refinement",
+    "description": "Check the transfer with a denser and shifted ring mesh.",
+}
+_TRAYTIME = {
+    **_LINKED,
+    "name": "YAM tray transfer timestep refinement",
+    "description": "Check the tray approach at smaller timesteps.",
+}
 _RECORDINGS = {"contact": _CONTACT, "flank": _FLANK, "lift": _LIFT, "replay": _REPLAY,
                "seat": _SEAT, "clasp": _CLASP, "bend": _BEND,
                "tolerance": _TOLERANCE, "margin": _MARGIN,
@@ -168,7 +183,8 @@ _RECORDINGS = {"contact": _CONTACT, "flank": _FLANK, "lift": _LIFT, "replay": _R
                "capture": _CAPTURE, "handoff": _HANDOFF, "timing": _TIMING,
                "finest": _FINEST, "slipout": _SLIPOUT,
                "peel": _PEEL, "peelmesh": _PEELMESH, "peeltime": _PEELTIME,
-               "peeldrop": _PEELDROP, "peelpad": _PEELPAD, "peelseat": _PEELSEAT}
+               "peeldrop": _PEELDROP, "peelpad": _PEELPAD, "peelseat": _PEELSEAT,
+               "tray": _TRAY, "traymesh": _TRAYMESH, "traytime": _TRAYTIME}
 MEMBERS = sorted(_STATION_FILES | _CONTACT_FILES | {"views.mp4", "release.csv"})
 
 

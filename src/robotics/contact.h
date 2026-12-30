@@ -1,6 +1,7 @@
 #pragma once
 #include "arms.h"
 #include <functional>
+#include <memory>
 #include <vector>
 
 namespace oring {
@@ -19,6 +20,9 @@ class ContactDrive {
   std::function<Vec(double)> path, receiver_path;
   std::vector<mjtNum> acceleration, velocity, effort, jacobian;
   static constexpr double radius = .01426, base = .34;
+  static constexpr double carry_start = 1.35;
+  static constexpr double spacing = .001;  // s between inverse kinematics samples
+  std::array<std::vector<Arms::Pose>,2> route;
 
   static double ramp(double t, double a, double b) {
     const double x = std::clamp((t-a)/(b-a), 0., 1.);
@@ -32,7 +36,7 @@ class ContactDrive {
     return {-radius, .00030*ramp(t, .14, .20), level + gap};
   }
 
-  Arms::Pose pose(double t, bool right=false) const {
+  Arms::Pose approach(double t, bool right=false) const {
     if (right && !receiver_path) return arms.goal;
     const auto p = right ? receiver_path(t) : target(t);
     const auto& lever = right ? receiver_offset : offset;
@@ -54,6 +58,96 @@ class ContactDrive {
     return angles;
   }
 
+  // Translate the rigid tool mount from its pose at the end of the peel.
+  // Keep both world rotations fixed as the bases turn. The slides and
+  // blades remain passive. Only the scratch state sees these trial angles.
+  void plan(double end) {
+    if (!path || !receiver_path || !(end>carry_start && std::isfinite(end)))
+      throw std::runtime_error("Invalid carry path");
+    std::unique_ptr<mjData,decltype(&mj_deleteData)> scratch(mj_makeData(m),mj_deleteData);
+    auto* d=scratch.get();
+    if (!d) throw std::runtime_error("Cannot allocate carry state");
+    std::vector<mjtNum> jac(6*m->nv);
+    const int count=static_cast<int>(std::ceil((end-carry_start)/spacing));
+    for (int i=0;i<2;++i) {
+      const auto& side=arms.sides[i];
+      const int body=m->site_bodyid[i?receiver_tip:arms.tip];
+      const auto& motion=i?receiver_path:path;
+      Arms::Pose q=approach(carry_start,i);
+      auto update=[&] {
+        for (int j=0;j<6;++j) d->qpos[m->jnt_qposadr[side.joint[j]]]=q[j];
+        mj_kinematics(m,d);
+      };
+      update();
+      const auto start=motion(carry_start);
+      Vec origin{};
+      mjtNum rotation[4];
+      mju_copy3(origin.data(),d->xpos+3*body);
+      mju_copy4(rotation,d->xquat+4*body);
+      route[i].reserve(count+1);
+      route[i].push_back(q);
+      for (int k=1;k<=count;++k) {
+        const double t=std::min(end,carry_start+k*spacing);
+        const auto p=motion(t);
+        const auto failure=[&](std::string cause) {
+          return std::runtime_error("Carry IK "+cause+" side "+std::to_string(i)+
+                                    " ms "+std::to_string(1000*t));
+        };
+        // The previous knot seeds a local Newton solve on the same branch.
+        for (int iteration=0;;++iteration) {
+          double error[6],inv[4],delta[4];
+          for (int j=0;j<3;++j) error[j]=origin[j]+(p[j]-start[j])-d->xpos[3*body+j];
+          mju_negQuat(inv,d->xquat+4*body);
+          mju_mulQuat(delta,rotation,inv);
+          mju_quat2Vel(error+3,delta,1);
+          const double residual=mju_norm(error,6);
+          if (residual<1e-12) break;
+          if (!std::isfinite(residual) || iteration>=6)
+            throw failure("residual times 1e9 "+std::to_string(1e9*residual));
+          mj_comPos(m,d);
+          mj_jacBody(m,d,jac.data(),jac.data()+3*m->nv,body);
+          double J[36],normal[36],rhs[6],dq[6];
+          for (int r=0;r<6;++r) for (int j=0;j<6;++j)
+            J[6*r+j]=jac[r*m->nv+m->jnt_dofadr[side.joint[j]]];
+          mju_mulMatTMat(normal,J,J,6,6,6);
+          mju_mulMatTVec(rhs,J,error,6,6);
+          if (mju_cholFactor(normal,6,1e-14)!=6) throw failure("singular Jacobian");
+          mju_cholSolve(dq,normal,rhs,6);
+          for (int j=0;j<6;++j) q[j]+=dq[j];
+          update();
+        }
+        for (int j=0;j<6;++j) {
+          const auto* range=m->jnt_range+2*side.joint[j];
+          const double rate=std::abs(q[j]-route[i].back()[j])/spacing;
+          if (!(q[j]>=range[0] && q[j]<=range[1] && rate<=1.5))
+            throw failure("joint "+std::to_string(j+1)+" angle "+std::to_string(q[j])+
+                          " rate "+std::to_string(rate));
+        }
+        route[i].push_back(q);
+      }
+    }
+  }
+
+  // Cubic interpolation keeps the reference velocity continuous across
+  // knots for the acceleration feedforward at the finer physics step.
+  Arms::Pose pose(double t,bool right=false) const {
+    const auto& knots=route[right];
+    if (t<=carry_start || knots.empty()) return approach(t,right);
+    const double x=(t-carry_start)/spacing;
+    const int last=static_cast<int>(knots.size())-1;
+    if (x>=last) return knots.back();
+    const int k=static_cast<int>(x);
+    const double u=x-k,v=1-u;
+    Arms::Pose q;
+    for (int j=0;j<6;++j) {
+      const double a=knots[k][j],b=knots[k+1][j];
+      const double da=k ? .5*(b-knots[k-1][j]) : 0;
+      const double db=k+1<last ? .5*(knots[k+2][j]-a) : 0;
+      q[j]=a+u*(u*(3-2*u)*(b-a)+v*(v*da-u*db));
+    }
+    return q;
+  }
+
   void reset(mjData* d, const Arms::Pose& left, const Arms::Pose& right) {
     for (int i = 0; i < 2; ++i) {
       const auto& side = arms.sides[i];
@@ -72,7 +166,8 @@ class ContactDrive {
  public:
   ContactDrive(const mjModel* model, mjData* d, double top, double degrees, bool miss,
                std::function<Vec(double)> motion = {}, double extension=0,
-               std::function<Vec(double)> receiver = {}, double receiver_degrees=55.)
+               std::function<Vec(double)> receiver = {}, double receiver_degrees=55.,
+               double carry_end=0)
       : arms(model, d), m(model), edge(arms.find(mjOBJ_GEOM, "left_terminal")),
         receiver_tip(receiver ? arms.find(mjOBJ_SITE, "right_tool_tip") : -1),
         pitch(degrees*std::numbers::pi/180), level(top), hold_extension(extension),
@@ -89,6 +184,7 @@ class ContactDrive {
       receiver_offset = receiver_point(d);
       mju_subFrom3(receiver_offset.data(), d->site_xpos + 3*arms.sides[1].site);
     }
+    if (carry_end!=0) plan(carry_end);
     reset(d, pose(0), pose(0,true));
     if (error(d, 0) > 1e-7)
       throw std::runtime_error("Initial tip error in micrometers: " + std::to_string(error(d,0)*1e6));
@@ -172,6 +268,8 @@ class ContactDrive {
       }
     }
   }
+
+  double peak_speed() const { return arms.peak_speed; }
 
   void check(const mjData* d) {
     arms.observe(d);

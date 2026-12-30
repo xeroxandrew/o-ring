@@ -44,10 +44,13 @@ class ContactViews {
   }
 
   void fixture(const mjModel* m, mjData* d, mjrRect rect, const char* title,
-               double z, double span, double azimuth, double elevation) {
+               double z, double span, double azimuth, double elevation,
+               double x=0, double y=0) {
     mjvCamera lens{};
     mjv_defaultCamera(&lens);
     lens.type = mjCAMERA_FREE;
+    lens.lookat[0] = x;
+    lens.lookat[1] = y;
     lens.lookat[2] = z;
     lens.azimuth = azimuth;
     lens.elevation = elevation;
@@ -202,6 +205,35 @@ class ContactViews {
     metric(2, "Ring above plate", std::floor(clear_fraction*1000)/10, "%");
     metric(3, "Lowest point vs plate", minimum_gap*1000, "mm");
     write(output);
+  }
+
+  void save_tray(const mjModel* m, mjData* d, const std::filesystem::path& file,
+                 const std::string& plate, double t, double left, double right,
+                 double above_rim, double inside, bool valid) {
+    // Follow the actual ring even if a clip loses its grip. Keep a fixed
+    // overhead view of the whole route so translation remains visible.
+    if (m->nflex!=1 || m->flex_vertnum[0]<3) throw std::runtime_error("Missing tray ring");
+    const int n=m->flex_vertnum[0];
+    std::array<double,3> center{};
+    for (int i=0;i<n;++i)
+      for (int j=0;j<3;++j) center[j]+=d->flexvert_xpos[3*i+j]/n;
+    const auto [x,y,z]=center;
+    const double lift=std::clamp(z-.008,0.,.024);
+    mjr_rectangle({0,0,width,height}, .04f, .09f, .12f, 1);
+    fixture(m,d,macro,"Ring and clips",z+.003-.4*lift,.046+1.5*lift,120,-30,x,y);
+    fixture(m,d,{864,578,400,225},"Side profile",z+.002-.3*lift,.038,90,-12,x,y);
+    fixture(m,d,{864,343,400,225},"Plate to tray",.012,.250,147,-89,.065,.110);
+    view(m,d,{864,108,400,225},"overview","Station");
+
+    const char* phase=t<.35?"INSERT":t<.48?"SEAT":std::min(left,right)<=1e-7?"GRIP LOST":
+                      t<.60?"FIRST LIFT":t<.85?"PICKER HOLD":t<1.25?"PEEL":t<1.35?"HOLD":
+                      above_rim<=0?"BELOW RIM":inside<0?"ABOVE RIM":"OVER TRAY";
+    header("Tray transfer  /  Plate "+plate,t,valid?phase:"INVALID",!valid);
+    metric(0,"Picker normal",left*1000,"mN");
+    metric(1,"Receiver normal",right*1000,"mN");
+    metric(2,"Ring bottom vs rim",above_rim*1000,"mm");
+    metric(3,"Inside tray (XY)",inside*1000,"mm");
+    write(file);
   }
 
   void save_release(const mjModel* m, mjData* d, const std::filesystem::path& output,
