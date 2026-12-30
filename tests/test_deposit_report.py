@@ -33,7 +33,7 @@ class DepositReportTests(unittest.TestCase):
                 -1 if closed else 4112, -1 if closed else 4180, 0 if closed else .645,
                 0 if closed else 2e-6, 4e-6, .009, -.011 if closed else .01, .00012,
                 0 if closed else .00981, .012 if withdraw else 0, .031, 128, 0, 1, 0,
-                int(not closed), int(withdraw), 15e-6, .002, "none", 0, 1,
+                int(not closed), int(withdraw), 15e-6, .002, -1 if closed else 4111, 0, -1, "none", 0, 1,
                 "held" if closed else "deposited" if withdraw else "blocked"])
 
     def trace(self, count=4701, bad=None):
@@ -65,7 +65,7 @@ class DepositReportTests(unittest.TestCase):
         self.assertIn("<td>4112</td><td>4180</td><td>645</td><td>2</td>", html)
         self.assertIn("<td>9</td><td>10</td><td>0.12</td><td>9.81</td>", html)
         self.assertIn("<td>12</td><td>31</td><td>Yes</td><td>128</td><td>0</td><td>Yes</td>", html)
-        self.assertIn("closed</th><td>96</td><td>25</td><td>Yes</td><td>—</td><td>—</td><td>—</td>", html)
+        self.assertIn("closed</th><td>96</td><td>25</td><td>Yes</td><td>—</td><td>0</td><td>—</td>", html)
         self.assertIn("<td>held</td>", html)
         self.assertIn("<td>blocked</td>", html)
         self.assertEqual(html.count("<svg"), 6)

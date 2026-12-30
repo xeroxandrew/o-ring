@@ -264,8 +264,8 @@ class ContactViews {
     tray_views(m,d,t,true);
     const bool inspecting=t>=4.60-1e-9;
     const char* phase=t<=4.10+1e-9?tray_phase(t,left,right,above_rim,inside):
-                      t<4.40?"LOWER":!released?(t<4.404?"OPENING":"AWAIT RELEASE"):
-                      inside<0?"OUTSIDE TRAY":t<4.45?"UNLOADED":inspecting?"INSPECT":"WITHDRAW";
+                      t<4.40?"LOWER":!released?(t<4.401?"OPENING":"AWAIT RELEASE"):
+                      inside<0?"OUTSIDE TRAY":t<4.44?"UNLOADED":inspecting?"INSPECT":"WITHDRAW";
     header("Tray release  /  Plate "+plate,t,valid?phase:"INVALID",!valid);
     metric(0,"Picker normal",left*1000,"mN");
     metric(1,"Receiver normal",right*1000,"mN");

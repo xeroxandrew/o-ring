@@ -33,6 +33,12 @@ inline double segment(double x,double z,double u,double v) {
 
 struct Groove {
   double floor,top,inner;
+  double half_x=.030,half_y=.023;
+  // Each wall plane encloses a prism on the plate only. Use a
+  // separating axis when the complete tool part is past its edge.
+  double outside(double x,double y,double dx,double dy) const {
+    return std::max(std::abs(x)-dx-half_x,std::abs(y)-dy-half_y);
+  }
   // The outer solid is the union of the 128 outward half-spaces
   // truncated at the plate top. Match the corner split in fixture.cpp.
   struct Face { double x,y,offset; };
@@ -98,7 +104,9 @@ struct Sweep {
   Point prev_a{},prev_b{};
   double previous=std::numeric_limits<double>::infinity();
   double update(const Groove& plate,Point a,Point b) {
-    const double gap=plate.distance(a,b)-radius;
+    const double away=plate.outside((a[0]+b[0])/2,(a[1]+b[1])/2,
+                                    std::abs(a[0]-b[0])/2,std::abs(a[1]-b[1])/2);
+    const double gap=(away>radius+.001?away:std::max(away,plate.distance(a,b)))-radius;
     const double travel=std::max(move(a,prev_a),move(b,prev_b));
     prev_a=a; prev_b=b;
     return swept(previous,gap,travel);
@@ -121,6 +129,8 @@ struct Box {
       travel=std::max(travel,move(corners[i],q));
       corners[i]=q;
     }
+    const double away=plate.outside(p[0],p[1],extent[0],extent[1]);
+    if (away>.001) return swept(previous,away,travel);
     const double bottom=p[2]-extent[2];
     double gap=bottom-plate.floor;
     // The upright bounding box cheaply excludes distant planes. For a
@@ -144,7 +154,7 @@ struct Box {
     const double r=std::hypot(x,y);
     if (r>0) test(-x/r,-y/r,-plate.inner);
     else gap=std::min(gap,edge(-plate.inner,bottom-plate.top));
-    return swept(previous,gap,travel);
+    return swept(previous,std::max(away,gap),travel);
   }
 };
 }  // namespace clearance
@@ -166,7 +176,8 @@ struct Clearance {
     if (body<0 || terminal<0 || island<0 || floor<0 || site<0)
       throw std::runtime_error("Missing tool or plate geometry");
     plate={m->geom_pos[3*floor+2]+m->geom_size[3*floor+2],
-           m->geom_pos[3*island+2]+m->geom_size[3*island+1],m->geom_size[3*island]};
+           m->geom_pos[3*island+2]+m->geom_size[3*island+1],m->geom_size[3*island],
+           m->geom_size[3*floor],m->geom_size[3*floor+1]};
     // The probe site marks its distal cap. A clip's site stays fixed at
     // the jaw midpoint, so measure the moving terminal sphere directly.
     tip_geom=m->geom_type[terminal]==mjGEOM_SPHERE ? terminal : -1;
@@ -256,5 +267,11 @@ inline void test_clearance() {
   check(Box{0}.update(plate,outer,aligned,blade),.00005);
   const mjtNum low[]{.014,0,plate.floor+blade[2]-.00001};
   check(Box{0}.update(plate,low,identity,blade),-.00001);
+  const Point tray{.014,.15,.006};
+  check(Sweep{-1,.00007,0}.update(plate,tray,tray),.15-.023-.00007);
+  check(Box{0}.update(plate,tray.data(),identity,blade),.15-.023-.00036);
+  const Point crossing{.014,.022,.006};
+  if (Sweep{-1,.00007,0}.update(plate,crossing,tray)>=0)
+    throw std::runtime_error("Missed plate edge");
 }
 }  // namespace oring::extraction

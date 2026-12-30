@@ -10,7 +10,7 @@ constexpr double receiver_spring=58;  // N/m per slide
 constexpr double angle=std::numbers::pi/8;
 constexpr double report_step=25e-6,trace_step=50e-6;
 constexpr double depart=1.35,cross=1.70,arrive=4.0,stop=4.10;
-constexpr double open_at=4.40,retract=4.45,park=4.60,inspect=4.60,finish=4.70;
+constexpr double open_at=4.40,retract=4.44,park=4.60,inspect=4.60,finish=4.70;
 
 struct Trial {
   std::string plate, experiment, mode;
@@ -150,7 +150,7 @@ struct Script {
   // External opening forces in N. Zero drive leaves passive spring closure.
   double opening(double t,bool right) const {
     if (run.deposit() && t>=open_at && run.mode!="closed")
-      return 51*.000370*ramp(t,open_at,open_at+.004);
+      return 51*.000380*ramp(t,open_at,open_at+.0008);
     // At equilibrium 14.28 mN opens each slide by 280 um. The same
     // command runs on all four slides, independent of placement error.
     if (run.staged() && run.mode!="passive")

@@ -15,7 +15,7 @@ TRACE = ("time_s,left_outer_n,left_inner_n,right_outer_n,right_inner_n,bottom_m,
 CHECKS = ("plate,tool,experiment,case,nodes,dt_s,landing_dt_s,base_tau_us,arrived,release_ms,"
           "impact_ms,impact_m_s,tray_overlap_m,overlap_m,inside_m,below_m,speed_m_s,support_n,"
           "withdraw_m,clearance_m,initial_hits,final_hits,empty,regrip,settled,withdrawn,tracking_m,"
-          "strain,other_geom,faults,valid,outcome").split(",")
+          "strain,unloaded_ms,reload_n,reload_ms,other_geom,faults,valid,outcome").split(",")
 _FLAGS = ("arrived", "empty", "regrip", "settled", "withdrawn")
 _OUTCOMES = ("invalid", "held", "lost", "moving", "occupied", "blocked", "deposited")
 
@@ -50,7 +50,7 @@ def _trials(path, plate, experiment, duration):
             raise ValueError("Invalid landing settings")
         _hits(values["initial_hits"])
         _hits(values["final_hits"])
-        for field in ("release_ms", "impact_ms"):
+        for field in ("unloaded_ms", "reload_ms", "release_ms", "impact_ms"):
             if values[field] == -1:
                 values[field] = "—"
             elif not 0 <= values[field] <= duration * 1000 + 1e-8:
@@ -108,7 +108,8 @@ def render_report(run: Path, tag: str) -> Path:
         raise ValueError("Inconsistent deposit summary")
     plots, overview = _plots(run / "trajectory.csv", duration, spacing)
     release = _table(trials, "Release and impact", {
-        "arrived": "Arrived", "release_ms": "Release<br>ms", "impact_ms": "Impact<br>ms",
+        "arrived": "Arrived", "unloaded_ms": "Unloaded<br>ms", "reload_n": "Reload<br>mN",
+        "reload_ms": "Peak reload<br>ms", "release_ms": "Separated<br>ms", "impact_ms": "Impact<br>ms",
         "impact_mm_s": "Impact speed<br>mm/s", "tray_overlap_m": "Tray overlap<br>µm",
         "regrip": "Regrip", "outcome": "Outcome"})
     landing = _table(trials, "Ring position and support", {
@@ -142,7 +143,7 @@ def render_report(run: Path, tag: str) -> Path:
 <b class="{status}">Numerical checks · {status}</b>
 <b class="{qualified}">Qualification · {qualified}</b>{comparison}</div>
 <p>The nominal script lowers the clips by 19.5 mm, opens them at 4400 ms and withdraws
-both tools from 4450 to 4600 ms.
+both tools from 4440 to 4600 ms.
 {variants[experiment]}</p>
 <p>Recorded case · {case} · {nodes} nodes · {dt*1e6:g} µs steps · {recorded["landing_us"]:g} µs landing steps
 · Reset replay {replay}</p>
@@ -150,7 +151,9 @@ both tools from 4450 to 4600 ms.
 <main><div>{player(run.name, tag)}</div><div>{plots}</div></main>
 <p>The landing plots start at 4100 ms. The video, overview plots and table times
 start at reset. The plots sample every 1 ms. The tables use every simulation step.</p>
-<p>Impact speed measures downward center of mass velocity at first contact with the tray base.
+<p>Unloaded is the first simultaneous loss of load. Reload gives the largest later pad force.
+Separation requires both zero load and no overlap at every pad. Any subsequent contact fails the trial.
+Impact speed measures downward center of mass velocity at first contact with the tray base.
 A dash means the event did not occur.</p>
 {release}{landing}
 <h2>Grip and groove occupancy from reset</h2>

@@ -7,7 +7,7 @@ constexpr double weight=.00981, base_tau_us=13;
 constexpr auto header="plate,tool,experiment,case,nodes,dt_s,landing_dt_s,base_tau_us,arrived,"
     "release_ms,impact_ms,impact_m_s,tray_overlap_m,overlap_m,inside_m,below_m,speed_m_s,"
     "support_n,withdraw_m,clearance_m,initial_hits,final_hits,empty,regrip,settled,withdrawn,"
-    "tracking_m,strain,other_geom,faults,valid,outcome";
+    "tracking_m,strain,unloaded_ms,reload_n,reload_ms,other_geom,faults,valid,outcome";
 constexpr auto trace_header="time_s,left_outer_n,left_inner_n,right_outer_n,right_inner_n,"
     "bottom_m,top_m,tray_up_n,speed_m_s,left_z_m,right_z_m,inside_m,groove_hits,overlap_m\n";
 
@@ -114,6 +114,7 @@ struct Inspection {
 };
 
 struct Drop {
+  double unloaded=-1,reload=0,reload_ms=-1;
   double release=-1,impact=-1,down=0,overlap=0,inside=1,below=1,speed=0;
   double support=0,withdraw=1,clearance=1;
   int initial=-1,last=-1;
@@ -148,9 +149,16 @@ struct Check : Drop {
     if (t<stop-1e-9) return;
     if (std::abs(t-open_at)<1e-9) { left=lz; right=rz; }
     inside=std::min(inside,p.inside);
-    const bool free=std::max({l.tip,l.heel,r.tip,r.heel})<=loaded;
-    if (free && release<0) release=t*1000;
-    if (!free && release>=0) regrip=true;
+    // A damped contact can briefly carry zero force while surfaces
+    // still overlap. Record the entire transient, including any return
+    // of load before separation. Reject even unloaded contact after it.
+    const double force=std::max({l.tip,l.heel,r.tip,r.heel});
+    const double depth=std::max({l.tip_overlap,l.heel_overlap,r.tip_overlap,r.heel_overlap});
+    if (force<=loaded && unloaded<0) unloaded=t*1000;
+    if (unloaded>=0 && force>loaded && force>reload) { reload=force; reload_ms=t*1000; }
+    if (force<=loaded && depth<=0) {
+      if (release<0) release=t*1000;
+    } else if (release>=0) regrip=true;
     if (t<inspect-1e-9) return;
     ++samples;
     empty&=scan.clear && !scan.hits;
@@ -172,7 +180,8 @@ struct Check : Drop {
      <<','<<down<<','<<overlap<<','<<r.overlap<<','<<inside<<','<<below<<','<<speed<<','
      <<support<<','<<withdraw<<','<<clearance<<','<<initial<<','<<last<<','<<empty<<','
      <<regrip<<','<<settled()<<','<<withdrawn()<<','<<r.tracking<<','<<r.strain<<','
-     <<carry.other<<','<<r.faults<<','<<(!r.faults)<<','<<outcome(r.faults)<<'\n';
+     <<unloaded<<','<<reload<<','<<reload_ms<<','<<carry.other<<','<<r.faults<<','
+     <<(!r.faults)<<','<<outcome(r.faults)<<'\n';
     return o.str();
   }
 };
@@ -189,7 +198,7 @@ inline std::set<peel::Key> cases(const std::string& experiment) {
 
 inline double change(const Drop& a,const Drop& b) {
   if (a.outcome(0)!="deposited" || b.outcome(0)!="deposited") return INFINITY;
-  return std::max({std::abs(a.release-b.release)/4.,
+  return std::max({std::abs(a.release-b.release)/.8,
       std::abs((a.impact-a.release)/(b.impact-b.release)-1),std::abs(a.down/b.down-1),
       std::abs(a.inside/b.inside-1),std::abs(a.below/b.below-1),
       std::abs(a.withdraw/b.withdraw-1),std::abs(a.clearance/b.clearance-1),
@@ -214,7 +223,10 @@ inline void review(std::istream& in,const std::filesystem::path& dir) {
     if (!(is>>t.plate>>tool>>t.experiment>>t.mode>>t.nodes>>t.dt>>step>>tau>>c.arrived>>c.release
           >>c.impact>>c.down>>c.overlap>>peak>>c.inside>>c.below>>c.speed>>c.support>>c.withdraw
           >>c.clearance>>c.initial>>c.last>>c.empty>>c.regrip>>settled>>withdrawn>>tracking
-          >>strain>>other>>faults>>valid>>result) || is>>extra || tool!="hook" ||
+          >>strain>>c.unloaded>>c.reload>>c.reload_ms>>other>>faults>>valid>>result) ||
+        is>>extra || tool!="hook" || (c.release>=0 && (c.unloaded<0 || c.release<c.unloaded)) ||
+        (c.reload>0 && (c.reload_ms<c.unloaded || c.unloaded<0)) ||
+        (!c.regrip && c.reload_ms>=0 && c.release>=0 && c.reload_ms>=c.release) ||
         (t.plate!="A" && t.plate!="B") || step!=landing_step(t) || tau!=base_tau_us ||
         valid!=!faults || settled!=c.settled() || withdrawn!=c.withdrawn() ||
         result!=c.outcome(faults) || c.overlap>peak || c.overlap<0 || c.initial!=128 ||
@@ -267,6 +279,23 @@ inline void review(std::istream& in,const std::filesystem::path& dir) {
 }
 
 inline void test() {
+  Check check;
+  Load contact;
+  contact.tip_overlap=1e-8;
+  const Inspection none(nullptr,0,.0053);
+  auto observe=[&](double t) {
+    check.sample(t,contact,Load{},tray::Position{},Motion{},Reaction{},.017,0,0,none);
+  };
+  observe(4.401);
+  contact.tip=.0003;
+  observe(4.402);
+  contact={};
+  observe(4.403);
+  if (check.release<4402.9 || check.regrip || check.reload!=.0003 || check.unloaded>4401.1)
+    throw std::runtime_error("Missed force transient");
+  contact.heel_overlap=1e-9;
+  observe(4.404);
+  if (!check.regrip) throw std::runtime_error("Missed pad recontact");
   std::array<mjtNum,96*3> v{};
   for (int i=0;i<96;++i) {
     const double a=i*std::numbers::pi/48;
