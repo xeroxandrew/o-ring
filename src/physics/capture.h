@@ -13,7 +13,7 @@ constexpr double report_step=25e-6,trace_step=50e-6;
 constexpr double depart=1.35,cross=1.70,arrive=4.0,stop=4.10;
 constexpr double open_at=4.40,retract=4.44,park=4.60,inspect=4.60,finish=4.70;
 constexpr double opening_ramp=.0004;
-constexpr double retry_at=open_at+1./30, retry_retract=4.500;
+constexpr double retry_at=open_at+1./30;
 
 // Use the same placement for the scripted joint targets and the replay reset.
 struct Placement {
@@ -164,12 +164,10 @@ struct Script {
       p[2]+=.014*ramp(t,depart,cross);
       if (run.deposit()) {
         p[2]-=.0195*ramp(t,stop,open_at);
-        if (run.mode=="retry") {
-          // Keep arm targets identical through frame 135. With three samples
-          // of preview the first distinct arm reference then falls in 133.
-          // Skip the insertion profile's initial 5 ms pause for withdrawal.
-          p[2]+=.012*insertion_fraction(t-retry_retract+.005,park-retry_retract+.005);
-        } else if (!run.closed() && run.mode!="stay") p[2]+=.012*ramp(t,retract,park);
+        // The missed and retried branches share the full arm trajectory.
+        // Only the opening command changes. A missed release carries the
+        // loaded ring back up over the tray and cannot earn a deposit.
+        if (run.mode!="closed" && run.mode!="stay") p[2]+=.012*ramp(t,retract,park);
       }
     }
     return p;

@@ -99,6 +99,9 @@ def recovery_pair(root, cases):
     x, y = (c._read(p/"transitions.csv") for p in (a, b))
     if any(x[i][k] != y[i][k] for k in x[i] if not k.startswith("next_")):
         raise ValueError("Mismatched intervention")
+    for left, right in zip(x, y, strict=True):
+        if any(left[f"command_{k}"] != right[f"command_{k}"] for k in range(14) if k%7 != 6):
+            raise ValueError("Retry changed the arm trajectory")
     # The clip uses the next target. With a three-target arm preview,
     # an early withdrawal could also have affected the observed prefix.
     left, right = ((p.parent/"replay"/"states.csv").read_bytes().splitlines(keepends=True) for p in (a, b))

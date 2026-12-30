@@ -234,7 +234,7 @@ inline void test_pilot() {
   const double correction=open_at+(boundary(133,retry.run)-boundary(132,retry.run))*dt;
   if (!(correction<retry_at && correction+dt>retry_at && finish-inspect>=.100-1e-12))
     throw std::runtime_error("Incorrect retry clock");
-  for (int f=0;f<=135;++f) {
+  for (int f=0;f<=count;++f) {
     const double t=f<opening?boundary(f,retry.run)*report_step:
         open_at+(boundary(f,retry.run)-boundary(opening,retry.run))*dt;
     if (missed.picker(t)!=retry.picker(t) || missed.receiver(t)!=retry.receiver(t))
@@ -250,7 +250,7 @@ inline void test_pilot() {
   }
   for (auto tool:{&Script::picker,&Script::receiver}) {
     const auto start=(missed.*tool)(open_at);
-    if ((missed.*tool)(finish)!=start ||
+    if ((missed.*tool)(finish)!=(retry.*tool)(finish) ||
         std::abs((retry.*tool)(inspect)[2]-start[2]-.012)>1e-12 ||
         (retry.*tool)(finish)!=(retry.*tool)(inspect))
       throw std::runtime_error("Incomplete retry withdrawal");
