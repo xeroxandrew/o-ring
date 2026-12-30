@@ -6,7 +6,7 @@ import struct
 import unittest
 from unittest.mock import patch
 
-from cloud import artifacts, compare, pi05, policy, repeat
+from cloud import artifacts, compare, pi05, policy
 
 
 def sign(row):
@@ -16,7 +16,7 @@ def sign(row):
 
 def summary(nonce):
     protocol = dict(weights=pi05.REVISION, openpi=pi05.OPENPI, prompts=policy.PROMPTS.copy(),
-                    compiler_flag=repeat.FLAG, worker_nonce=nonce*32, denoising_steps=10,
+                    compiler_flag=pi05.FIXED_KERNELS, worker_nonce=nonce*32, denoising_steps=10,
                     cases=policy.CASES["pi05repeat"], plates=list("AAAABBBB"), first_command_only=True,
                     first_substeps=[1, 16]*4, camera_stop_m=[None, .001]*4)
     results = []

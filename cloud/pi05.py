@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 
 
 MODEL = "robocurve/pi0.5-yam"
@@ -15,6 +16,19 @@ STATS_SHA256 = "16daf28cec63d4829f01d7858bfed079ad18e183ce826a268f66c6669f323863
 INVENTORY_SHA256 = "fb287aa0c633b3b805e61fd0899c04ef507186f405490084bdc564e35643c230"
 CAMERAS = ("base_0_rgb", "left_wrist_0_rgb", "right_wrist_0_rgb")
 VIEWS = ("overhead", "left", "right")
+FIXED_KERNELS = "--xla_gpu_autotune_level=0"
+
+
+def _select_kernels(fixed):
+    # XLA reads these process-wide settings on initialization. Never claim a
+    # matched control when the host has already chosen an autotuning level.
+    flags = os.environ.get("XLA_FLAGS", "")
+    if "xla_gpu_autotune_level" in flags:
+        raise ValueError("Expected the original compiler settings")
+    if fixed:
+        if "jax" in sys.modules:
+            raise RuntimeError("Select kernels before importing JAX")
+        os.environ["XLA_FLAGS"] = (flags+" "+FIXED_KERNELS).strip()
 
 
 def configure(image):
@@ -148,8 +162,9 @@ def _traced_policy(policy, trace):
 
 
 class Yam:
-    def __init__(self, cache: Path, stage=lambda name: None):
+    def __init__(self, cache: Path, stage=lambda name: None, *, fixed_kernels=False):
         stage("pi05-import")
+        _select_kernels(fixed_kernels)
         import jax
         from openpi import transforms
         from openpi.models import model, pi0_config, tokenizer

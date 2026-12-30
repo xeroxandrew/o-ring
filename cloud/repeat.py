@@ -1,7 +1,6 @@
 """First prediction on native resets. Keep the two JAX runtimes separate."""
 import contextlib
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -10,7 +9,6 @@ import time
 from cloud.pi05 import Yam, _digest
 from cloud.policy import CASES, PIXELS, PROMPTS, _receive
 
-FLAG = "--xla_gpu_autotune_level=0"
 CACHE = Path("/artifacts/checkpoints")
 
 
@@ -20,12 +18,14 @@ def predict(model, seed, images, state):
         raise ValueError("Unexpected seed")
     model.reset(seed)
     hashes = {}
-    actions = model.infer(images, state.copy(), PROMPTS["ring"], trace=hashes)
+    model.infer(images, state.copy(), PROMPTS["ring"], trace=hashes)
     model.reset(seed)
     started = time.perf_counter()
     plain = model.infer(images, state.copy(), PROMPTS["ring"])
     elapsed = time.perf_counter()-started
-    return dict(hashes=hashes, actions=actions.tolist(), repeat_equal=_digest(plain)==hashes["targets"],
+    if _digest(plain) != hashes["targets"]:
+        raise ValueError("Tracing changed the first prediction")
+    return dict(hashes=hashes, actions=plain.tolist(), repeat_equal=True,
                 warm_ms=elapsed*1000)
 
 
@@ -35,7 +35,7 @@ def serve():
 
     output = sys.stdout
     with contextlib.redirect_stdout(sys.stderr):
-        model = Yam(CACHE)
+        model = Yam(CACHE, fixed_kernels=True)
         stream = sys.stdin.buffer
         for _ in CASES["pi05repeat"]:
             seed = _receive(stream, 1)[0]
@@ -81,11 +81,7 @@ class Batch:
 
     @contextlib.contextmanager
     def sample(self):
-        flags = os.environ.get("XLA_FLAGS", "")
-        if "xla_gpu_autotune_level" in flags:
-            raise ValueError("Expected the original compiler settings")
-        env = dict(os.environ, XLA_FLAGS=(flags+" "+FLAG).strip())
-        with subprocess.Popen([sys.executable, "-B", "-m", "cloud.repeat"], env=env,
+        with subprocess.Popen([sys.executable, "-B", "-m", "cloud.repeat"],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
             self.child = child
             try:

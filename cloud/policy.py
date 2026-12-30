@@ -213,7 +213,7 @@ def impact_check(work, item, layout):
     return trace
 
 
-def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
+def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None, *, fixed_kernels=False):
     started = time.monotonic()
     from cloud.scene import make_station
     from cloud.pi05 import OPENPI, REVISION
@@ -236,16 +236,18 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
             protocol.update(right_focal_scale=[1, .75, .75, 1], camera_stop_m=[None, None, .001, .001],
                             first_substeps=[1, 1, 1, 16])
     elif experiment not in ("interface", "stockcheck"):
-        from cloud.pi05 import Yam
+        from cloud.pi05 import FIXED_KERNELS, Yam
         cache = Path("/artifacts/checkpoints")
         if experiment == "pi05repeat":
-            from cloud.repeat import Batch, FLAG, Probe
+            from cloud.repeat import Batch, Probe
             batch = Batch()
             plates = [plate]*4 + ["B" if plate=="A" else "A"]*4
-            protocol.update(compiler_flag=FLAG, worker_nonce=os.urandom(16).hex(), plates=plates,
+            protocol.update(compiler_flag=FIXED_KERNELS, worker_nonce=os.urandom(16).hex(), plates=plates,
+                            applied_call="plain",
                             first_command_only=True, first_substeps=[1,16]*4, camera_stop_m=[None,.001]*4)
         else:
-            model = Yam(cache, stage=mark)
+            model = Yam(cache, stage=mark, fixed_kernels=fixed_kernels)
+            protocol["compiler_flag"] = FIXED_KERNELS if fixed_kernels else None
             volume.commit()
         protocol.update(weights=REVISION, openpi=OPENPI, prompts=PROMPTS, denoising_steps=10)
         if experiment == "pi05refined":

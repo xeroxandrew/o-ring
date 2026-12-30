@@ -129,7 +129,8 @@ def make_job(volume_name: str, experiment: str):
         retries=0,
         scaledown_window=2,
     )
-    def run_job(artifact_id: str, commit: str, plate: str, tool: str, video_draft=None, replay=None) -> dict:
+    def run_job(artifact_id: str, commit: str, plate: str, tool: str, video_draft=None, replay=None,
+                fixed_kernels=False) -> dict:
         import hashlib
         import json
         import re
@@ -146,6 +147,8 @@ def make_job(volume_name: str, experiment: str):
             ):
                 raise ValueError
             if station and not VIDEO_TAG.fullmatch(video_draft or ""):
+                raise ValueError
+            if fixed_kernels and experiment not in ("pi05ring", "pi05refined"):
                 raise ValueError
             if extraction and (plate not in ("A", "B") or tool not in ("hook", "probe")
                                or ((blades or experiment in ("flank", "seat", "clasp")) and tool != "hook")
@@ -339,7 +342,8 @@ def make_job(volume_name: str, experiment: str):
                         nonlocal stage
                         stage = label
 
-                    evaluate(build, run, plate, experiment, execute, mark, volume, replay)
+                    evaluate(build, run, plate, experiment, execute, mark, volume, replay,
+                             fixed_kernels=fixed_kernels)
                 elif contact:
                     from cloud.contact_report import render_report
                     test_contact(build, run)

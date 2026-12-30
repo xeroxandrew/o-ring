@@ -9,7 +9,7 @@ import re
 import struct
 import sys
 
-from cloud import artifacts, launch, pi05, policy, repeat
+from cloud import artifacts, launch, pi05, policy
 
 
 MODES = ("default", "fixed")
@@ -45,7 +45,7 @@ def _index(summary):
     if (summary["experiment"] != "pi05repeat" or summary["replay_identical"] is not True
             or p["weights"] != pi05.REVISION or p["openpi"] != pi05.OPENPI
             or p["prompts"] != policy.PROMPTS or p["denoising_steps"] != 10
-            or p["compiler_flag"] != repeat.FLAG or not re.fullmatch("[0-9a-f]{32}", p["worker_nonce"])
+            or p["compiler_flag"] != pi05.FIXED_KERNELS or not re.fullmatch("[0-9a-f]{32}", p["worker_nonce"])
             or p["first_command_only"] is not True or len(p["cases"]) != len(CASES)
             or len(summary["results"]) != len(CASES)):
         raise ValueError("Wrong comparison protocol")

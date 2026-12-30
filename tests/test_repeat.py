@@ -1,10 +1,13 @@
 import io
 import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from cloud import pi05, policy, repeat, worker
+from cloud import launch, pi05, policy, repeat, worker
 
 
 class RepeatTests(unittest.TestCase):
@@ -47,24 +50,43 @@ class RepeatTests(unittest.TestCase):
             return Mock()
         model.infer.side_effect = predict
         with patch("cloud.repeat._digest", return_value="other"):
-            result = repeat.predict(model, 1, [], Mock())
-        self.assertFalse(result["repeat_equal"])
+            with self.assertRaisesRegex(ValueError, "Tracing changed"):
+                repeat.predict(model, 1, [], Mock())
         self.assertEqual([c.args for c in model.reset.call_args_list], [(1,), (1,)])
         with self.assertRaises(ValueError):
             repeat.predict(model, 2, [], Mock())
 
-    def test_compiler_flag_is_child_only(self):
+    def test_compiler_flag_precedes_jax_import(self):
+        with patch.dict(os.environ, XLA_FLAGS="--untouched"):
+            pi05._select_kernels(False)
+            self.assertEqual(os.environ["XLA_FLAGS"], "--untouched")
+            with patch.dict(sys.modules, jax=Mock()):
+                with self.assertRaisesRegex(RuntimeError, "before importing"):
+                    pi05._select_kernels(True)
+            pi05._select_kernels(True)
+            self.assertEqual(os.environ["XLA_FLAGS"], "--untouched "+pi05.FIXED_KERNELS)
+            for fixed in (True, False):
+                with self.assertRaisesRegex(ValueError, "original"):
+                    pi05._select_kernels(fixed)
+
+    def test_ring_options_reach_the_regular_adapter(self):
+        for name in ("pi05ring", "pi05refined"):
+            for fixed in (True, False):
+                with TemporaryDirectory() as work, patch("cloud.pi05.Yam", side_effect=StopIteration) as yam:
+                    with self.assertRaises(StopIteration):
+                        policy.evaluate(Path(work), Path(work), "B", name, Mock(), Mock(), Mock(),
+                                        fixed_kernels=fixed)
+                    self.assertIs(yam.call_args.kwargs["fixed_kernels"], fixed)
+        with self.assertRaisesRegex(launch.Blocked, "fixed-kernels"):
+            launch.launch({"phase":"policy"}, "pi05repeat", "A", "hook", fixed_kernels=True)
+
+    def test_reject_an_incomplete_matrix(self):
         child = Mock(stdin=io.BytesIO())
         child.wait.return_value = 0
         child.poll.return_value = 0
-        with patch.dict(os.environ, XLA_FLAGS="--untouched"), patch("subprocess.Popen") as start:
+        with patch("subprocess.Popen") as start:
             start.return_value.__enter__.return_value = child
             batch = repeat.Batch()
             with self.assertRaisesRegex(ValueError, "Incomplete"):
                 with batch.sample():
-                    self.assertEqual(os.environ["XLA_FLAGS"], "--untouched")
-                    self.assertEqual(start.call_args.kwargs["env"]["XLA_FLAGS"], "--untouched "+repeat.FLAG)
-        with patch.dict(os.environ, XLA_FLAGS=repeat.FLAG):
-            with self.assertRaisesRegex(ValueError, "original"):
-                with repeat.Batch().sample():
-                    self.fail("Expected a fresh configuration")
+                    self.assertIs(batch.child, child)

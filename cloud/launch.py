@@ -191,12 +191,14 @@ def reconcile():
     print(f"Workspace metered {total:.8f}, items {items:.8f}, billed {billed:.8f}. Provider readings may lag.")
 
 
-def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None):
+def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *, fixed_kernels=False):
     from cloud.worker import make_job
 
     phase = PHASE.get(experiment)
     if not phase or cfg.get("phase", "reference") != phase:
         raise Blocked("Experiment differs from the approved allocation.")
+    if fixed_kernels and experiment not in ("pi05ring", "pi05refined"):
+        raise Blocked("Only pi05ring and pi05refined accept --fixed-kernels.")
     if (experiment in ("guardcheck", "impact", "focus")) != (replay_from is not None):
         raise Blocked("Only guardcheck, impact and focus require --replay-from with a ring recording.")
     replay = None
@@ -257,6 +259,8 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None):
         try:
             with app.run():
                 kwargs = {"replay": replay} if replay is not None else {}
+                if fixed_kernels:
+                    kwargs["fixed_kernels"] = True
                 result = job.remote(key, commit, plate, tool, video_draft, **kwargs)
             if "failure" in result:
                 record("failed", artifact_id=key, stage=result["failure"])
@@ -347,6 +351,7 @@ def main():
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")
     run.add_argument("--replay-from", metavar="ID", help="Source pi05ring recording, or pi05refined for impact")
+    run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning for a ring benchmark")
     cmds.add_parser("verify").add_argument("artifact_id")
     fetch = cmds.add_parser("fetch")
     fetch.add_argument("artifact_id")
@@ -360,7 +365,8 @@ def main():
     expected, upper = estimate(cfg, getattr(args, "experiment", None))
     print(f"Worker estimate {expected:.6f}, conservative planning estimate {upper:.6f}.")
     if args.cmd == "run":
-        launch(cfg, args.experiment, args.plate, args.tool, args.video_draft, args.replay_from)
+        launch(cfg, args.experiment, args.plate, args.tool, args.video_draft, args.replay_from,
+               fixed_kernels=args.fixed_kernels)
 
 
 if __name__ == "__main__":
