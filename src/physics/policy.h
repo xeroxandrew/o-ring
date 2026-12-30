@@ -16,34 +16,35 @@ struct Evidence {
 // The script's timestamps cannot score a controller that chooses its own
 // timing. Restart the retention clock on a missed sample or excessive slip.
 class Sequence {
-  int holding=0, shared=0;
+  double holding=-1, shared=-1;
   double reference=0, left_release=0, right_release=0, sum=0;
   bool landed=false;
   std::deque<double> support;
 
  protected:
   static constexpr double dt=6.25e-6;
-  int hold_samples, capture_samples;  // include both endpoints
+  int hold_samples;  // settling occurs after the initial refined interval
 
  public:
-  explicit Sequence(int factor=1)
-      : hold_samples(16000*factor+1),capture_samples(1600*factor+1) {}
+  explicit Sequence(int factor=1):hold_samples(16000*factor+1) {}
   std::string stop;
   bool engaged=false, lifted=false, retained=false, captured=false, cleared=false;
   bool arrived=false, released=false, deposited=false;
 
-  void observe(const Evidence& e) {
+  void observe(const Evidence& e,double t) {
     if (!stop.empty()) return;
     deposited=false;
     engaged|=e.picker;
     const bool up=e.picker && e.rise>=extraction::retention;
     lifted|=up;
     const double relative=e.rise-e.left;
-    if (!up || reference-relative>.0001) holding=0;
-    if (up && holding++==0) reference=relative;
-    shared=e.both?shared+1:0;
-    retained|=holding>=hold_samples;
-    captured|=holding>=hold_samples && shared>=capture_samples;
+    if (!up || reference-relative>.0001) holding=-1;
+    if (up && holding<0) { holding=t; reference=relative; }
+    if (!e.both) shared=-1;
+    else if (shared<0) shared=t;
+    const bool held=holding>=0 && t-holding>=.100-1e-12;
+    retained|=held;
+    captured|=held && shared>=0 && t-shared>=.010-1e-12;
     if (captured && !arrived && (!e.both || !up)) { stop="grip_loss"; return; }
     cleared|=captured && e.lip>=.0005 && e.empty;
     if (cleared && !arrived && e.lip<.0005) { stop="grip_loss"; return; }
@@ -236,7 +237,7 @@ class Extraction : public Sequence {
     deposit::Reaction reaction;
     reaction.read(m,d,base);
     e.support=reaction.up;
-    observe(e);
+    observe(e,t);
   }
 
   void finish(const mjData* d) {
@@ -267,34 +268,38 @@ inline void test_score() {
   Evidence e;
   e.picker=e.both=true;
   e.rise=.001;
-  for (int i=0;i<16000;++i) s.observe(e);
+  constexpr double step=6.25e-6;
+  int i=0;
+  // A fine first command must not shorten either hold.
+  for (int j=0;j<5333*16;++j) s.observe(e,j*step/16);
+  for (i=5333;i<16000;++i) s.observe(e,i*step);
   if (s.retained || s.captured) throw std::runtime_error("Early retention");
-  s.observe(e);
+  s.observe(e,i++*step);
   if (!s.captured || s.cleared) throw std::runtime_error("Missing capture");
   e.lip=e.inside=e.rim=.003;
   e.empty=true;
-  s.observe(e);
+  s.observe(e,i++*step);
   if (!s.arrived || s.deposited) throw std::runtime_error("Arrival is not deposit");
   e.picker=e.both=false;
   e.separate=true;
-  s.observe(e);
+  s.observe(e,i++*step);
   Sequence regrip=s;
   auto touch=e;
   touch.separate=false;
-  regrip.observe(touch);
+  regrip.observe(touch,i*step);
   if (regrip.stop!="recontact") throw std::runtime_error("Missed recontact");
   e.support=deposit::weight;
   e.below=.003;
   e.vz=-.1;
-  s.observe(e);
+  s.observe(e,i++*step);
   e.vz=0;
   e.left=e.right=.012;
-  for (int i=0;i<16000;++i) s.observe(e);
+  for (int j=0;j<16000;++j) s.observe(e,i++*step);
   if (s.deposited) throw std::runtime_error("Early deposit");
-  s.observe(e);
+  s.observe(e,i++*step);
   if (!s.deposited) throw std::runtime_error("Missing deposit");
   e.empty=false;
-  s.observe(e);
+  s.observe(e,i++*step);
   if (s.deposited) throw std::runtime_error("False clear");
 }
 }  // namespace oring::policy

@@ -140,14 +140,31 @@ void recorded(const mjModel* m,mjData* d,bool render) {
   if(!std::cin.eof() || std::cin.gcount()) throw std::runtime_error("Truncated recorded pose");
 }
 
-struct Result { std::string trace,metrics,pair,impact,views; bool operator==(const Result&) const = default; };
+// Resolve the first tip approach without changing any 30 Hz sample times.
+// Frames after the first keep the original 6.25 us grid.
+struct Clock {
+  double dt;
+  int ratio;
+  int boundary(int frame) const {
+    return tick(frame,dt)+(frame?tick(1,dt)*(ratio-1):0);
+  }
+  double time(int step) const {
+    const int fine=std::min(step,boundary(1));
+    return (step-fine+double(fine)/ratio)*dt;
+  }
+};
+
+struct Result { std::string trace,metrics,pair,impact,views; double gap; bool operator==(const Result&) const = default; };
 Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::string& plate,
            const std::string& task,int window,int seed,std::vector<Chunk>& tape,
            int nodes,int factor,bool shifted) {
   const bool impact=task=="impact";
-  const bool probe=impact || task=="guard_base" || task=="guard_half" || task=="guard_quarter";
-  const bool prefix=task=="guard_prefix";
-  const bool ring=task=="ring" || task=="hold" || probe || prefix;
+  const bool probe=impact || task=="guard_base" || task=="guard_half" || task=="guard_quarter" ||
+                   task=="fine_start";
+  const bool refined=task=="refined" || task=="fine_start";
+  const bool prefix=task=="guard_prefix" || task=="wide" || task=="protected";
+  const bool protect=refined || task=="protected";
+  const bool ring=task=="ring" || refined || task=="hold" || probe || prefix;
   const int length=probe?1:prefix?19:task=="hold"?15:task=="mock"?45:ring?150:90;
   mj_resetData(m,d);
   std::optional<Extraction> seal;
@@ -157,6 +174,10 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   std::optional<Impact> hit;
   if(impact) hit.emplace(m,factor);
   const double dt=m->opt.timestep;
+  const Clock clock{dt,refined?16:1};
+  const int left=mj_name2id(m,mjOBJ_GEOM,"left_d405"),right=mj_name2id(m,mjOBJ_GEOM,"right_d405");
+  if(left<0 || right<0) throw std::runtime_error("Missing camera collision geometry");
+  double housing=2.;
   Joints drive(m,ring);
   drive.reset(d);
   const auto initial=drive.read(d);
@@ -168,7 +189,9 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   int step=0,frame=0,bounds=0,slew=0;
   double moved[2]{},finger[2]{};
   for(;frame<length && stop.empty();++frame) {
-    if(step!=tick(frame,dt)) throw std::runtime_error("Policy timing drift");
+    const int begin=clock.boundary(frame);
+    if(step!=begin) throw std::runtime_error("Policy timing drift");
+    m->opt.timestep=frame?dt:dt/clock.ratio;
     mj_step1(m,d);
     const auto state=drive.read(d);
     write_calibration(views,m,d,ring,frame);
@@ -204,17 +227,25 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
       }
     }
     const auto target=tape.at(frame/window)[frame%window];
-    const int last=tick(frame+1,dt);
+    const int last=clock.boundary(frame+1);
     bool limited=false;
     for(;step<last && stop.empty();) {
-      if(step!=tick(frame,dt)) mj_step1(m,d);
-      drive.command(d,target,dt);
+      if(step!=begin) mj_step1(m,d);
+      // Sample every 250 us or faster. This is an intervention in the
+      // guarded comparison only. Keep the original collision shapes.
+      if(step%40==0 || step==begin) {
+        const double distance=mj_geomDistance(m,d,left,right,2.,nullptr);
+        if(!std::isfinite(distance)) throw std::runtime_error("Invalid housing distance");
+        housing=std::min(housing,distance);
+      }
+      drive.command(d,target,m->opt.timestep);
       limited|=drive.limited;
       if(ring) seal->prepare(d);
       mj_step2(m,d);
       if(ring) {
-        seal->sample(d,step*dt);
+        seal->sample(d,clock.time(step));
         stop=seal->stop;
+        if(protect && stop.empty() && housing<=.001) stop="camera_clearance";
       } else {
         block->sample(m,d);
         stop=block->stop;
@@ -231,7 +262,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
     }
     bounds+=limited;
     slew+=drive.slewed;
-    trace<<frame<<','<<tick(frame,dt)*dt<<','<<step*dt<<','<<limited<<','<<drive.slewed;
+    trace<<frame<<','<<clock.time(begin)<<','<<clock.time(step)<<','<<limited<<','<<drive.slewed;
     for(auto v:{state,target,drive.applied(),after})
       for(float x:v) trace<<','<<x;
     trace<<'\n';
@@ -245,7 +276,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   if(stop.empty()) {
     if(task=="hold") success=seal->hits==128 && !seal->engaged;
     else if(task=="mock") success=moved[0]>.015 && moved[1]>.01 && finger[0]>.2 && finger[1]>.1;
-    else if(task=="ring") success=seal->deposited;
+    else if(task=="ring" || task=="refined") success=seal->deposited;
     else if(probe || prefix) success=false;  // a replay prefix cannot qualify
     else if(task=="reach" || task=="demo_reach") success=block->reached;
     else if(task=="block" || task=="demo_block") success=block->lift;
@@ -253,27 +284,31 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
     else throw std::runtime_error("Unknown task");
     stop=success?"success":"horizon";
   }
-  if(cam && (task=="ring" || probe || prefix)) {
+  if(cam && (task=="ring" || refined || probe || prefix)) {
     // Freeze the terminal state for the viewer without advancing physics.
     cam->capture(d);
     const auto label=impact?plate+" "+std::to_string(nodes)+(shifted?" shifted":" nodes")+
         " "+std::to_string(1e6*dt)+" us":plate+"   seed "+std::to_string(seed)+"   window "+std::to_string(window);
     cam->save(frames/(std::to_string(frame)+".ppm"),label+
-              "   "+stop+"   "+std::to_string(step*dt*1000)+" ms");
+              "   "+stop+"   "+std::to_string(clock.time(step)*1000)+" ms");
   }
-  row<<task<<','<<frame<<','<<step<<','<<step*dt<<','<<dt<<','<<stop<<','<<success<<','
+  row<<task<<','<<frame<<','<<step<<','<<clock.time(step)<<','<<dt<<','<<stop<<','<<success<<','
      <<bounds<<','<<slew<<','<<moved[0]<<','<<moved[1]<<','<<finger[0]<<','<<finger[1]<<','
      <<(block?block->nearest:0)<<','<<(block?block->highest:0)<<','<<(block && block->touched)<<','
      <<(ring && seal->engaged)<<','<<(ring && seal->lifted)<<','<<(ring && seal->retained)<<','
      <<(ring && seal->captured)<<','<<(ring && seal->cleared)<<','<<(ring && seal->arrived)<<','
      <<(ring && seal->released)<<','<<(ring && seal->deposited)<<','<<(ring?seal->hits:0)<<','
      <<(ring?seal->peak_n:0)<<','<<(ring?seal->overlap:0)<<','<<(ring?seal->gap:0);
-  return {trace.str(),row.str(),pair,hit?hit->summary():"",views.str()};
+  return {trace.str(),row.str(),pair,hit?hit->summary():"",views.str(),housing};
 }
 }
 
 int main(int argc,char** argv) try {
   if(argc==2 && std::string_view(argv[1])=="--test") {
+    const Clock c{6.25e-6,16};
+    for(int f=0;f<=150;++f)
+      if(std::abs(c.time(c.boundary(f))-f/30.)>c.dt/2)
+        throw std::runtime_error("Clock drift across refinement");
     test_policy(); test_score(); test_calibration(); return 0;
   }
   if(argc!=3 && argc!=8 && argc!=11) throw std::runtime_error("Invalid policy arguments");
@@ -298,12 +333,21 @@ int main(int argc,char** argv) try {
   const int factor=argc==11?std::stoi(argv[9]):task=="guard_half"?2:task=="guard_quarter"?4:1;
   const bool shifted=argc==11 && std::string_view(argv[10])=="half";
   if(factor<1 || factor>64 || (factor&(factor-1))) throw std::runtime_error("Invalid substeps");
+  if(task=="wide" || task=="protected") {
+    const int id=mj_name2id(m,mjOBJ_CAMERA,"right_wrist_cam");
+    if(id<0 || m->cam_sensorsize[2*id+1]<=0) throw std::runtime_error("Uncalibrated lens");
+    for(int j:{0,1}) m->cam_intrinsic[4*id+j]*=.75f;
+  }
   Cameras cam(m);
   std::vector<Chunk> tape;
   auto sample=run(m,d.get(),&cam,argv[3],plate,task,window,seed,tape,nodes,factor,shifted);
+  // Restore the nominal integration step before constructing the replay.
+  if(task=="refined" || task=="fine_start") m->opt.timestep=6.25e-6;
   if(sample!=run(m,d.get(),nullptr,argv[3],plate,task,window,seed,tape,nodes,factor,shifted))
     throw std::runtime_error("Policy replay mismatch");
   const fs::path dir=argv[2];
+  std::ofstream gap(dir/"camera_gap.txt");
+  if(!(gap<<std::setprecision(17)<<sample.gap)) throw std::runtime_error("Camera clearance output");
   std::ofstream impact(dir/"impact.csv"),views(dir/"views.csv");
   if(!(impact<<sample.impact) || !(views<<sample.views)) throw std::runtime_error("Diagnostic output");
   std::ofstream trace(dir/"states.csv"),out(dir/"result.csv"),pair(dir/"pair.txt");

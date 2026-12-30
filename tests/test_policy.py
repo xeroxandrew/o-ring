@@ -43,6 +43,18 @@ class PolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             policy.respond(p, None, "ring", 4)
 
+    def test_fine_start_and_camera_controls(self):
+        self.assertEqual([x[1:] for x in policy.CASES["pi05refined"]],
+                         [x[1:] for x in policy.CASES["pi05ring"]])
+        self.assertEqual(policy.FOCUS, ("guard_prefix", "wide", "protected"))
+        for steps, elapsed in ((1200, 1200*6.25e-6/16), (5333*16+10, 5343*6.25e-6)):
+            row = ["refined", "1", str(steps), str(elapsed), "6.25e-6", "camera_clearance"]
+            row += ["0"]*(len(policy.FIELDS)-len(row))
+            self.assertEqual(policy.check(row, [55], "refined", 4)["fine_steps"], min(steps, 5333*16))
+            row[3] = str(steps*6.25e-6)
+            with self.assertRaises(ValueError):
+                policy.check(row, [55], "refined", 4)
+
     def test_stock_controls_cannot_replace_model_predictions(self):
         self.assertEqual([(task.removeprefix("demo_"), seed, window)
                           for task, seed, window in policy.CASES["stockcheck"]],

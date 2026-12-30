@@ -24,11 +24,14 @@ PROMPTS = {
 }
 STOCK = ("reach", "block", "both")
 GUARDS = ("guard_base", "guard_half", "guard_quarter", "guard_prefix")
+FOCUS = ("guard_prefix", "wide", "protected")
 # Start the most expensive meshes first. Each fixture uses the original target.
 IMPACTS = [(n, shifted, factor) for n in (192, 96) for factor in (16, 8) for shifted in (False, True)]
 IMPACTS.extend([(96, False, 4), (96, False, 1)])
 CASES = {"interface": [("mock", 0, 4), ("hold", 0, 4)],
          "impact": [("impact", 0, 4) for _ in IMPACTS],
+         "focus": [(task, 1, 4) for task in FOCUS] + [("fine_start", 0, 4)],
+         "pi05refined": [("refined", seed, window) for seed in (0, 1) for window in (4, 16)],
          "yamcheck": [(name, 0, 4) for name in STOCK],
          "guardcheck": [(name, int(name == "guard_prefix"), 4) for name in GUARDS],
          "stockcheck": [("demo_"+name, 0, 4) for name in STOCK],
@@ -57,7 +60,7 @@ def respond(proc, model, task, window, tape=None):
         rgb = [_receive(proc.stdout, PIXELS) for _ in range(3)]
         if not all(map(math.isfinite, struct.unpack("<14f", q))) or len(set(rgb)) != 3:
             raise ValueError("Invalid observation")
-        if task in GUARDS or task == "impact":
+        if task in GUARDS or task in FOCUS or task in ("impact", "fine_start"):
             if model is not None or not tape:
                 raise ValueError("Expected recorded targets only")
             start = len(timings)*window
@@ -78,7 +81,7 @@ def respond(proc, model, task, window, tape=None):
             images = [np.frombuffer(b, np.uint8).reshape(360, 640, 3) for b in rgb]
             with _inference:
                 started = time.perf_counter()
-                actions = model.infer(images, np.frombuffer(q, "<f4"), PROMPTS[task])
+                actions = model.infer(images, np.frombuffer(q, "<f4"), PROMPTS["ring" if task == "refined" else task])
                 elapsed = (time.perf_counter()-started)*1000
             if actions.shape != (16, 14) or actions.dtype != np.float32 or not np.isfinite(actions).all():
                 raise ValueError("Invalid prediction")
@@ -116,10 +119,15 @@ def check(row, timings, task, window):
         if not math.isfinite(result[k]):
             raise ValueError("Invalid policy result")
     n = int(result["frames"])
+    elapsed = result["steps"]*result["dt_s"]
+    if task in ("refined", "fine_start"):
+        fine = min(result["steps"], 5333*16)
+        elapsed -= fine*(15/16)*result["dt_s"]
+        result.update(fine_steps=int(fine), first_dt_s=result["dt_s"]/16)
     if (n < 1 or n > 150 or len(timings) != (n+window-1)//window
             or result["success"] != (result["outcome"] == "success")
-            or abs(result["elapsed_s"]-result["steps"]*result["dt_s"]) > 1e-9
-            or task == "ring" and result["success"] != result["deposited"]):
+            or abs(result["elapsed_s"]-elapsed) > 1e-9
+            or task in ("ring", "refined") and result["success"] != result["deposited"]):
         raise ValueError("Inconsistent policy outcome")
     return result
 
@@ -142,7 +150,7 @@ def guard_inputs(volume, source, plate, experiment="guardcheck"):
     rows = list(csv.DictReader(io.StringIO(read("trajectory.csv"))))
     inputs = {}
     for task, seed, _ in dict.fromkeys(CASES[experiment]):
-        n = 19 if task == "guard_prefix" else 1
+        n = 19 if task in FOCUS else 1
         sample = [row for row in rows if int(row["case"]) == 2*seed][:n]
         if [int(row["frame"]) for row in sample] != list(range(n)):
             raise ValueError("Missing source frames")
@@ -151,9 +159,9 @@ def guard_inputs(volume, source, plate, experiment="guardcheck"):
     return dict(inputs=inputs, source_sha256=source["video"]["sha256"], source_commit=source["git_commit"])
 
 
-def motion_check(model, build):
+def motion_check(model, build, right=False):
     import numpy as np
-    from cloud.recorded import moving
+    from cloud.recorded import moving, right_motion
     from cloud.scene import make_station
 
     scene = build / "calibration.xml"
@@ -168,8 +176,10 @@ def motion_check(model, build):
         measured.append(q)
         return np.frombuffer(native(q, "--heights"), "<f8").reshape(len(q), 2)
 
-    metrics, sheet = moving(model, heights)
-    poses = measured[0][[w["frame_index"] for w in metrics["windows"]]]
+    metrics, sheet = (right_motion if right else moving)(model, heights)
+    if sheet is None:
+        return metrics
+    poses = measured[metrics.get("pose_batch", 0)][[w["frame_index"] for w in metrics["windows"]]]
     views = np.frombuffer(native(poses, "--poses"), np.uint8).reshape(len(poses), 3, 360, 640, 3)
     # Private still only. Alternate measured and rendered views at identical
     # joint poses. The synthetic scene retains the stationary cube.
@@ -208,18 +218,26 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
                     cameras=["overhead", "left_wrist_cam", "right_wrist_cam"])
     model = None
     inputs = {}
-    if experiment in ("guardcheck", "impact"):
+    if experiment in ("guardcheck", "impact", "focus"):
         mark("guard-source")
         inputs = replay["inputs"]
         protocol.update(source_sha256=replay["source_sha256"], source_commit=replay["source_commit"])
         if experiment == "impact":
             protocol.update(meshes=IMPACTS, trace=["t_s", "speed_m_s", "normal_m_s", "overlap_m", "load_n", "contacts"])
+        elif experiment == "focus":
+            protocol.update(right_focal_scale=[1, .75, .75, 1], camera_stop_m=[None, None, .001, .001],
+                            first_substeps=[1, 1, 1, 16])
     elif experiment not in ("interface", "stockcheck"):
         from cloud.pi05 import Yam
         cache = Path("/artifacts/checkpoints")
         model = Yam(cache, stage=mark)
         volume.commit()
         protocol.update(weights=REVISION, openpi=OPENPI, prompts=PROMPTS, denoising_steps=10)
+        if experiment == "pi05refined":
+            protocol.update(first_substeps=16, camera_stop_m=.001, right_focal_scale=1)
+            if plate == "A":
+                mark("right-motion")
+                protocol["right_motion"] = motion_check(model, build, right=True)
         if experiment == "yamcheck":
             mark("moving")
             try:
@@ -243,7 +261,7 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
         task, seed, window = CASES[experiment][i]
         work = build / f"rollout-{i}"
         (work/"frames").mkdir(parents=True)
-        ring = task in ("ring", "hold", "impact", *GUARDS)
+        ring = task in ("ring", "refined", "hold", "impact", "fine_start", *GUARDS, *FOCUS)
         nodes, shifted, factor = IMPACTS[i] if task == "impact" else (96, False, 1)
         fixture, scene = work/"fixture.xml", work/"station.xml"
         if ring:
@@ -258,7 +276,7 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
         return episode(cmd, copy.copy(model), task, seed, window, mark, inputs[task][0] if inputs else None)
 
     mark("policy-scene")
-    parallel = {"pi05ring": 4, "impact": 8}
+    parallel = {"pi05ring": 4, "pi05refined": 4, "impact": 8, "focus": 4}
     with ThreadPoolExecutor(max_workers=parallel.get(experiment, 1)) as pool:
         timings = list(pool.map(simulate, range(len(CASES[experiment]))))
     mark("policy-review")
@@ -276,6 +294,7 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
             item = check(row, times, task, window)
             states = (work/"states.csv").read_text().splitlines()
             item["guard_pair"] = (work/"pair.txt").read_text()
+            item["min_camera_gap_m"] = float((work/"camera_gap.txt").read_text())
             if task == "impact":
                 impacts.append(impact_check(work, item, IMPACTS[i]))
             with (work/"views.csv").open() as fh:
@@ -288,11 +307,14 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
                 raise ValueError("Short trajectory")
             if inputs:
                 source = inputs[task][1]
+                if task == "protected" and item["outcome"] == "camera_clearance":
+                    source = source[:len(states)]
                 if len(states) != len(source):
                     raise ValueError("Unexpected guard time")
                 for line, old in zip(states, source, strict=True):
                     keys = cols[1:]
-                    if task in ("guard_half", "guard_quarter") or (task == "impact" and IMPACTS[i] != (96, False, 1)):
+                    if (task in ("guard_half", "guard_quarter", "protected", "fine_start")
+                            or (task == "impact" and IMPACTS[i] != (96, False, 1))):
                         keys = [k for k in keys if k.startswith(("target_", "state_"))]
                     new = dict(zip(cols[1:], line.split(","), strict=True))
                     if any(new[k] != old[k] for k in keys):
@@ -305,7 +327,7 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
                 trace.write(f"{i},{line}\n")
             total += len(states)
             # Hold the last labelled ring frame for one second in the movie.
-            for j in range(len(states)+(30 if task == "ring" or inputs else 0)):
+            for j in range(len(states)+(30 if task in ("ring", "refined") or inputs else 0)):
                 os.link(work/"frames"/f"{min(j, len(states))}.ppm", frames/f"{video_frames}.ppm")
                 video_frames += 1
             item.update(seed=seed, window=window, latency_ms=times)
@@ -323,6 +345,7 @@ def render_report(run, tag):
     data = json.loads((run/"summary.json").read_text())
     name = {"interface": "Interface check", "stockcheck": "Scripted stock controls",
             "impact": "First tip contact", "yamcheck": "Moving YAM calibration",
+            "focus": "Framing and camera clearance", "pi05refined": "Refined first command",
             "guardcheck": "Replay of recorded commands",
             "pi05block": "Block and reach",
             "pi05ring": "Ring extraction"}[data["experiment"]]
@@ -330,9 +353,10 @@ def render_report(run, tag):
     columns = ["task", "seed", "window", "outcome", "elapsed_s", "limited", "slewed"]
     columns += (["nodes", "shifted", "dt_s", "guard_pair", "onset_speed_m_s", "depth_m", "force_n"]
                 if data["experiment"] == "impact" else
+                ["min_camera_gap_m", "guard_pair"] if data["experiment"] == "focus" else
                 ["dt_s", "guard_pair", "overlap_m", "hits"] if data["experiment"] == "guardcheck" else
                 ["engaged", "retained", "captured", "cleared", "hits", "deposited"]
-                if data["experiment"] == "pi05ring" else ["nearest_m", "lift_m", "touched"])
+                if data["experiment"] in ("pi05ring","pi05refined") else ["nearest_m", "lift_m", "touched"])
     def fmt(x):
         return f"{x:.5g}" if isinstance(x, float) else escape(str(x))
     table = "<tr>"+"".join(f"<th>{c}</th>" for c in columns)+"</tr>"

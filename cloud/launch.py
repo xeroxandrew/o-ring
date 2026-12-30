@@ -197,8 +197,8 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None):
     phase = PHASE.get(experiment)
     if not phase or cfg.get("phase", "reference") != phase:
         raise Blocked("Experiment differs from the approved allocation.")
-    if (experiment in ("guardcheck", "impact")) != (replay_from is not None):
-        raise Blocked("Only guardcheck and impact require --replay-from with a pi05ring recording.")
+    if (experiment in ("guardcheck", "impact", "focus")) != (replay_from is not None):
+        raise Blocked("Only guardcheck, impact and focus require --replay-from with a pi05ring recording.")
     replay = None
     if replay_from is not None:
         from cloud.policy import guard_inputs

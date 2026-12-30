@@ -35,8 +35,8 @@ STATION = (
     "src/simulation/policy.cpp", "cloud/policy.py", "cloud/pi05.py", "cloud/recorded.py",
 )
 
-INFERENCE = ("pi05block", "pi05ring", "yamcheck")
-POLICY = ("interface", "stockcheck", "guardcheck", "impact", *INFERENCE)
+INFERENCE = ("pi05block", "pi05ring", "yamcheck", "pi05refined")
+POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE)
 
 
 def worker_cores(experiment):
