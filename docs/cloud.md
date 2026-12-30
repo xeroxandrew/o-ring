@@ -39,7 +39,7 @@ After each run, check usage as it settles.
 
 The first launch records a private volume name in `.private/volume.txt`. Keep that file and the same Modal workspace and environment. A verified run updates [the public index](../artifacts/manifest.jsonl) locally. Review the diff before committing.
 
-Review and commit the updated index before launching another run. Each experiment uses one worker, 8 GiB RAM, no GPU and no configured retries. Blade seating, the four shallow insertion sweeps and all ten two-arm tests request eight CPU cores. Other runs request two. Allow 120 s for startup and 2 s for scale-down. Execution is limited to 600 s for handoff and peel tests and 300 s otherwise. Image builds, platform restarts and storage can add usage.
+Review and commit the updated index before launching another run. Each experiment uses one worker, 8 GiB RAM, no GPU and no configured retries. Blade seating, the four shallow insertion sweeps and all eleven two-arm tests request eight CPU cores. Other runs request two. Allow 120 s for startup and 2 s for scale-down. Execution is limited to 600 s for handoff and peel tests and 300 s otherwise. Image builds, platform restarts and storage can add usage.
 
 ### Side contact and lift
 
@@ -146,6 +146,8 @@ Use the `extraction` phase. Create a new recording draft, then run `bend` for A 
 .\.venv\Scripts\python.exe -B -m cloud.launch run peeldrop --plate B --tool hook --video-draft $tag
 .\.venv\Scripts\python.exe -B -m cloud.launch run peelpad --plate A --tool hook --video-draft $tag
 .\.venv\Scripts\python.exe -B -m cloud.launch run peelpad --plate B --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run peelseat --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run peelseat --plate B --tool hook --video-draft $tag
 .\.venv\Scripts\python.exe -B -m cloud.launch run peel --plate A --tool hook --video-draft $tag
 .\.venv\Scripts\python.exe -B -m cloud.launch run peel --plate B --tool hook --video-draft $tag
 .\.venv\Scripts\python.exe -B -m cloud.launch run peelmesh --plate A --tool hook --video-draft $tag
@@ -156,9 +158,9 @@ Use the `extraction` phase. Create a new recording draft, then run `bend` for A 
 
 The [script](../PLAN.md#coordinated-peeling) uses opposite sides of the groove. `peel` tests placements, stroke length and frictional impedance. `peelmesh` checks mesh density and alignment. `peeltime` checks timestep sensitivity. The filmed case uses 96 nodes and 25 µs. Each worker replays it after reset.
 
-`peeldrop` films the original `unit` drop, repeats it at 12.5 and 6.25 µs and pairs each finer step with a faster groove floor. `peelpad` films the proposed response and varies pad stiffness, time constant and solver ratio. Both are diagnostics. Expect invalid controls and `qualified=false`. Check the [release sequence](../STATUS.md#grip-loss-and-floor-impact) before reading any post-impact result.
+`peeldrop` films the original `unit` drop, repeats it at 12.5 and 6.25 µs and pairs each finer step with a faster groove floor. `peelpad` films the passive 16 kN/m case. It varies stiffness, time constant and solver ratio. `peelseat` finishes descent at 350 ms. Compare `passive` with `nominal` to isolate jaw opening on that path. All three are diagnostics. Expect invalid controls and `qualified=false`. Check the [release sequence](../STATUS.md#grip-loss-and-floor-impact) before reading any post-impact result.
 
-The other three sweeps film `nominal` at the default impedance ratio of 1. Check `passed` for numerical validity, `qualified` for the sweep and `outcome` for the filmed stroke. A null `max_change` means no refinement was requested or the comparison lacked a successful pair.
+The other three sweeps film `nominal` at the default impedance ratio of 1. Check `passed` for numerical validity, `qualified` for the sweep and `outcome` for the filmed stroke. For `peel`, `max_change` compares ratios 5, 10 and 20 against ratio 1 at nominal placement. For the two refinements, it compares like placements. See the [normalization](../PLAN.md#coordinated-peeling). A null means no comparison was requested or a required lift failed.
 
 ## Private limits
 

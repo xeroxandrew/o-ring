@@ -161,11 +161,12 @@ Require the same capture decision and less than 10% change in picker height and 
 
 ### Coordinated peeling
 
-Both arms start a fresh trial with [spring clips](models/tools/blade.xml) on opposite sides of the ring. The left wrist uses 79° pitch. The right uses 55° with an 82.57 mm horizontal extension. Both use 51 N/m slides. The current trial tests 16 kN/m pads with a 300 µs time constant. The handoff uses a different tool mount. Switching setups requires a reset. The [C++ script](src/physics/capture.h) commands the arm servos. It never writes a ring position or attaches the ring to a tool.
+Both arms start a fresh trial with [spring clips](models/tools/blade.xml) on opposite sides of the ring. The left wrist uses 79° pitch. The right uses 55° with an 82.57 mm horizontal extension. Both use 51 N/m slides. The revised grip uses 40 kN/m pads with a 300 µs time constant. The handoff uses a different tool mount. Switching setups requires a reset. The [C++ script](src/physics/capture.h) commands the arm servos. It never writes a ring position or attaches the ring to a tool.
 
 | Time (ms) | Command |
 |---|---|
-| 0–480 | Seat both clips. Target 180 µm below the centerline. Vary the left clip alone for placement tests. |
+| 0–350 | Descend to 180 µm below the centerline. Ramp the opening force on each slide from zero to 14.28 mN between 5 and 50 ms. Vary the left placement alone. |
+| 350–480 | Stop both wrists. Ramp the opening force to zero by 435 ms. Require both pairs loaded from 450 ms. |
 | 480–850 | Lift the left clip 1.5 mm in 120 ms. Measure its first 100 ms hold. Keep the opposite side seated. |
 | 850–1250 | Raise both clips to a total 6 mm above their seated poses. The right clip catches up as the left continues. |
 | 1250–1350 | Hold still. Track the same material point at each clip and measure slip, loads and clearance. |
@@ -176,7 +177,9 @@ Keep the handoff limits on strain, overlap, tracking, blade bend, slide travel a
 
 Use 6 mm at the default ratio of 1 for the primary trials. Vary the stroke and the [frictional impedance ratio](https://mujoco.readthedocs.io/en/stable/XMLreference.html#option-impratio) in separate controls. The elliptic solver can allow slow sliding under load. Increasing the ratio stiffens the tangential response. Both friction coefficients stay fixed. Treat any dependence on this setting as a simulation limitation.
 
-Repeat the target, shallow and shallow outward placements with 192 nodes and with a half-edge shift at 25 µs. At 96 nodes compare 25, 12.5 and 6.25 µs, including the last halving. Require clearance in each trial and less than 10% change. Normalize time to the 400 ms stroke, force to the 9.81 mN ring weight, slip to the 100 µm allowance, and height, gap and bend to the refined values.
+Compare ratios 5, 10 and 20 with the default at nominal placement. Require full clearance at each ratio and less than 10% change using the scales below. With the coordinated rise disabled, require both grips to hold and the ring to remain seated.
+
+Repeat the target, shallow and shallow outward placements with 192 nodes and with a half-edge shift at 25 µs. At 96 nodes compare 25, 12.5 and 6.25 µs, including the last halving. Require clearance in each trial and less than 10% change. Normalize time to the 400 ms stroke, force to the 9.81 mN ring weight, slip to the 100 µm allowance, and height, gap and bend to the reference values. The reference is the denser or shifted mesh, the smaller step, or ratio 1.
 
 ### Grip loss and floor impact
 
@@ -184,7 +187,11 @@ The [original pad](STATUS.md#coordinated-peeling) had a stiffness of 4 kN/m. Rep
 
 Monitor all four normal forces. Mark the first reading at or below 0.1 µN after the coordinated rise starts. Record when all four pads are unloaded together and when the ring contacts the floor again. Either can happen first. A fault after release still invalidates the run.
 
-The [pad model](src/physics/patch.h) gives nominal damping of 2kT for stiffness k and time constant T. At 300 µs, compare 4, 8, 12, 16 and 40 kN/m. Try 16 kN/m at 75 µs to keep the original damping and 4 kN/m at 1200 µs to keep the original stiffness. Vary the solver ratio separately on the selected pair. The stroke and friction coefficients stay fixed. These are simulated contact parameters. A real pad needs force and slip measurements under load.
+The [pad model](src/physics/patch.h) gives nominal damping of 2kT for stiffness k and time constant T. At 300 µs, compare 4, 8, 12, 16 and 40 kN/m. Try 16 kN/m at 75 µs to keep the original damping and 4 kN/m at 1200 µs to keep the original stiffness. Keep passive descent through 450 ms for these `peelpad` comparisons.
+
+In `peelseat`, finish descending at 350 ms with the same 180 µm target. Compare the passive slide with the revised command on that same path. A force of 14.28 mN balances a 51 N/m spring displaced by 280 µm. This is an equilibrium estimate. The slide travel and actual pad forces come from the dynamics. Both clips receive the same command even when the left placement is wrong. Keep all opening forces at zero during both lifts and holds.
+
+Test the 40 kN/m pads at 150 and 300 µs and repeat the lower stiffness cases. Vary the solver ratio separately on the selected pair. The stroke and friction coefficients stay fixed. These are simulated contact parameters. A real pad needs force and slip measurements under load.
 
 ## Planned extraction trial
 

@@ -2,7 +2,47 @@
 
 ## Grip loss and floor impact
 
-[Issue #25](https://github.com/xeroxandrew/o-ring/issues/25) remains open. Both plates reproduced the drop. Only A has completed the pad comparison. Transfer is on hold.
+**Both plates passed the revised 6 mm peel at the default solver setting.** Opening the jaws during descent kept the pads from overloading at insertion. The stiffer pad response kept the ring in the clips during the rise. [Issue #25](https://github.com/xeroxandrew/o-ring/issues/25) covers this simulated stroke. Tray transfer and physical calibration remain untested.
+
+### Revised grip
+
+The 6 mm stroke uses the default impedance ratio of 1. Each clip grips a separate side of the ring. The right clip always targets 180 µm below the centerline. The left placement varies. Both plates use the original 300 µs floor.
+
+| Left insertion | A gap (mm) | B gap (mm) | A / B left slip (µm) | A / B right slip (µm) |
+|---|---:|---:|---:|---:|
+| 180 µm | 3.231 | 2.731 | 5.98 / 5.98 | 5.42 / 5.42 |
+| 145 µm | 3.225 | 2.725 | 7.32 / 7.32 | 5.42 / 5.42 |
+| 145 µm, 50 µm outward | 3.223 | 2.723 | 7.40 / 7.40 | 5.42 / 5.42 |
+| 145 µm, 50 µm inward | 3.225 | 2.725 | 7.27 / 7.27 | 5.42 / 5.42 |
+
+The nominal ring stayed clear from 1039.725 ms on A and 1057.55 ms on B. Mean support was 9.81 mN, matching the weight of the 1 g ring. The table uses the lowest gap and the largest downward slip during the final 100 ms hold at 96 nodes and 25 µs. The moving stroke contributed another 22.47 µm on the left and 19.65 µm on the right at nominal placement.
+
+Without the coordinated rise the ring stayed seated. A 2.25 mm stroke also left it seated. At 3.25 mm the bottom of the ring was 0.481 mm above A and 0.019 mm below the lip on B. Both missed the 0.5 mm requirement.
+
+### Solver sensitivity
+
+| Ratio | A / B minimum gap (mm) | A / B left slip (µm) | A / B right slip (µm) |
+|---:|---:|---:|---:|
+| 1 | 3.231 / 2.731 | 5.98 / 5.98 | 5.42 / 5.42 |
+| 5 | 3.261 / 2.761 | 0.99 / 0.99 | 0.98 / 0.98 |
+| 10 | 3.264 / 2.764 | 0.49 / 0.49 | 0.48 / 0.48 |
+| 20 | 3.266 / 2.766 | 0.24 / 0.24 | 0.24 / 0.24 |
+
+Changing only the [impedance ratio](PLAN.md#coordinated-peeling) still changes the amount of sliding. At nominal placement all four ratios cleared both plates. The largest change was 5.74 µm of left slip, or 5.74% of the allowance. The tool and plate friction coefficients stayed at 0.70 and 0.45.
+
+### Mesh and timestep checks
+
+All 30 distinct primary trials cleared the groove. These cover two plates, the first three placements above and five mesh or timestep settings per placement. The inward offset was a separate probe. The six qualification sweeps produced 56 rows including stroke and ratio controls, with 44 distinct cases. All 12 repeats matched.
+
+| Largest [normalized change](PLAN.md#coordinated-peeling) | A | B | Measurement |
+|---|---:|---:|---|
+| Solver ratio against 1 | 5.739% | 5.739% | Left hold slip |
+| 192 nodes or half-edge shift | 1.130% | 1.130% | Blade bend |
+| 12.5 or 6.25 µs, including the last halving | 0.053% | 0.053% | Left hold slip |
+
+The lowest hold gaps were 3.222 mm on A and 2.723 mm on B. Peak overlap reached 2.909 µm against a 5 µm limit. The largest hold slip was 7.455 µm against a 100 µm limit.
+
+The tightest approach left **1.75 µm of corrected tool clearance** on B, at 145 µm insertion and 50 µm outward offset on the shifted mesh. The check includes the modeled blade bend. That margin leaves little room for machining or alignment error. These trials use a simulated ring and a reset with opposed mounts. They do not demonstrate a continuous handoff or a hardware tolerance.
 
 ### Where the original peel failed
 
@@ -34,36 +74,44 @@ Each row uses the original 4 kN/m pads. The first three change the timestep alon
 
 The left outer pad lost load first in all ten cases. At matched steps the floor change shifted first loss by less than 0.1 ms. The faster floor reduced penetration there, but the largest overlap moved to the right clip. All ten drops failed. The qualification runs keep the original floor.
 
-### Pad response on A
+### Why the sequence matters
 
-At 96 nodes and 25 µs the 16 kN/m candidate kept both grips through the hold, but the left pad reached 9.64 µm of overlap during insertion at 437.9 ms. The 5 µm limit applies throughout the run. The video shows a lift and the run is invalid.
+With passive jaws, the stiffer pads held the ring but exceeded the overlap limit during descent. On the 16 kN/m pair the left pad reached 9.64 µm at 437.9 ms on both plates, before the first lift. Only the 8 kN/m case passed the original pad comparison. Its left hold slip was 81.60 µm on A and 81.59 µm on B.
 
-| Pad stiffness (kN/m) | Time constant (µs) | Ratio | Peak overlap (µm) | Result |
-|---:|---:|---:|---:|---|
-| 4 | 300 | 1 | 38.27 | Drop |
-| 8 | 300 | 1 | 3.55 | Clear |
-| 12 | 300 | 1 | 11.11 | Excess overlap |
-| 16 | 300 | 1 | 9.64 | Excess overlap |
-| 40 | 300 | 1 | 15.51 | Excess overlap |
-| 4 | 1200 | 1 | 15.50 | Excess overlap |
-| 16 | 75 | 1 | 42.32 | Drop |
-| 16 | 300 | 5 / 10 / 20 | 10.86 / 8.76 / 9.26 | Excess overlap |
+The [revised script](PLAN.md#coordinated-peeling) opens the jaws during descent and lets the springs close while the wrists are stationary. In the matched 40 kN/m comparison, both trials finish descending at 350 ms. Only the opening force changes. Peak overlap fell from 16.40 to 0.98 µm on both plates. With the original 4 kN/m pads the ring still fell, even with the new motion.
 
-The 8 kN/m case held 2.856 mm of clearance with 81.60 µm of left slip and 45.97 µm of right slip during the hold. That is one nominal placement. Repeat the pad comparison on B before choosing a response. Both plates still need placement, impedance, mesh and timestep checks.
+| Open during descent | Pad (kN/m) | Time constant (µs) | A / B peak overlap (µm) | A / B left hold slip (µm) |
+|---|---:|---:|---:|---:|
+| No | 40 | 300 | 16.40 / 16.40 | Invalid |
+| Yes | 4 | 300 | 39.71 / 39.13 | Drop |
+| Yes | 8 | 300 | 1.74 / 1.74 | 77.48 / 77.48 |
+| Yes | 12 | 300 | 1.16 / 1.16 | 35.20 / 35.20 |
+| Yes | 16 | 300 | 0.99 / 0.99 | 21.50 / 21.51 |
+| Yes | 40 | 150 | 0.98 / 0.98 | 14.87 / 14.87 |
+| Yes | 40 | 300 | 0.98 / 0.98 | 5.98 / 5.98 |
+
+These are nominal placements at ratio 1. All three diagnostic sweeps preserve the failed controls. The 40 kN/m, 300 µs pair had the least slip among the valid responses. Its stiffness and damping are model inputs. Hardware measurements would be needed to establish that a real pad behaves this way.
 
 ### Grip recordings
 
-The [five recordings](artifacts/manifest.jsonl) are in the GitHub release draft for this comparison. The drop videos show the original pads. The A pad sweep films the invalid 16 kN/m candidate. See the [run commands](docs/cloud.md#coordinated-peeling) and [report format](ARTIFACTS.md#open-a-private-report).
+[GitHub release](https://github.com/xeroxandrew/o-ring/releases/tag/station-grip) · [Run the sweeps](docs/cloud.md#coordinated-peeling) · [Open a private report](ARTIFACTS.md#open-a-private-report)
 
-| Check | Recording | Source |
+Each MP4 shows the first trial and links to its C++ revision. Watch the original drop and the full stroke for a before and after comparison. The passive pad videos show an invalid lift. The last four sweeps film the same nominal stroke on each plate. Their controls and refinements are in the measurement tables.
+
+| Check | A | B |
 |---|---|---|
-| A seating | `hook-a-188b772b908f` | [de67097](https://github.com/xeroxandrew/o-ring/commit/de670970d4e01d411a988c6f2a1e86ab3e44e822) |
-| B seating | `hook-b-6a543ad76e1e` | [c2ea97f](https://github.com/xeroxandrew/o-ring/commit/c2ea97fc8d73eae2df8aa207d1a7a16e8f9d4dc3) |
-| A drop | `hook-a-d806c81bc7ce` | [8c846d7](https://github.com/xeroxandrew/o-ring/commit/8c846d7258453efb2b78828e455aebdae1cb8f99) |
-| B drop | `hook-b-f4e0685c13e7` | [39601fe](https://github.com/xeroxandrew/o-ring/commit/39601fe03345ae5ded2249a25c11e2fa34cdec66) |
-| A pad response | `hook-a-4c1e17cfd1ca` | [98553fd](https://github.com/xeroxandrew/o-ring/commit/98553fdf9424c4ebf921f0bbc83e71abd5bf7a2c) |
+| Initial seating | [hook-a-188b772b908f](https://github.com/xeroxandrew/o-ring/releases/download/station-grip/hook-a-188b772b908f.mp4) · [de67097](https://github.com/xeroxandrew/o-ring/commit/de670970d4e01d411a988c6f2a1e86ab3e44e822) | [hook-b-6a543ad76e1e](https://github.com/xeroxandrew/o-ring/releases/download/station-grip/hook-b-6a543ad76e1e.mp4) · [c2ea97f](https://github.com/xeroxandrew/o-ring/commit/c2ea97fc8d73eae2df8aa207d1a7a16e8f9d4dc3) |
+| Original drop | [hook-a-d806c81bc7ce](https://github.com/xeroxandrew/o-ring/releases/download/station-grip/hook-a-d806c81bc7ce.mp4) · [8c846d7](https://github.com/xeroxandrew/o-ring/commit/8c846d7258453efb2b78828e455aebdae1cb8f99) | [hook-b-f4e0685c13e7](https://github.com/xeroxandrew/o-ring/releases/download/station-grip/hook-b-f4e0685c13e7.mp4) · [39601fe](https://github.com/xeroxandrew/o-ring/commit/39601fe03345ae5ded2249a25c11e2fa34cdec66) |
+| Passive pads | [hook-a-4c1e17cfd1ca](https://github.com/xeroxandrew/o-ring/releases/download/station-grip/hook-a-4c1e17cfd1ca.mp4) · [98553fd](https://github.com/xeroxandrew/o-ring/commit/98553fdf9424c4ebf921f0bbc83e71abd5bf7a2c) | [hook-b-21d3897dceb9](https://github.com/xeroxandrew/o-ring/releases/download/station-grip/hook-b-21d3897dceb9.mp4) · [575634e](https://github.com/xeroxandrew/o-ring/commit/575634e70adb4a154c68dac8c75768148f42c482) |
+| Seating after the script change | [hook-a-79b20b455467](https://github.com/xeroxandrew/o-ring/releases/download/station-grip/hook-a-79b20b455467.mp4) · [29ca210](https://github.com/xeroxandrew/o-ring/commit/29ca210f09d71cd5a06dd771e25c1b1490f0368e) | [hook-b-ee4bf273c5d0](https://github.com/xeroxandrew/o-ring/releases/download/station-grip/hook-b-ee4bf273c5d0.mp4) · [d93d2a0](https://github.com/xeroxandrew/o-ring/commit/d93d2a006f5d756eb38fbac36c9f1e557f9c1db3) |
+| Jaw opening | [hook-a-5aae48d8c025](https://github.com/xeroxandrew/o-ring/releases/download/station-grip/hook-a-5aae48d8c025.mp4) · [b7ea7bf](https://github.com/xeroxandrew/o-ring/commit/b7ea7bfb0b0a4d2aa268c62843e1e1f876507d46) | [hook-b-905adf446a7c](https://github.com/xeroxandrew/o-ring/releases/download/station-grip/hook-b-905adf446a7c.mp4) · [e9d200f](https://github.com/xeroxandrew/o-ring/commit/e9d200f310a5fa9a8e28c79048d4c1b7ff5aedcb) |
+| Full stroke and controls | [hook-a-101dee5b8576](https://github.com/xeroxandrew/o-ring/releases/download/station-grip/hook-a-101dee5b8576.mp4) · [1e30810](https://github.com/xeroxandrew/o-ring/commit/1e308107c5daedc025bcd36f8451d2885f845206) | [hook-b-8b840049e0c1](https://github.com/xeroxandrew/o-ring/releases/download/station-grip/hook-b-8b840049e0c1.mp4) · [b3edc03](https://github.com/xeroxandrew/o-ring/commit/b3edc03ac2e6e80275d3501a95d8e8207817d827) |
+| Mesh refinement | [hook-a-084524c92754](https://github.com/xeroxandrew/o-ring/releases/download/station-grip/hook-a-084524c92754.mp4) · [2d20180](https://github.com/xeroxandrew/o-ring/commit/2d201808e84d22464fb4f925e4c370a57a59063b) | [hook-b-c5da261c9f2d](https://github.com/xeroxandrew/o-ring/releases/download/station-grip/hook-b-c5da261c9f2d.mp4) · [851912f](https://github.com/xeroxandrew/o-ring/commit/851912fedb75de57932596524302a146d4bead91) |
+| Timestep refinement | [hook-a-ccb798fd5bec](https://github.com/xeroxandrew/o-ring/releases/download/station-grip/hook-a-ccb798fd5bec.mp4) · [7dc4d74](https://github.com/xeroxandrew/o-ring/commit/7dc4d74d30221a851f82f562c8660b45f0fabef7) | [hook-b-5abc13c454fe](https://github.com/xeroxandrew/o-ring/releases/download/station-grip/hook-b-5abc13c454fe.mp4) · [1391019](https://github.com/xeroxandrew/o-ring/commit/1391019078708f21b54cb3369991ffe329e32d75) |
 
 ## Coordinated peeling
+
+This earlier comparison used passive jaws and a different pad response. See the [revised grip](#revised-grip) for the follow-up.
 
 **The 6 mm lift cleared both plates with opposing grips. Both plates failed the default solver control.** The [script](PLAN.md#coordinated-peeling) seats two clips 180° apart and lifts one side first. It starts from a reset with a different mount from the [handoff](#second-arm-capture). Neither run attempted transfer to the tray.
 
