@@ -2,6 +2,7 @@
 #include "../physics/capture.h"
 #include "../physics/peel.h"
 #include "../physics/tray.h"
+#include "../physics/deposit.h"
 #include "../physics/clearance.h"
 #include "../robotics/contact.h"
 #include "../rendering/contact.h"
@@ -15,6 +16,7 @@ namespace {
 using namespace oring::capture;
 namespace peel=oring::peel;
 namespace tray=oring::tray;
+namespace deposit=oring::deposit;
 
 struct Clip {
   Blades blades;
@@ -102,12 +104,15 @@ std::string surface(const mjModel* m,const mjData* d,double peak) {
   throw std::runtime_error("Missing peak contact");
 }
 
-Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& s,
+Sample simulate(mjModel* m,mjData* d,Clip& left,Clip& right,const Script& s,
                 bool record,oring::ContactViews* views,const fs::path& frames) {
+  m->opt.timestep=s.run.dt;
   mj_resetData(m,d);
   const bool carrying=s.run.tray();
+  const bool placing=s.run.deposit();
+  const int base=placing?deposit::configure(m,s.run):-1;
   oring::ContactDrive arm(m,d,s.center+section,79,false,[&](double t){return s.picker(t);},
-                        .30,[&](double t){return s.receiver(t);},55,carrying?oring::capture::stop:0);
+                        .30,[&](double t){return s.receiver(t);},55,placing?finish:carrying?stop:0);
   left.check_pose(m,d);
   right.check_pose(m,d);
   if ((std::abs(d->flexvert_xpos[3*(s.run.nodes/2)+1])>1e-9)!=s.run.half())
@@ -118,13 +123,15 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
   peel::Hold hold;
   peel::Loss loss;
   tray::Carry carry;
+  deposit::Check drop;
   const auto opening=carrying?tray::Opening::from(m,d):tray::Opening{};
   const int floor=mj_name2id(m,mjOBJ_GEOM,"groove_floor");
   const bool peeling=s.run.peel();
   auto& r=transfer.r;
   std::ostringstream trace,release;
   trace<<std::setprecision(17);
-  if (carrying) trace<<tray::trace_header;
+  if (placing) trace<<deposit::trace_header;
+  else if (carrying) trace<<tray::trace_header;
   else if (peeling) trace<<peel::trace_header;
   else trace<<"time_s,left_outer_n,left_inner_n,right_outer_n,right_inner_n,"
         "left_tip_m,right_tip_m,arc_m,right_arc_m,right_up_n,overlap_m,slip_m\n";
@@ -132,18 +139,28 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
   const auto ticks=[&](double t){return int(std::lround(t/dt));};
   const bool closeup=s.run.experiment=="slipout";
   const int stride=ticks(carrying?tray::interval:peeling?peel::interval:trace_step);
-  const int steps=ticks(carrying?oring::capture::stop:peeling?peel::finish:end);
+  const int boundary=ticks(oring::capture::stop);
+  const double fine=deposit::landing_step(s.run);
+  const int steps=placing?boundary+std::lround((finish-oring::capture::stop)/fine):
+                  ticks(carrying?oring::capture::stop:peeling?peel::finish:end);
   const int start=ticks(.85),stop=ticks(.94);
+  int frame=0;
   if (peeling && s.run.release_trace()) release<<std::setprecision(10)<<peel::drop_header;
   else if (s.run.release_trace())
     release<<std::setprecision(10)<<"case,time_s,outer_m_s,inner_m_s,outer_m,inner_m,outer_n,inner_n\n";
   for (int k=0;k<=steps;++k) {
-    const double t=k*dt;
+    // Advance the same state on a finer grid for opening and landing.
+    // The boundary position belongs to the completed tray hold.
+    const bool landing=placing && k>=boundary;
+    if (landing) m->opt.timestep=fine;
+    const double t=landing?oring::capture::stop+(k-boundary)*fine:k*dt;
     if (std::abs(d->time-t)>1e-9) throw std::runtime_error("Unexpected reset");
     arm.command(d);
     for (auto* clip:{&left,&right}) for (int motor:clip->drive)
       d->ctrl[motor]=s.opening(t,clip->right);
     mj_step1(m,d);
+    deposit::Motion motion;
+    if (placing) motion.read(m,d);
     left.blades.sample(m,d,dl,false);
     right.blades.sample(m,d,dr,false);
     left.pads.prepare(d);
@@ -162,7 +179,7 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
     for (const auto& w:d->warning) if (w.number) throw std::runtime_error("Solver warning");
     a.sample(m,d,t);
     b.sample(m,d,t);
-    const auto l=left.pads.measure(m,d,&right.pads),v=right.pads.measure(m,d,&left.pads);
+    const auto l=left.pads.measure(m,d,&right.pads,base),v=right.pads.measure(m,d,&left.pads,base);
     const double le=arm.error(d,t),re=arm.receiver_error(d,t);
     if (!std::isfinite(le+re)) throw std::runtime_error("Invalid tool position");
     if (left.at_stop(m,d) || right.at_stop(m,d)) r.faults|=1;
@@ -186,7 +203,41 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
       if (carrying) {
         carry.contact(m,t,l.other?l.other_geom:v.other_geom);
         const auto pos=opening.measure(d->flexvert_xpos,s.run.nodes);
-        carry.sample(s.run,t,pos,l,v,left_arc-z,local-rz);
+        if (k<=boundary) carry.sample(s.run,t,pos,l,v,left_arc-z,local-rz);
+        if (placing) {
+          if (k==boundary) {
+            auto before=r;
+            before.bend=std::max(dl.maximum(),dr.maximum());
+            before.left_gap=std::min(a.tip,a.shaft)-Beam::allowance(dl.maximum());
+            before.right_gap=std::min(b.tip,b.shaft)-Beam::allowance(dr.maximum());
+            before.pair=a.pair;
+            Transfer prior{before};
+            prior.finish();
+            carry.finalize(prior.r,hold,arm.peak_speed());
+            drop.arrived=carry.arrived(prior.r);
+            if (!drop.arrived) r.faults|=2048;
+          }
+          const bool sample=landing?(k-boundary)%std::lround(.001/fine)==0:k%stride==0;
+          const double lz=std::min(d->geom_xpos[3*a.tip_geom+2],d->geom_xpos[3*left.pads.inner()+2])-.000070;
+          const double rz=std::min(d->geom_xpos[3*b.tip_geom+2],d->geom_xpos[3*right.pads.inner()+2])-.000070;
+          deposit::Reaction force;
+          force.read(m,d,base);
+          const deposit::Inspection scan(d->flexvert_xpos,sample || t>=inspect-1e-9?s.run.nodes:0,a.plate.floor);
+          drop.sample(t,l,v,pos,motion,force,opening.top,lz,rz,scan);
+          if (record && sample)
+            trace<<t<<','<<l.tip<<','<<l.heel<<','<<v.tip<<','<<v.heel<<','<<pos.bottom<<','
+                 <<motion.top<<','<<force.up<<','<<motion.speed<<','<<lz<<','<<rz<<','
+                 <<pos.inside<<','<<scan.hits<<','<<l.overlap<<'\n';
+          const int ms=std::lround(1000*t);
+          const bool film=ms<=4100?ms%20==0:ms<=4250?ms%2==0:ms%10==0;
+          if (views && sample && film)
+            views->save_deposit(m,d,frames/(std::to_string(frame++)+".ppm"),s.run.plate,
+                                t,l.normal(),v.normal(),pos.rim,pos.inside,
+                                !r.faults && !r.strikes && r.overlap<5e-6 && r.strain<.05 &&
+                                r.tracking<.00015 && carry.loss<0,scan.clear,
+                                drop.release>=0 && !drop.regrip,motion.speed);
+          continue;
+        }
         if (record && k%stride==0)
           trace<<t<<','<<l.tip<<','<<l.heel<<','<<v.tip<<','<<v.heel<<','
                <<pos.x<<','<<pos.y<<','<<pos.bottom<<','<<pos.rim<<','<<pos.inside<<','
@@ -231,12 +282,14 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
   r.pair=a.pair;
   r.bend=std::max(dl.maximum(),dr.maximum());
   transfer.finish();
+  if (placing) return {drop.row(r,carry),trace.str(),{}};
   if (carrying) return {carry.row(r,hold,arm.peak_speed()),trace.str(),{}};
   return {peeling?hold.row(r,loss):r.row(),trace.str(),release.str()};
 }
 
 using Key=std::tuple<std::string,int,double>;
 std::set<Key> cases(const std::string& experiment) {
+  if (experiment.starts_with("deposit")) return deposit::cases(experiment);
   if (experiment.starts_with("tray")) return tray::cases(experiment);
   if (experiment.starts_with("peel")) return peel::cases(experiment);
   std::set<Key> keys;
@@ -268,6 +321,7 @@ void review(const fs::path& dir) {
   std::ifstream in(dir/"validation.csv");
   std::string line;
   if (!std::getline(in,line)) throw std::runtime_error("Missing capture header");
+  if (line==deposit::header) return deposit::review(in,dir);
   if (line==tray::header) return tray::review(in,dir);
   if (line==peel::header) return peel::review(in,dir);
   if (line!=columns) throw std::runtime_error("Bad capture header");
@@ -382,6 +436,7 @@ void test() {
 }  // namespace
 
 int main(int argc,char** argv) try {
+  if (argc==2 && std::string_view(argv[1])=="--test-deposit") { deposit::test(); return 0; }
   if (argc==2 && std::string_view(argv[1])=="--test-tray") { tray::test(); return 0; }
   if (argc==2 && std::string_view(argv[1])=="--test-peel") { peel::test(); return 0; }
   if (argc==2 && std::string_view(argv[1])=="--test") { test(); return 0; }
@@ -443,7 +498,7 @@ int main(int argc,char** argv) try {
     if (sample!=simulate(m,d.get(),left,right,script,true,nullptr,frames))
       throw std::runtime_error("Reset replay changed");
     if (!(std::ofstream(dir/"trajectory.csv")<<sample.trace) ||
-        !(std::ofstream(csv)<<(c.tray()?tray::header:c.peel()?peel::header:columns)<<'\n'))
+        !(std::ofstream(csv)<<(c.deposit()?deposit::header:c.tray()?tray::header:c.peel()?peel::header:columns)<<'\n'))
       throw std::runtime_error("Cannot write recording");
   }
   if (c.release_trace() && !(std::ofstream(dir/"release.csv")<<sample.release))

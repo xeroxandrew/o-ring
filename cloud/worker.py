@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from cloud.trials import DUAL_ARM, PEEL, SHALLOW, TRAY, extraction_cases
+from cloud.trials import DEPOSIT, DUAL_ARM, PEEL, SHALLOW, TRAY, extraction_cases
 
 
 SOURCES = (
@@ -29,6 +29,7 @@ STATION = (
     "src/simulation/capture.cpp", "src/physics/capture.h", "cloud/capture_report.py",
     "src/physics/peel.h", "cloud/peel_report.py",
     "src/physics/tray.h", "cloud/tray_report.py",
+    "src/physics/deposit.h", "cloud/deposit_report.py",
 )
 
 
@@ -45,7 +46,8 @@ def make_job(volume_name: str, experiment: str):
 
     cores = worker_cores(experiment)
     capture = experiment in DUAL_ARM
-    tray = experiment in TRAY
+    deposit = experiment in DEPOSIT
+    tray = experiment in TRAY or deposit
     peel = experiment in PEEL or tray
     blades = capture or experiment in ("bend", "tolerance", "margin", *SHALLOW)
     extraction = blades or experiment in {"flank", "lift", "replay", "seat", "clasp"}
@@ -289,7 +291,7 @@ def make_job(volume_name: str, experiment: str):
                         "libx264", "-threads", "2", "-crf", "17", "-pix_fmt", "yuv420p",
                         *(["-vf", "tpad=stop_mode=clone:stop=19"] if capture or experiment in SHALLOW else []),
                         "-movflags", "+faststart", build / "views.mp4")
-                preview = ("200.ppm" if tray else "115.ppm" if peel else
+                preview = ("320.ppm" if deposit else "200.ppm" if tray else "115.ppm" if peel else
                            "29.ppm" if experiment == "station" else "17.ppm")
                 execute(*encode, "-i", frames / preview,
                         "-q:v", "2", run / "preview.jpg")
@@ -311,7 +313,9 @@ def make_job(volume_name: str, experiment: str):
                     from cloud.contact_report import render_report
                     test_contact(build, run)
                 elif extraction:
-                    if tray:
+                    if deposit:
+                        from cloud.deposit_report import render_report
+                    elif tray:
                         from cloud.tray_report import render_report
                     elif peel:
                         from cloud.peel_report import render_report
@@ -357,13 +361,15 @@ def make_job(volume_name: str, experiment: str):
                     "model": "models/station.xml" if station else "models/fixtures/reference.xml",
                     "mujoco_version": version,
                     "mujoco_archive_sha256": digest,
-                    "steps": round(summary["duration_s"] / summary["timestep_s"]),
+                    "steps": summary["steps"] if deposit else round(summary["duration_s"] / summary["timestep_s"]),
                     "timestep_s": summary["timestep_s"],
                     "build_type": "Release",
                     "location": {"provider": "modal", "volume": volume_name, "directory": artifact_id},
                 }
                 if station:
                     # The movie stays outside the volume inventory. Return it once to the launcher.
+                    if deposit:
+                        config["landing_dt_s"] = summary["landing_dt_s"]
                     movie = build / "views.mp4"
                     if not 0 < movie.stat().st_size <= VIDEO_LIMIT:
                         raise ValueError

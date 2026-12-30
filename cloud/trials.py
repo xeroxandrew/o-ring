@@ -4,7 +4,8 @@ SHALLOW = ("depth", "refine", "damping", "threshold")
 CAPTURE = ("capture", "handoff", "timing", "finest", "slipout")
 PEEL = ("peel", "peelmesh", "peeltime", "peeldrop", "peelpad", "peelseat")
 TRAY = ("tray", "traymesh", "traytime", "traygrip")
-DUAL_ARM = CAPTURE + PEEL + TRAY
+DEPOSIT = ("deposit", "depositmesh", "deposittime")
+DUAL_ARM = CAPTURE + PEEL + TRAY + DEPOSIT
 
 
 def _shallow_cases(experiment):
@@ -37,6 +38,8 @@ def extraction_cases(experiment, tool):
                                             "five", "ten", "twenty")]
     if experiment == "tray":
         return [(96, 25, name) for name in (*poses, "inward", "near", "five")]
+    if experiment == "deposit":
+        return [(96, 25, name) for name in (*poses, "inward", "closed", "stay")]
     if experiment == "traygrip":
         return [(96, 25, name) for name in ("nominal", "original", "damped", "double",
                                             "matched", "longer", "edge", "five")]
@@ -50,14 +53,15 @@ def extraction_cases(experiment, tool):
         return [(96, 25, name) for name in ("nominal", "passive", "legacy", "soft", "medium", "firm",
                                             "edge", "inward", "firm_edge", "firm_inward",
                                             "gentle", "gentle_edge")]
-    if experiment in ("handoff", "peelmesh", "traymesh"):
+    if experiment in ("handoff", "peelmesh", "traymesh", "depositmesh"):
         mesh = [(n, 25, name) for name in poses for n in (96, 192)]
         mesh.extend((96, 25, name) for name in ("half", "limit_half", "edge_half"))
         if experiment == "handoff":
             mesh.extend((96, 6.25, name) for name in ("open", "smooth", "supported", "nominal"))
         return mesh
     timesteps = {"timing": (25, 50, 12.5, 6.25), "finest": (25, 6.25, 3.125),
-                 "peeltime": (25, 12.5, 6.25), "traytime": (25, 12.5, 6.25)}
+                 "peeltime": (25, 12.5, 6.25), "traytime": (25, 12.5, 6.25),
+                 "deposittime": (25, 12.5, 6.25)}
     if experiment in timesteps:
         return [(96, dt, name) for name in poses for dt in timesteps[experiment]]
     if experiment == "slipout":

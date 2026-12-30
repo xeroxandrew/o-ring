@@ -14,6 +14,7 @@ cloud/__init__.py
 cloud/artifacts.py
 cloud/capture_report.py
 cloud/contact_report.py
+cloud/deposit_report.py
 cloud/extraction_report.py
 cloud/fixture.py
 cloud/gate.py
@@ -42,6 +43,7 @@ scripts/publication.py
 src/physics/blade.h
 src/physics/capture.h
 src/physics/clearance.h
+src/physics/deposit.h
 src/physics/extraction.h
 src/physics/fixture.cpp
 src/physics/friction.cpp
@@ -66,6 +68,7 @@ tests/reference.cmake
 tests/test_artifacts.py
 tests/test_capture_report.py
 tests/test_contact_report.py
+tests/test_deposit_report.py
 tests/test_extraction_report.py
 tests/test_fixture.py
 tests/test_gate.py

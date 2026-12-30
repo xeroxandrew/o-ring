@@ -120,7 +120,7 @@ struct Carry {
     if (retained(r) && inside<0 && rim>=.002 && error<=.001) return "short";
     return "unsafe";
   }
-  std::string row(Result& r,const peel::Hold& h,double peak) {
+  void finalize(Result& r,const peel::Hold& h,double peak) {
     const auto& c=r.run;
     if (samples!=1+std::lround((stop-arrive)/c.dt) ||
         h.samples!=1+std::lround((depart-peel::hold)/c.dt))
@@ -131,6 +131,10 @@ struct Carry {
     peel_gap=h.gap;
     peel_slip=std::max(h.ls,h.rs);
     if (!r.faults && !h.cleared(r)) r.faults|=1024;
+  }
+  std::string row(Result& r,const peel::Hold& h,double peak) {
+    finalize(r,h,peak);
+    const auto& c=r.run;
     std::ostringstream o;
     o<<std::setprecision(17)<<c.plate<<",hook,"<<c.experiment<<','<<c.mode<<','<<c.nodes<<','
      <<c.dt<<','<<c.shallow()<<','<<c.radial()<<','<<c.impedance_ratio()<<','

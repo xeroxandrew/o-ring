@@ -207,9 +207,8 @@ class ContactViews {
     write(output);
   }
 
-  void save_tray(const mjModel* m, mjData* d, const std::filesystem::path& file,
-                 const std::string& plate, double t, double left, double right,
-                 double above_rim, double inside, bool valid) {
+ private:
+  void tray_views(const mjModel* m, mjData* d, double t, bool deposit) {
     // Follow the actual ring even if a clip loses its grip. Keep a fixed
     // overhead view of the whole route so translation remains visible.
     if (m->nflex!=1 || m->flex_vertnum[0]<3) throw std::runtime_error("Missing tray ring");
@@ -220,19 +219,58 @@ class ContactViews {
     const auto [x,y,z]=center;
     const double lift=std::clamp(z-.008,0.,.024);
     mjr_rectangle({0,0,width,height}, .04f, .09f, .12f, 1);
-    fixture(m,d,macro,"Ring and clips",z+.003-.4*lift,.046+1.5*lift,120,-30,x,y);
-    fixture(m,d,{864,578,400,225},"Side profile",z+.002-.3*lift,.038,90,-12,x,y);
-    fixture(m,d,{864,343,400,225},"Plate to tray",.012,.250,147,-89,.065,.110);
+    // Tilt over the near wall on approach, then hold the camera height
+    // fixed so the ring visibly descends to the tray floor.
+    const double u=deposit?std::clamp((t-3.5)/.5,0.,1.):0.;
+    const double f=u*u*(3-2*u);
+    fixture(m,d,macro,"Ring and clips",std::lerp(z+.003-.4*lift,.014,f),
+            std::lerp(.046+1.5*lift,.061,f),120,-30-32*f,x,y);
+    if (deposit)
+      fixture(m,d,{864,578,400,225},"Groove",.008,.056,90,-89);
+    else
+      fixture(m,d,{864,578,400,225},"Side profile",z+.002-.3*lift,.038,90,-12,x,y);
+    // Look from inside the far wall to see the seal touch down.
+    if (deposit && t>=3.9)
+      fixture(m,d,{864,343,400,225},"Tray profile",.014,.048,270,-10,x,y);
+    else
+      fixture(m,d,{864,343,400,225},"Plate to tray",.012,.250,147,-89,.065,.110);
     view(m,d,{864,108,400,225},"overview","Station");
+  }
 
-    const char* phase=t<.35?"INSERT":t<.48?"SEAT":std::min(left,right)<=1e-7?"GRIP LOST":
-                      t<.60?"FIRST LIFT":t<.85?"PICKER HOLD":t<1.25?"PEEL":t<1.35?"HOLD":
-                      above_rim<=0?"BELOW RIM":inside<0?"ABOVE RIM":"OVER TRAY";
+  static const char* tray_phase(double t,double left,double right,double above_rim,double inside) {
+    return t<.35?"INSERT":t<.48?"SEAT":std::min(left,right)<=1e-7?"GRIP LOST":
+           t<.60?"FIRST LIFT":t<.85?"PICKER HOLD":t<1.25?"PEEL":t<1.35?"HOLD":
+           above_rim<=0?"BELOW RIM":inside<0?"ABOVE RIM":"OVER TRAY";
+  }
+
+ public:
+  void save_tray(const mjModel* m, mjData* d, const std::filesystem::path& file,
+                 const std::string& plate, double t, double left, double right,
+                 double above_rim, double inside, bool valid) {
+    tray_views(m,d,t,false);
+    const char* phase=tray_phase(t,left,right,above_rim,inside);
     header("Tray transfer  /  Plate "+plate,t,valid?phase:"INVALID",!valid);
     metric(0,"Picker normal",left*1000,"mN");
     metric(1,"Receiver normal",right*1000,"mN");
     metric(2,"Ring bottom vs rim",above_rim*1000,"mm");
     metric(3,"Inside tray (XY)",inside*1000,"mm");
+    write(file);
+  }
+
+  void save_deposit(const mjModel* m, mjData* d, const std::filesystem::path& file,
+                    const std::string& plate, double t, double left, double right,
+                    double above_rim, double inside, bool valid, bool empty,
+                    bool released, double speed) {
+    tray_views(m,d,t,true);
+    const bool inspecting=t>=4.60-1e-9;
+    const char* phase=t<=4.10+1e-9?tray_phase(t,left,right,above_rim,inside):
+                      !released?(t<4.135?"OPENING":"AWAIT RELEASE"):inside<0?"OUTSIDE TRAY":
+                      t<4.25?"UNLOADED":t<4.55?"WITHDRAW":inspecting?"INSPECT":"SETTLE";
+    header("Tray release  /  Plate "+plate,t,valid?phase:"INVALID",!valid);
+    metric(0,"Picker normal",left*1000,"mN");
+    metric(1,"Receiver normal",right*1000,"mN");
+    metric(2,"Max vertex speed",speed*1000,"mm/s");
+    metric(3,inspecting?"Groove inspection":"Groove occupancy",empty?"Empty":"Occupied");
     write(file);
   }
 

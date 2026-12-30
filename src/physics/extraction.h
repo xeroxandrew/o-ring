@@ -31,6 +31,7 @@ class Pads {
     return c.flex[1]==0 ? 1 : c.flex[0]==0 ? 0 : -1;
   }
  public:
+  int inner() const { return heel; }
   Pads(mjModel* m, bool hook, bool frictionless, bool clip,const std::string& prefix="left_",
        patch::Response pad_response={})
       : body(mj_name2id(m,mjOBJ_BODY,(prefix+"tool").c_str())),
@@ -99,7 +100,7 @@ class Pads {
     return peak;
   }
 
-  Load measure(const mjModel* m, mjData* d,const Pads* other=nullptr) {
+  Load measure(const mjModel* m, mjData* d,const Pads* other=nullptr,int tray_base=-1) {
     Load load;
     double inward_x=1,inward_y=0;  // The single picker works at the -X meridian.
     if (other) {
@@ -121,7 +122,7 @@ class Pads {
       if (side<0) { load.strike=true; continue; }
       const int geom=c.geom[1-side];
       if (geom<0) throw std::runtime_error("Unexpected self-contact");
-      if (m->geom_bodyid[geom]==plate) continue;
+      if (m->geom_bodyid[geom]==plate || geom==tray_base) continue;
       // Each clip projects only its own pad rows. Overlap and rigid strikes
       // remain global, as does contact on either clip outside its two pads.
       if (other && (geom==other->tip || geom==other->heel)) continue;

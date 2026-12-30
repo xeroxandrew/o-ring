@@ -160,6 +160,10 @@ class LaunchTests(unittest.TestCase):
         for suffix in ("mesh", "time"):
             self.assertEqual(extraction_cases("tray" + suffix, "hook"),
                              extraction_cases("peel" + suffix, "hook"))
+            self.assertEqual(extraction_cases("deposit" + suffix, "hook"),
+                             extraction_cases("tray" + suffix, "hook"))
+        self.assertEqual(extraction_cases("deposit", "hook"), [(96, 25, name) for name in
+                         ("nominal", "limit", "edge", "inward", "closed", "stay")])
 
     def test_peel_replay_and_refinements(self):
         from cloud.trials import extraction_cases
@@ -257,7 +261,7 @@ class LaunchTests(unittest.TestCase):
                             for call in station.call_args_list:
                                 self.assertEqual(call.kwargs, dict(tool="hook", pads=False, clip=True,
                                                                    flexible=True, capture=True,
-                                                                   opposed=experiment.startswith(("peel", "tray"))))
+                                                                   opposed=experiment.startswith(("peel", "tray", "deposit"))))
                         self.assertEqual(reviewed, [] if fail else list(map(str, range(len(cases)))))
                         if experiment == "peeldrop" and not fail:
                             self.assertEqual(merged, ["case,time_s,gap_m", *drop_rows.splitlines()])

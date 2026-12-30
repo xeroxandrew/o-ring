@@ -190,7 +190,13 @@ _RECORDINGS = {"contact": _CONTACT, "flank": _FLANK, "lift": _LIFT, "replay": _R
                "peel": _PEEL, "peelmesh": _PEELMESH, "peeltime": _PEELTIME,
                "peeldrop": _PEELDROP, "peelpad": _PEELPAD, "peelseat": _PEELSEAT,
                "tray": _TRAY, "traymesh": _TRAYMESH, "traytime": _TRAYTIME,
-               "traygrip": _TRAYGRIP}
+               "traygrip": _TRAYGRIP,
+               "deposit": {**_LINKED, "name": "YAM tray release",
+                           "description": "Release the ring, withdraw both clips and inspect the groove."},
+               "depositmesh": {**_LINKED, "name": "YAM deposit mesh refinement",
+                               "description": "Repeat the deposit on denser and shifted meshes."},
+               "deposittime": {**_LINKED, "name": "YAM deposit timestep refinement",
+                               "description": "Refine the approach, release and landing timesteps."}}
 MEMBERS = sorted(_STATION_FILES | _CONTACT_FILES | {"views.mp4", "release.csv"})
 
 
