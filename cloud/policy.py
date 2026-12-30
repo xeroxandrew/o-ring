@@ -3,6 +3,7 @@ import csv
 import copy
 from concurrent.futures import ThreadPoolExecutor
 from html import escape
+import io
 import json
 import math
 import os
@@ -119,20 +120,22 @@ def check(row, timings, task, window):
     return result
 
 
-def guard_inputs(source, plate):
-    from cloud.artifacts import verify
+def guard_inputs(volume, source, plate):
+    """Verify both input files before reserving compute. Send only the selected rows."""
+    from cloud.artifacts import read_remote
 
-    root = Path("/artifacts")
-    if not source or verify(root, source["artifact_id"]) != source:
-        raise ValueError("Invalid source recording")
-    path = root / source["artifact_id"]
-    original = json.loads((path / "summary.json").read_text())
+    def read(name):
+        owner, data = read_remote(volume, source["artifact_id"], name)
+        if owner != source:
+            raise ValueError("Invalid source recording")
+        return data.decode()
+
+    original = json.loads(read("summary.json"))
     cases = [tuple(t) for t in original["protocol"]["cases"]]
     if (original["experiment"] != "pi05ring" or original["plate"] != plate
             or cases != CASES["pi05ring"] or not original["replay_identical"]):
         raise ValueError("Mismatched policy protocol")
-    with (path / "trajectory.csv").open() as stream:
-        rows = list(csv.DictReader(stream))
+    rows = list(csv.DictReader(io.StringIO(read("trajectory.csv"))))
     inputs = {}
     for task, seed, _ in CASES["guardcheck"]:
         n = 19 if task == "guard_prefix" else 1
@@ -141,7 +144,7 @@ def guard_inputs(source, plate):
             raise ValueError("Missing source frames")
         tape = [struct.pack("<14f", *(float(row[f"target_{j}"]) for j in range(14))) for row in sample]
         inputs[task] = tape, sample
-    return inputs
+    return dict(inputs=inputs, source_sha256=source["video"]["sha256"], source_commit=source["git_commit"])
 
 
 def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
@@ -155,8 +158,8 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
     inputs = {}
     if experiment == "guardcheck":
         mark("guard-source")
-        inputs = guard_inputs(replay, plate)
-        protocol.update(source_sha256=replay["video"]["sha256"], source_commit=replay["git_commit"])
+        inputs = replay["inputs"]
+        protocol.update(source_sha256=replay["source_sha256"], source_commit=replay["source_commit"])
     elif experiment not in ("interface", "stockcheck"):
         from cloud.pi05 import Yam
         cache = Path("/artifacts/checkpoints")

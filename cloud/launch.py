@@ -201,10 +201,16 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None):
         raise Blocked("Only guardcheck requires --replay-from with a pi05ring recording.")
     replay = None
     if replay_from is not None:
+        from cloud.policy import guard_inputs
+
         replay = lookup(replay_from)
         if (not replay_from.startswith(f"hook-{plate.lower()}-")
                 or replay["name"] != artifacts._RECORDINGS["pi05ring"]["name"]):
             raise Blocked("Expected a pretrained recording from the same plate.")
+        try:
+            replay = guard_inputs(volume_name(), replay, plate)
+        except (KeyError, OSError, ValueError) as exc:
+            raise Blocked("Unable to verify the original targets and protocol.") from exc
     if phase == "policy" and (plate not in ("A", "B") or tool != "hook" or
                               (experiment in ("stockcheck", "pi05block") and plate != "A")):
         raise Blocked("Invalid policy fixture.")
