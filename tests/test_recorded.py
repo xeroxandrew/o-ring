@@ -113,3 +113,31 @@ class MotionTests(unittest.TestCase):
         with patch.object(recorded, "_read", side_effect=RuntimeError("private diagnostics")):
             with self.assertRaisesRegex(RuntimeError, "^recorded-moving-metadata$"):
                 recorded.moving(None, None)
+
+    def test_right_cycles_ignore_earlier_left_closures(self):
+        right = recorded._cycles(self.q[60:], self.z[60:], arms=(1,))
+        self.assertEqual([phase for phase, _, _ in right], ["approach", "closure", "lift"])
+        self.assertTrue(all(arm == 1 and i >= 60 for _, arm, i in right))
+        with self.assertRaises(ValueError):
+            recorded._cycles(self.q[60:120], self.z[60:120], arms=(1,))
+
+    def test_later_video_preserves_timestamp_precision(self):
+        log = b"Parsed_showinfo_2 n: 0 pts: 1200066667 pts_time:1200.07 s:640x360\n"
+        self.assertAlmostEqual(recorded._times(log, [1200.066667], True), 0)
+        with self.assertRaises(ValueError):
+            recorded._times(log, [1200.1], True)
+
+    def test_no_right_motion_skips_all_images(self):
+        with patch.object(recorded, "_right_selection", return_value=None), \
+                patch.object(recorded, "_frames") as decode:
+            metrics, sheet = recorded.right_motion(None, None)
+            self.assertEqual(metrics["status"], "no-motion")
+            self.assertIsNone(sheet)
+            decode.assert_not_called()
+
+    def test_right_motion_failure_stays_private(self):
+        with patch.object(recorded, "_right_selection", side_effect=ValueError("private diagnostics")):
+            metrics, sheet = recorded.right_motion(None, None)
+            self.assertIsNone(sheet)
+            self.assertEqual(metrics["unavailable"], "right-selection")
+            self.assertNotIn("private", str(metrics))
