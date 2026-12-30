@@ -23,6 +23,18 @@ class PolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             policy.respond(p, None, "ring", 4)
 
+    def test_stock_controls_cannot_replace_model_predictions(self):
+        self.assertEqual([(task.removeprefix("demo_"), seed, window)
+                          for task, seed, window in policy.CASES["stockcheck"]],
+                         policy.CASES["pi05block"])
+        sample = bytes(4+56) + b"".join(bytes([v])*policy.PIXELS for v in range(3))
+        for task in policy.STOCK:
+            proc = SimpleNamespace(stdout=io.BytesIO(sample), stdin=io.BytesIO())
+            self.assertEqual(policy.respond(proc, None, "demo_"+task, 4), [0])
+            proc.stdout.seek(0)
+            with self.assertRaises(ValueError):
+                policy.respond(proc, None, task, 4)
+
     def test_completed_and_partial_chunks(self):
         row = ["ring", "5", "100", ".01", ".0001", "plate_clearance"] + ["0"]*(len(policy.FIELDS)-6)
         self.assertEqual(policy.check(row, [10, 15], "ring", 4)["frames"], 5)

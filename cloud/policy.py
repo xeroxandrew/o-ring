@@ -22,8 +22,10 @@ PROMPTS = {
     "ring": "Remove the black O-ring from the groove with both arms, put it in the green tray and withdraw both tools.",
 }
 # First pair compares horizons at fixed noise. The second tests a fresh noise stream.
+STOCK = ("reach", "block", "both")
 CASES = {"interface": [("mock", 0, 4), ("hold", 0, 4)],
-         "pi05block": [(name, 0, 4) for name in ("reach", "block", "both")],
+         "stockcheck": [("demo_"+name, 0, 4) for name in STOCK],
+         "pi05block": [(name, 0, 4) for name in STOCK],
          "pi05ring": [("ring", seed, window) for seed in (0, 1) for window in (4, 16)]}
 FIELDS = ("task frames steps elapsed_s dt_s outcome success limited slewed left_yaw right_yaw "
           "left_closing right_opening nearest_m lift_m touched engaged lifted retained captured "
@@ -49,7 +51,7 @@ def respond(proc, model, task, window):
         if not all(map(math.isfinite, struct.unpack("<14f", q))) or len(set(rgb)) != 3:
             raise ValueError("Invalid observation")
         if model is None:
-            if task not in ("mock", "hold"):
+            if task not in ("mock", "hold") and task not in {"demo_"+name for name in STOCK}:
                 raise ValueError("Missing checkpoint")
             reply = q*16
             elapsed = 0
@@ -112,7 +114,7 @@ def evaluate(build, run, plate, experiment, execute, mark, volume):
     protocol = dict(cases=CASES[experiment], fps=30, chunk=16, shape=[360, 640, 3],
                     cameras=["overhead", "left_wrist_cam", "right_wrist_cam"])
     model = None
-    if experiment != "interface":
+    if experiment not in ("interface", "stockcheck"):
         from cloud.pi05 import Yam
         cache = Path("/artifacts/checkpoints")
         model = Yam(cache, stage=mark)
@@ -185,7 +187,8 @@ def evaluate(build, run, plate, experiment, execute, mark, volume):
 
 def render_report(run, tag):
     data = json.loads((run/"summary.json").read_text())
-    name = {"interface": "Interface check", "pi05block": "Block and reach",
+    name = {"interface": "Interface check", "stockcheck": "Scripted stock controls",
+            "pi05block": "Block and reach",
             "pi05ring": "Ring extraction"}[data["experiment"]]
     policy = _policy(tag).replace("script-src 'unsafe-inline'", "script-src 'none'")
     columns = ["task", "seed", "window", "outcome", "elapsed_s", "limited", "slewed"]
@@ -196,7 +199,7 @@ def render_report(run, tag):
     table = "<tr>"+"".join(f"<th>{c}</th>" for c in columns)+"</tr>"
     for r in data["results"]:
         table += "<tr>"+"".join(f"<td>{fmt(r[c])}</td>" for c in columns)+"</tr>"
-    title = name + (" · "+data["plate"] if data["experiment"] != "pi05block" else "")
+    title = name if data["experiment"] in ("stockcheck", "pi05block") else name+" · "+data["plate"]
     html = f"""<!doctype html><html lang="en"><meta charset="utf-8">{policy}
 <title>{title}</title><style>body{{font:16px system-ui;max-width:1150px;margin:3em auto;color:#173449}}
 video{{width:100%}}table{{border-collapse:collapse}}td,th{{padding:6px;border-bottom:1px solid #ccc}}

@@ -34,8 +34,8 @@ STATION = (
     "src/simulation/policy.cpp", "cloud/policy.py", "cloud/pi05.py", "cloud/recorded.py",
 )
 
-POLICY = ("interface", "pi05block", "pi05ring")
-INFERENCE = POLICY[1:]
+INFERENCE = ("pi05block", "pi05ring")
+POLICY = ("interface", "stockcheck", *INFERENCE)
 
 
 def worker_cores(experiment):
@@ -404,7 +404,8 @@ def make_job(volume_name: str, experiment: str):
                     config.update(plate=plate, tool=tool, nodes=48 if experiment == "station" else 96,
                                   upstream=json.loads(Path("/opt/yam/source.json").read_text()))
                     if policy:
-                        config.update(protocol=summary["protocol"], nodes=0 if experiment == "pi05block" else 96)
+                        stock = experiment in ("stockcheck", "pi05block")
+                        config.update(protocol=summary["protocol"], nodes=0 if stock else 96)
                     if extraction:
                         model = "blade" if blades else "clip" if passive else "pads" if tool == "hook" else "probe"
                         config["tool_model"] = f"models/tools/{model}.xml"

@@ -37,6 +37,7 @@ class Arms {
   int contact_steps = 0;
   bool in_range = true;
 
+ public:
   // Planar elbow-up IK. After subtracting the fixed wrist-to-grasp vector,
   // the two effective links form a triangle. Link 3 has a 60 mm offset.
   static Pose solve(double x, double z, double pitch = std::numbers::pi / 4) {
@@ -55,6 +56,7 @@ class Arms {
     return {0, shoulder, elbow, shoulder - elbow - pitch, 0, 0};
   }
 
+ private:
   int find(mjtObj kind, const std::string& name) const {
     const int id = mj_name2id(m, kind, name.c_str());
     if (id < 0) throw std::runtime_error("Missing YAM component " + name);

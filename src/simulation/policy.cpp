@@ -30,10 +30,36 @@ Chunk request(int frame,const State& q,const Cameras& views) {
   return actions;
 }
 
+// Positive controls with known cube coordinates. Feed the same absolute
+// targets as a model would, without guiding the servos between frames.
+State stock_target(const std::string& task,const State& initial,int frame) {
+  const auto ramp=[frame](int first,int last) {
+    const double u=std::clamp(double(frame-first)/(last-first),0.,1.);
+    return u*u*(3-2*u);
+  };
+  State q=initial;
+  if(task=="demo_both") {
+    const auto up=oring::Arms::solve(.130,.260);
+    for(int side:{0,7}) for(int j=0;j<6;++j)
+      q[side+j]=std::lerp(double(initial[side+j]),up[j],ramp(0,36));
+    return q;
+  }
+  if(task!="demo_reach" && task!="demo_block")
+    throw std::runtime_error("Unknown stock control");
+  const auto down=oring::Arms::solve(.100,.020,std::numbers::pi/2);
+  const auto up=oring::Arms::solve(.100,.085,std::numbers::pi/2);
+  for(int j=0;j<6;++j) {
+    const double approach=std::lerp(double(initial[j]),down[j],ramp(0,39));
+    q[j]=std::lerp(approach,up[j],task=="demo_block"?ramp(65,82):0.);
+  }
+  if(task=="demo_block") q[6]=std::lerp(double(initial[6]),.21,ramp(49,57));
+  return q;
+}
+
 // Stock fingers and one free, 32 mm cube. A contact between an arm
 // and anything except the cube is a stop, including arm-arm contact.
 struct Block {
-  int block,site[2],base[2];
+  int block,site[2],base[2],fingers[2];
   double nearest=1,highest=0;
   int held=0;
   bool reached=false,lift=false,coordinated=false,touched=false;
@@ -45,6 +71,8 @@ struct Block {
       std::string p=i?"right_":"left_";
       site[i]=mj_name2id(m,mjOBJ_SITE,(p+"grasp_site").c_str());
       base[i]=mj_name2id(m,mjOBJ_BODY,(p+"arm").c_str());
+      fingers[i]=mj_name2id(m,mjOBJ_BODY,i?"left_right_finger":"left_left_finger");
+      if(site[i]<0 || base[i]<0 || fingers[i]<0) throw std::runtime_error("Missing stock arm");
     }
     if(block<0 || m->nu!=14) throw std::runtime_error("Missing free block");
   }
@@ -53,14 +81,18 @@ struct Block {
       for(;b>0;b=m->body_parentid[b]) if(b==base[0] || b==base[1]) return true;
       return false;
     };
-    bool contact=false;
+    bool contact[2]{};
     for(int i=0;i<d->ncon;++i) {
       const auto& c=d->contact[i];
       if(c.efc_address<0) continue;
       const int a=m->geom_bodyid[c.geom[0]],b=m->geom_bodyid[c.geom[1]];
       if(!arm(a)&&!arm(b)) continue;
       if(a!=block && b!=block) stop="rigid_contact";
-      else contact=touched=true;
+      else {
+        touched=true;
+        for(int body=a==block?b:a;body>0;body=m->body_parentid[body])
+          for(int j:{0,1}) contact[j]|=body==fingers[j];
+      }
     }
     const auto* x=d->xpos+3*block;
     const auto* l=d->site_xpos+3*site[0];
@@ -68,7 +100,7 @@ struct Block {
     nearest=std::min(nearest,mju_dist3(l,x));
     highest=std::max(highest,x[2]-.016);
     reached|=nearest<.05;
-    held=contact && x[2]>.036 ? held+1:0;
+    held=contact[0] && contact[1] && x[2]>.036 ? held+1:0;
     lift|=(held-1)*m->opt.timestep>=.100;
     coordinated|=l[2]>.23 && r[2]>.23;
   }
@@ -107,9 +139,14 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
         auto chunk=request(frame,state,*cam);
         // Interface mode sends an echo through the same binary bridge.
         // The excitation is generated here, never by the model adapter.
-        if(task=="mock" || task=="hold") {
+        if(task=="mock" || task=="hold" || task.starts_with("demo_")) {
+          int index=frame;
           for(auto& a:chunk) {
             if(a!=state) throw std::runtime_error("Incorrect state echo");
+            if(task.starts_with("demo_")) {
+              a=stock_target(task,initial,index++);
+              continue;
+            }
             a=initial;
             if(task=="mock") {
               a[0]+=.045f;
@@ -163,9 +200,9 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
     if(task=="hold") success=seal->hits==128 && !seal->engaged;
     else if(task=="mock") success=moved[0]>.015 && moved[1]>.01 && finger[0]>.2 && finger[1]>.1;
     else if(task=="ring") success=seal->deposited;
-    else if(task=="reach") success=block->reached;
-    else if(task=="block") success=block->lift;
-    else if(task=="both") success=block->coordinated;
+    else if(task=="reach" || task=="demo_reach") success=block->reached;
+    else if(task=="block" || task=="demo_block") success=block->lift;
+    else if(task=="both" || task=="demo_both") success=block->coordinated;
     else throw std::runtime_error("Unknown task");
     stop=success?"success":"horizon";
   }

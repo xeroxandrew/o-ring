@@ -198,7 +198,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None):
     if not phase or cfg.get("phase", "reference") != phase:
         raise Blocked("Experiment differs from the approved allocation.")
     if phase == "policy" and (plate not in ("A", "B") or tool != "hook" or
-                              (experiment == "pi05block" and plate != "A")):
+                              (experiment in ("stockcheck", "pi05block") and plate != "A")):
         raise Blocked("Invalid policy fixture.")
     if phase == "extraction" and (plate not in ("A", "B") or tool not in ("hook", "probe")
                                   or (experiment not in ("lift", "replay") and tool != "hook")
