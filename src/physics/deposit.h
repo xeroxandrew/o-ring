@@ -18,8 +18,8 @@ inline int configure(mjModel* m,const Trial& t) {
   const double tau=base_tau_us*1e-6;
   if (g<0 || m->geom_type[g]!=mjGEOM_BOX || tau<2*landing_step(t))
     throw std::runtime_error("Missing tray or underresolved impact");
-  // Only the landing surface gets the short response. Before release
-  // the carry check requires clearance above the entire rim.
+  // Only the landing surface gets the short response. Require both
+  // clips to unload before the first tray reaction.
   m->geom_priority[g]=1;
   m->geom_solref[mjNREF*g]=tau;
   m->geom_solref[mjNREF*g+1]=1;
@@ -101,9 +101,13 @@ struct Inspection {
         if (blocked[j]) continue;
         const auto [u,v]=probes[j];
         const double t=project(u,v);
-        const double z=a[2]+t*(b[2]-a[2]);
-        const double dx=a[0]+t*x-u,dy=a[1]+t*y-v,dz=z-std::clamp(z,floor,.008);
-        if (dx*dx+dy*dy+dz*dz<=section*section) { blocked[j]=true; ++hits; }
+        // For a sloping edge, the nearest point can be at a probe end.
+        const double dz=b[2]-a[2],z=a[2]+t*dz;
+        const double h=std::clamp(z,floor,.008);
+        const double u3=rr+dz*dz;
+        const double q=u3>0?std::clamp(((u-a[0])*x+(v-a[1])*y+(h-a[2])*dz)/u3,0.,1.):0.;
+        const double dx=a[0]+q*x-u,dy=a[1]+q*y-v,dh=a[2]+q*dz-h;
+        if (dx*dx+dy*dy+dh*dh<=section*section) { blocked[j]=true; ++hits; }
       }
     }
   }
@@ -116,7 +120,7 @@ struct Drop {
   bool arrived=false,empty=true,regrip=false;
 
   bool settled() const {
-    return release>=4100 && impact>release && down>0 && !regrip && inside>=.002 &&
+    return release>=open_at*1000 && impact>release && down>0 && !regrip && inside>=.002 &&
            below>=.002 && speed<=.005 && std::abs(support-weight)<=.05*weight;
   }
   bool withdrawn() const { return withdraw>=.010 && clearance>=.010; }
@@ -142,7 +146,7 @@ struct Check : Drop {
     overlap=std::max(overlap,f.overlap);
     if (f.up>loaded && impact<0) { impact=t*1000; down=-v.vz; }
     if (t<stop-1e-9) return;
-    if (std::abs(t-stop)<1e-9) { left=lz; right=rz; }
+    if (std::abs(t-open_at)<1e-9) { left=lz; right=rz; }
     inside=std::min(inside,p.inside);
     const bool free=std::max({l.tip,l.heel,r.tip,r.heel})<=loaded;
     if (free && release<0) release=t*1000;
@@ -185,7 +189,7 @@ inline std::set<peel::Key> cases(const std::string& experiment) {
 
 inline double change(const Drop& a,const Drop& b) {
   if (a.outcome(0)!="deposited" || b.outcome(0)!="deposited") return INFINITY;
-  return std::max({std::abs(a.release-b.release)/15.,
+  return std::max({std::abs(a.release-b.release)/4.,
       std::abs((a.impact-a.release)/(b.impact-b.release)-1),std::abs(a.down/b.down-1),
       std::abs(a.inside/b.inside-1),std::abs(a.below/b.below-1),
       std::abs(a.withdraw/b.withdraw-1),std::abs(a.clearance/b.clearance-1),
@@ -249,7 +253,8 @@ inline void review(std::istream& in,const std::filesystem::path& dir) {
   out<<std::boolalpha<<std::setprecision(17)<<"{\"plate\":\""<<run.plate
      <<"\",\"tool\":\"hook\",\"experiment\":\""<<run.experiment
      <<"\",\"duration_s\":"<<finish<<",\"hold_start_s\":"<<inspect<<",\"timestep_s\":"<<run.dt
-     <<",\"steps\":"<<std::lround(stop/run.dt)+std::lround((finish-stop)/landing_step(run))
+     <<",\"steps\":"<<std::lround(open_at/run.dt)+std::lround((finish-open_at)/landing_step(run))
+     <<",\"open_s\":"<<open_at
      <<",\"landing_dt_s\":"<<landing_step(run)
      <<",\"trace_step_s\":"<<tray::interval<<",\"mujoco_version\":\""<<mj_versionString()
      <<"\",\"replay_identical\":true,\"passed\":"<<passed
@@ -288,7 +293,7 @@ inline void test() {
   Drop a;
   a.arrived=a.empty=true;
   a.initial=128; a.last=0;
-  a.release=4115; a.impact=4180; a.down=.65;
+  a.release=4403; a.impact=4420; a.down=.16;
   a.below=a.inside=a.withdraw=a.clearance=.011;
   a.support=weight;
   if (a.outcome(0)!="deposited" || a.outcome(2)!="invalid" || change(a,a)!=0)

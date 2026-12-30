@@ -141,13 +141,14 @@ def render_report(run: Path, tag: str) -> Path:
 <div class="results"><strong>{case.capitalize()} · {recorded["outcome"]}</strong>
 <b class="{status}">Numerical checks · {status}</b>
 <b class="{qualified}">Qualification · {qualified}</b>{comparison}</div>
-<p>The nominal script opens both clips at 4100 ms and withdraws the tools from 4250 to 4550 ms.
+<p>The nominal script lowers the clips by 19.5 mm, opens them at 4400 ms and withdraws
+both tools from 4450 to 4600 ms.
 {variants[experiment]}</p>
 <p>Recorded case · {case} · {nodes} nodes · {dt*1e6:g} µs steps · {recorded["landing_us"]:g} µs landing steps
 · Reset replay {replay}</p>
-<h2>First 600 ms after the opening command</h2>
+<h2>Lowering, release and landing</h2>
 <main><div>{player(run.name, tag)}</div><div>{plots}</div></main>
-<p>The landing plots start at the opening command. The video, overview plots and table times
+<p>The landing plots start at 4100 ms. The video, overview plots and table times
 start at reset. The plots sample every 1 ms. The tables use every simulation step.</p>
 <p>Impact speed measures downward center of mass velocity at first contact with the tray base.
 A dash means the event did not occur.</p>

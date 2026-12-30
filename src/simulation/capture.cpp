@@ -141,7 +141,8 @@ Sample simulate(mjModel* m,mjData* d,Clip& left,Clip& right,const Script& s,
   const int stride=ticks(carrying?tray::interval:peeling?peel::interval:trace_step);
   const int boundary=ticks(oring::capture::stop);
   const double fine=deposit::landing_step(s.run);
-  const int steps=placing?boundary+std::lround((finish-oring::capture::stop)/fine):
+  const int opening_step=ticks(open_at);
+  const int steps=placing?opening_step+std::lround((finish-open_at)/fine):
                   ticks(carrying?oring::capture::stop:peeling?peel::finish:end);
   const int start=ticks(.85),stop=ticks(.94);
   int frame=0;
@@ -150,10 +151,9 @@ Sample simulate(mjModel* m,mjData* d,Clip& left,Clip& right,const Script& s,
     release<<std::setprecision(10)<<"case,time_s,outer_m_s,inner_m_s,outer_m,inner_m,outer_n,inner_n\n";
   for (int k=0;k<=steps;++k) {
     // Advance the same state on a finer grid for opening and landing.
-    // The boundary position belongs to the completed tray hold.
-    const bool landing=placing && k>=boundary;
+    const bool landing=placing && k>=opening_step;
     if (landing) m->opt.timestep=fine;
-    const double t=landing?oring::capture::stop+(k-boundary)*fine:k*dt;
+    const double t=landing?open_at+(k-opening_step)*fine:k*dt;
     if (std::abs(d->time-t)>1e-9) throw std::runtime_error("Unexpected reset");
     arm.command(d);
     for (auto* clip:{&left,&right}) for (int motor:clip->drive)
@@ -217,7 +217,9 @@ Sample simulate(mjModel* m,mjData* d,Clip& left,Clip& right,const Script& s,
             drop.arrived=carry.arrived(prior.r);
             if (!drop.arrived) r.faults|=2048;
           }
-          const bool sample=landing?(k-boundary)%std::lround(.001/fine)==0:k%stride==0;
+          if (k>boundary && (k<=opening_step || s.run.mode=="closed") &&
+              std::min({l.tip,l.heel,v.tip,v.heel})<=loaded) r.faults|=256;
+          const bool sample=landing?(k-opening_step)%std::lround(.001/fine)==0:k%stride==0;
           const double lz=std::min(d->geom_xpos[3*a.tip_geom+2],d->geom_xpos[3*left.pads.inner()+2])-.000070;
           const double rz=std::min(d->geom_xpos[3*b.tip_geom+2],d->geom_xpos[3*right.pads.inner()+2])-.000070;
           deposit::Reaction force;
@@ -229,7 +231,7 @@ Sample simulate(mjModel* m,mjData* d,Clip& left,Clip& right,const Script& s,
                  <<motion.top<<','<<force.up<<','<<motion.speed<<','<<lz<<','<<rz<<','
                  <<pos.inside<<','<<scan.hits<<','<<l.overlap<<'\n';
           const int ms=std::lround(1000*t);
-          const bool film=ms<=4100?ms%20==0:ms<=4250?ms%2==0:ms%10==0;
+          const bool film=ms<=4100?ms%20==0:ms<=4400?ms%10==0:ms<=4460 || (ms-4460)%8==0;
           if (views && sample && film)
             views->save_deposit(m,d,frames/(std::to_string(frame++)+".ppm"),s.run.plate,
                                 t,l.normal(),v.normal(),pos.rim,pos.inside,
