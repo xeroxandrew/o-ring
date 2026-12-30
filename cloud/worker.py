@@ -1,4 +1,4 @@
-"""Define the CPU-only Modal worker. Constructing the app does not launch a job."""
+"""Construct bounded Modal workers. Only pretrained inference requests a GPU."""
 
 from pathlib import Path
 
@@ -30,14 +30,23 @@ STATION = (
     "src/physics/peel.h", "cloud/peel_report.py",
     "src/physics/tray.h", "cloud/tray_report.py",
     "src/physics/deposit.h", "cloud/deposit_report.py",
+    "src/robotics/policy.h", "src/rendering/policy.h", "src/physics/policy.h",
+    "src/simulation/policy.cpp", "cloud/policy.py", "cloud/pi05.py", "cloud/recorded.py",
 )
+
+INFERENCE = ("pi05block", "pi05ring")
+POLICY = ("interface", "stockcheck", "guardcheck", *INFERENCE)
 
 
 def worker_cores(experiment):
+    if experiment in POLICY:
+        return 4
     return 8 if experiment in ("bend", *SHALLOW, *DUAL_ARM) else 2
 
 
 def worker_timeout(experiment):
+    if experiment in POLICY:
+        return 1500 if experiment in INFERENCE else 600
     return 600 if experiment in DUAL_ARM else 300
 
 
@@ -45,13 +54,15 @@ def make_job(volume_name: str, experiment: str):
     import modal
 
     cores = worker_cores(experiment)
+    policy = experiment in POLICY
+    gpu = experiment in INFERENCE
     capture = experiment in DUAL_ARM
     deposit = experiment in DEPOSIT
     tray = experiment in TRAY or deposit
     peel = experiment in PEEL or tray
     blades = capture or experiment in ("bend", "tolerance", "margin", *SHALLOW)
     extraction = blades or experiment in {"flank", "lift", "replay", "seat", "clasp"}
-    if not extraction and experiment not in {"reference", "station", "contact"}:
+    if not extraction and not policy and experiment not in {"reference", "station", "contact"}:
         raise ValueError("Unknown experiment")
     contact = experiment == "contact"
     tools = ("hook",) if blades else ("hook", "probe")
@@ -87,6 +98,9 @@ def make_job(volume_name: str, experiment: str):
             .run_commands("python /opt/yam.py")
             .env({"LP_NUM_THREADS": "2", "OMP_NUM_THREADS": "1"})
         )
+    if gpu:
+        from cloud.pi05 import configure
+        image = configure(image)
     for source in SOURCES + (STATION if station else ()):
         image = image.add_local_file(source_path(source), f"/root/{source}")
 
@@ -100,14 +114,15 @@ def make_job(volume_name: str, experiment: str):
         include_source=False,
         name=experiment,
         cpu=(cores, cores),
-        memory=(8192, 8192),
+        memory=(65536, 65536) if gpu else (8192, 8192),
+        **({"gpu": "A100-80GB"} if gpu else {}),
         max_containers=1,
         startup_timeout=120,
         timeout=worker_timeout(experiment),
         retries=0,
         scaledown_window=2,
     )
-    def run_job(artifact_id: str, commit: str, plate: str, tool: str, video_draft=None) -> dict:
+    def run_job(artifact_id: str, commit: str, plate: str, tool: str, video_draft=None, replay=None) -> dict:
         import hashlib
         import json
         import re
@@ -287,11 +302,11 @@ def make_job(volume_name: str, experiment: str):
                 frames = build / "frames"
                 stage = "encode"
                 encode = ("ffmpeg", "-v", "error", "-nostdin")
-                execute(*encode, "-framerate", "20", "-i", frames / "%d.ppm", "-an", "-c:v",
+                execute(*encode, "-framerate", "30" if policy else "20", "-i", frames / "%d.ppm", "-an", "-c:v",
                         "libx264", "-threads", "2", "-crf", "17", "-pix_fmt", "yuv420p",
                         *(["-vf", "tpad=stop_mode=clone:stop=19"] if capture or experiment in SHALLOW else []),
                         "-movflags", "+faststart", build / "views.mp4")
-                preview = ("320.ppm" if deposit else "200.ppm" if tray else "115.ppm" if peel else
+                preview = ("0.ppm" if policy else "320.ppm" if deposit else "200.ppm" if tray else "115.ppm" if peel else
                            "29.ppm" if experiment == "station" else "17.ppm")
                 execute(*encode, "-i", frames / preview,
                         "-q:v", "2", run / "preview.jpg")
@@ -309,7 +324,15 @@ def make_job(volume_name: str, experiment: str):
                 stage = "simulation"
                 run.mkdir(exist_ok=False)
                 (run / "ctest.log").write_bytes(log)
-                if contact:
+                if policy:
+                    from cloud.policy import evaluate, render_report
+
+                    def mark(label):
+                        nonlocal stage
+                        stage = label
+
+                    evaluate(build, run, plate, experiment, execute, mark, volume, replay)
+                elif contact:
                     from cloud.contact_report import render_report
                     test_contact(build, run)
                 elif extraction:
@@ -361,7 +384,7 @@ def make_job(volume_name: str, experiment: str):
                     "model": "models/station.xml" if station else "models/fixtures/reference.xml",
                     "mujoco_version": version,
                     "mujoco_archive_sha256": digest,
-                    "steps": summary["steps"] if deposit else round(summary["duration_s"] / summary["timestep_s"]),
+                    "steps": summary["steps"] if deposit or policy else round(summary["duration_s"] / summary["timestep_s"]),
                     "timestep_s": summary["timestep_s"],
                     "build_type": "Release",
                     "location": {"provider": "modal", "volume": volume_name, "directory": artifact_id},
@@ -380,6 +403,9 @@ def make_job(volume_name: str, experiment: str):
                                        "size_bytes": len(clip)}
                     config.update(plate=plate, tool=tool, nodes=48 if experiment == "station" else 96,
                                   upstream=json.loads(Path("/opt/yam/source.json").read_text()))
+                    if policy:
+                        stock = experiment in ("stockcheck", "pi05block")
+                        config.update(protocol=summary["protocol"], nodes=0 if stock else 96)
                     if extraction:
                         model = "blade" if blades else "clip" if passive else "pads" if tool == "hook" else "probe"
                         config["tool_model"] = f"models/tools/{model}.xml"

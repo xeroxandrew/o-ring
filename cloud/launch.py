@@ -17,7 +17,7 @@ import warnings
 
 from cloud import artifacts
 from cloud.trials import DUAL_ARM, SHALLOW
-from cloud.worker import worker_cores, worker_timeout
+from cloud.worker import INFERENCE, POLICY, worker_cores, worker_timeout
 
 PRIVATE = Path(".private")
 LEDGER = PRIVATE / "ledger.jsonl"
@@ -28,6 +28,7 @@ REPO = "xeroxandrew/o-ring"
 REQUIRES_BEND = ("tolerance", "margin", *SHALLOW, *DUAL_ARM)
 EXTRACTION = ("flank", "lift", "replay", "seat", "clasp", "bend", *REQUIRES_BEND)
 PHASE = {"reference": "reference", "station": "station", "contact": "station",
+         **dict.fromkeys(POLICY, "policy"),
          **dict.fromkeys(EXTRACTION, "extraction")}
 
 
@@ -47,17 +48,25 @@ def amount(value):
 
 
 def estimate(cfg, experiment=None):
+    if experiment is None and cfg.get("phase") == "policy":
+        experiment = INFERENCE[0]
     # A phase-wide estimate covers the widest sweep. Each reservation uses
     # the actual experiment's worker limits.
     phase_wide = experiment is None and cfg.get("phase") == "extraction"
     runs = EXTRACTION if phase_wide else (experiment,)
     cores = max(map(worker_cores, runs))
     timeout = max(map(worker_timeout, runs))
-    rate = cores * amount(cfg["cpu_second"]) + 8 * amount(cfg["gib_second"])
+    gpu = experiment in INFERENCE
+    rate = cores * amount(cfg["cpu_second"]) + (64 if gpu else 8) * amount(cfg["gib_second"])
+    if gpu:
+        rate += amount(cfg["gpu_second"])
+        if not amount(cfg["gpu_second"]):
+            raise Blocked("Check GPU pricing.")
     if rate <= 0:
         raise Blocked("Check pricing.")
     # Reserve separately for image builds, transfers, storage and platform restarts.
-    return rate * (timeout * 2 // 5), rate * (timeout + 120 + 2) + amount(cfg["overhead_reserve"])
+    overhead = amount(cfg["gpu_overhead" if gpu else "overhead_reserve"])
+    return rate * (timeout * 2 // 5), rate * (timeout + 120 + 2) + overhead
 
 
 def check(cfg, rows, metered, billed, experiment=None):
@@ -66,12 +75,19 @@ def check(cfg, rows, metered, billed, experiment=None):
     expiry = datetime.fromisoformat(cfg["approved_until_utc"])
     if expiry <= datetime.now(UTC):
         raise Blocked("Recheck credits, provider limits and rates before continuing.")
-    reserve = amount(cfg["per_run_reserve"])
+    gpu = experiment in INFERENCE
+    reserve = amount(cfg["gpu_reserve" if gpu else "per_run_reserve"])
     if reserve < estimate(cfg, experiment)[1]:
         raise Blocked("Reservation below conservative estimate.")
     lifetime = [row for row in rows if row["event"] == "reserve"]
     phase = cfg.get("phase", "reference")
     runs = [row for row in lifetime if row.get("phase", "reference") == phase]
+    if phase == "policy":
+        if experiment not in POLICY:
+            raise Blocked("Expected a policy run.")
+        same = sum((r["experiment"] in INFERENCE) == gpu for r in runs)
+        if same >= cfg["gpu_runs" if gpu else "cpu_runs"]:
+            raise Blocked("Phase run limit reached for this worker type.")
     if len(runs) >= cfg["max_runs"]:
         raise Blocked("Phase run limit reached.")
     if sum(amount(row["amount"]) for row in lifetime) + reserve > amount(cfg["lifetime_limit"]):
@@ -175,12 +191,29 @@ def reconcile():
     print(f"Workspace metered {total:.8f}, items {items:.8f}, billed {billed:.8f}. Provider readings may lag.")
 
 
-def launch(cfg, experiment, plate, tool, video_draft=None):
+def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None):
     from cloud.worker import make_job
 
     phase = PHASE.get(experiment)
     if not phase or cfg.get("phase", "reference") != phase:
         raise Blocked("Experiment differs from the approved allocation.")
+    if (experiment == "guardcheck") != (replay_from is not None):
+        raise Blocked("Only guardcheck requires --replay-from with a pi05ring recording.")
+    replay = None
+    if replay_from is not None:
+        from cloud.policy import guard_inputs
+
+        replay = lookup(replay_from)
+        if (not replay_from.startswith(f"hook-{plate.lower()}-")
+                or replay["name"] != artifacts._RECORDINGS["pi05ring"]["name"]):
+            raise Blocked("Expected a pretrained recording from the same plate.")
+        try:
+            replay = guard_inputs(volume_name(), replay, plate)
+        except (KeyError, OSError, ValueError) as exc:
+            raise Blocked("Unable to verify the original targets and protocol.") from exc
+    if phase == "policy" and (plate not in ("A", "B") or tool != "hook" or
+                              (experiment in ("stockcheck", "pi05block") and plate != "A")):
+        raise Blocked("Invalid policy fixture.")
     if phase == "extraction" and (plate not in ("A", "B") or tool not in ("hook", "probe")
                                   or (experiment not in ("lift", "replay") and tool != "hook")
                                   or (experiment == "replay" and tool != "probe")):
@@ -222,7 +255,8 @@ def launch(cfg, experiment, plate, tool, video_draft=None):
         print(f"Run reserved for {key}", flush=True)
         try:
             with app.run():
-                result = job.remote(key, commit, plate, tool, video_draft)
+                kwargs = {"replay": replay} if replay is not None else {}
+                result = job.remote(key, commit, plate, tool, video_draft, **kwargs)
             if "failure" in result:
                 record("failed", artifact_id=key, stage=result["failure"])
                 print("Native diagnostic", result["detail"])
@@ -258,7 +292,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None):
         lock.unlink()
 
 
-def retrieve(key, name):
+def lookup(key):
     rows = artifacts.read_manifest()
     if key not in rows:
         raise Blocked("Artifact absent from the public index.")
@@ -270,6 +304,11 @@ def retrieve(key, name):
         if len(matches) != 1:
             raise Blocked("Missing or ambiguous private recording lookup.")
         expected = matches[0]
+    return expected
+
+
+def retrieve(key, name):
+    expected = lookup(key)
     bundle = expected["artifact_id"]
     result, data = artifacts.read_remote(volume_name(), bundle, name)
     if result != expected:
@@ -306,6 +345,7 @@ def main():
     run.add_argument("--plate", choices=("A", "B"), default="A")
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")
+    run.add_argument("--replay-from", metavar="ID", help="Source pi05ring recording for guardcheck")
     cmds.add_parser("verify").add_argument("artifact_id")
     fetch = cmds.add_parser("fetch")
     fetch.add_argument("artifact_id")
@@ -319,7 +359,7 @@ def main():
     expected, upper = estimate(cfg, getattr(args, "experiment", None))
     print(f"Worker estimate {expected:.6f}, conservative planning estimate {upper:.6f}.")
     if args.cmd == "run":
-        launch(cfg, args.experiment, args.plate, args.tool, args.video_draft)
+        launch(cfg, args.experiment, args.plate, args.tool, args.video_draft, args.replay_from)
 
 
 if __name__ == "__main__":

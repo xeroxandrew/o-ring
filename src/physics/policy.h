@@ -1,0 +1,296 @@
+#pragma once
+#include "clearance.h"
+#include "deposit.h"
+#include "../robotics/contact.h"
+#include <deque>
+
+namespace oring::policy {
+
+// All quantities here are evaluator-only. The policy receives RGB and joints.
+struct Evidence {
+  bool picker=false, both=false, separate=false, empty=false;
+  double rise=0, lip=0, inside=0, rim=0, below=0;
+  double left=0, right=0, top=0, speed=0, vz=0, support=0;
+};
+
+// The script's timestamps cannot score a controller that chooses its own
+// timing. Restart the retention clock on a missed sample or excessive slip.
+class Sequence {
+  int holding=0, shared=0;
+  double reference=0, left_release=0, right_release=0, sum=0;
+  bool landed=false;
+  std::deque<double> support;
+
+ protected:
+  static constexpr double dt=6.25e-6;
+  int hold_samples, capture_samples;  // include both endpoints
+
+ public:
+  explicit Sequence(int factor=1)
+      : hold_samples(16000*factor+1),capture_samples(1600*factor+1) {}
+  std::string stop;
+  bool engaged=false, lifted=false, retained=false, captured=false, cleared=false;
+  bool arrived=false, released=false, deposited=false;
+
+  void observe(const Evidence& e) {
+    if (!stop.empty()) return;
+    deposited=false;
+    engaged|=e.picker;
+    const bool up=e.picker && e.rise>=extraction::retention;
+    lifted|=up;
+    const double relative=e.rise-e.left;
+    if (!up || reference-relative>.0001) holding=0;
+    if (up && holding++==0) reference=relative;
+    shared=e.both?shared+1:0;
+    retained|=holding>=hold_samples;
+    captured|=holding>=hold_samples && shared>=capture_samples;
+    if (captured && !arrived && (!e.both || !up)) { stop="grip_loss"; return; }
+    cleared|=captured && e.lip>=.0005 && e.empty;
+    if (cleared && !arrived && e.lip<.0005) { stop="grip_loss"; return; }
+    arrived|=cleared && e.inside>=.002 && e.rim>=.002;
+    if (arrived && e.inside<.002) { stop="tray_margin"; return; }
+    if (e.support>extraction::loaded && !landed) {
+      if (!released || e.vz>=0) { stop="premature_landing"; return; }
+      landed=true;
+    }
+    if (!released && arrived && e.separate) {
+      released=true;
+      left_release=e.left;
+      right_release=e.right;
+    }
+    if (released && !e.separate) { stop="recontact"; return; }
+    if (!landed) return;
+
+    // Accumulate the last continuous 100 ms, never disjoint quiet intervals.
+    if (!e.empty || e.below<.002 || e.speed>.005 ||
+        std::min(e.left-left_release,e.right-right_release)<.010 ||
+        std::min(e.left,e.right)-e.top<.010) {
+      support.clear();
+      sum=0;
+      return;
+    }
+    support.push_back(e.support);
+    sum+=e.support;
+    if (int(support.size())>hold_samples) { sum-=support.front(); support.pop_front(); }
+    deposited=int(support.size())==hold_samples &&
+              std::abs(sum/hold_samples-deposit::weight)<=.05*deposit::weight;
+  }
+};
+
+class Extraction : public Sequence {
+  struct Side {
+    extraction::Blades blade;
+    extraction::Deflection deflection;
+    extraction::Pads pads;
+    extraction::Clearance clearance;
+    int fingers[2], slides[2], joints[6];
+
+    Side(mjModel* m,const std::string& prefix,patch::Response response)
+        : blade(m,{},prefix),pads(m,true,false,true,prefix,response),clearance(m,prefix) {
+      auto joint=[&](std::string suffix) {
+        const int id=mj_name2id(m,mjOBJ_JOINT,(prefix+suffix).c_str());
+        if (id<0) throw std::runtime_error("Missing policy joint");
+        return id;
+      };
+      fingers[0]=m->jnt_qposadr[joint("left_finger")];
+      fingers[1]=m->jnt_qposadr[joint("right_finger")];
+      slides[0]=joint("outer_slide");
+      slides[1]=joint("inner_slide");
+      for (int i=0;i<6;++i) joints[i]=joint("joint"+std::to_string(i+1));
+      if (clearance.tip_geom<0) throw std::runtime_error("Expected spherical clip tips");
+    }
+
+    double height(const mjData* d) const {
+      return std::min(d->geom_xpos[3*clearance.tip_geom+2],d->geom_xpos[3*pads.inner()+2])-.000070;
+    }
+
+    double margin() const {
+      return std::min(clearance.tip,clearance.shaft)-extraction::Beam::allowance(deflection.maximum());
+    }
+
+    std::string guard(const mjModel* m,const mjData* d) const {
+      if (deflection.maximum()>=.035*extraction::Beam::arm) return "invalid_bend";
+      for (int j:slides) {
+        const double q=d->qpos[m->jnt_qposadr[j]];
+        if (!(q>m->jnt_range[2*j] && q<m->jnt_range[2*j+1])) return "slide_limit";
+      }
+      if (std::abs(d->qpos[fingers[0]]-d->qpos[fingers[1]])>.0015) return "finger_mismatch";
+      for (int j:joints) {
+        const double q=d->qpos[m->jnt_qposadr[j]], v=d->qvel[m->jnt_dofadr[j]];
+        if (!(q>=m->jnt_range[2*j] && q<=m->jnt_range[2*j+1] && std::abs(v)<2))
+          return "joint_limit";
+      }
+      return {};
+    }
+  };
+
+  mjModel* m;
+  static constexpr int nodes=96;
+  capture::Trial trial;
+  Side left,right;
+  tray::Opening opening;
+  deposit::Motion motion;
+  int base,material=-1;
+  double center;
+
+ public:
+  int hits=0;
+  double peak_n=0, overlap=0, gap=1;
+
+  Extraction(mjModel* model,mjData* d,const std::string& plate,int factor)
+      : Sequence(factor),m(model),trial{plate,"deposit","nominal",nodes,capture::report_step},
+        left(m,"left_",trial.response()),right(m,"right_",trial.response()) {
+    center=left.clearance.plate.floor+capture::section;
+    if ((plate!="A" && plate!="B") || m->nflex!=1 || m->flex_vertnum[0]!=nodes ||
+        m->flex_edgenum[0]!=nodes || m->nu!=18 || m->opt.cone!=mjCONE_ELLIPTIC ||
+        std::abs(m->flex_radius[0]-capture::section)>1e-10 ||
+        std::abs(center+capture::section-(plate=="A"?.00883:.00833))>1e-9)
+      throw std::runtime_error("Unexpected policy fixture");
+    m->opt.timestep=dt/factor;
+    m->opt.impratio=trial.impedance_ratio();
+    base=deposit::configure(m,trial);
+    mj_resetData(m,d);
+    // Use the same initial pose as the scripted trial. No trajectory or
+    // opening commands from the script survive into the rollout.
+    const capture::Script initial{trial,center};
+    ContactDrive reset(m,d,center+capture::section,79,false,
+                       [&](double t){return initial.picker(t);},.30,
+                       [&](double t){return initial.receiver(t);},55);
+    opening=tray::Opening::from(m,d);
+    hits=deposit::Inspection(d->flexvert_xpos,nodes,left.clearance.plate.floor).hits;
+    if (hits!=128) throw std::runtime_error("Incomplete initial groove occupancy");
+  }
+
+  void prepare(mjData* d) {
+    motion={};
+    motion.read(m,d);
+    for (auto* side:{&left,&right}) {
+      side->blade.sample(m,d,side->deflection,false);
+      side->pads.prepare(d);
+      if (side->pads.max_impedance()>=.9999) stop="invalid_impedance";
+    }
+  }
+
+  void sample(mjData* d,double t) {
+    deposited=false;
+    if (!stop.empty()) return;
+    for (const auto& w:d->warning) if (w.number) { stop="invalid_solver"; return; }
+    left.clearance.sample(m,d,t);
+    right.clearance.sample(m,d,t);
+    const auto l=left.pads.measure(m,d,&right.pads,base), r=right.pads.measure(m,d,&left.pads,base);
+    const double force=std::max({l.tip,l.heel,r.tip,r.heel});
+    peak_n=std::max(peak_n,force);
+    overlap=std::max(overlap,l.overlap);
+    gap=std::min(left.margin(),right.margin());
+    if (l.strike) { stop="rigid_contact"; return; }
+    if (gap<=0) { stop="plate_clearance"; return; }
+    if (l.other || r.other) { stop="unexpected_contact"; return; }
+    if (overlap>=5e-6) { stop="invalid_overlap"; return; }
+    for (int i=0;i<nodes;++i) {
+      if (!(std::abs(d->flexedge_length[i]/m->flexedge_length0[i]-1)<.05)) {
+        stop="invalid_strain"; return;
+      }
+    }
+    for (auto* side:{&left,&right}) {
+      stop=side->guard(m,d);
+      if (!stop.empty()) return;
+    }
+    const auto* v=d->flexvert_xpos;
+    Evidence e;
+    e.picker=std::min(l.tip,l.heel)>extraction::loaded;
+    e.both=e.picker && std::min(r.tip,r.heel)>extraction::loaded;
+    e.separate=force<=extraction::loaded &&
+               std::max({l.tip_overlap,l.heel_overlap,r.tip_overlap,r.heel_overlap})<=0;
+    // Follow one material point through the hold, even if a different
+    // segment becomes closer to the picker later.
+    if (!e.picker) material=-1;
+    else if (material<0) {
+      const auto* tip=d->site_xpos+3*left.clearance.site;
+      double best=std::numeric_limits<double>::infinity();
+      for (int i=0;i<nodes;++i) {
+        const double distance=mju_dist3(v+3*i,tip);
+        if (distance<best) { best=distance; material=i; }
+      }
+    }
+    e.rise=material<0?0:v[3*material+2]-center;
+    const auto p=opening.measure(v,nodes);
+    e.lip=p.bottom-.008;
+    e.inside=p.inside;
+    e.rim=p.rim;
+    e.below=opening.top-motion.top;
+    e.left=left.height(d);
+    e.right=right.height(d);
+    // Whole-ring clearance is impossible while any segment is under
+    // the lip. Once clear, test the groove on every step through landing.
+    if (e.lip>=.0005 || cleared) {
+      const deposit::Inspection scan(v,nodes,left.clearance.plate.floor);
+      e.empty=scan.clear && !scan.hits;
+    }
+    e.top=motion.top;
+    e.speed=motion.speed;
+    e.vz=motion.vz;
+    deposit::Reaction reaction;
+    reaction.read(m,d,base);
+    e.support=reaction.up;
+    observe(e);
+  }
+
+  void finish(const mjData* d) {
+    hits=deposit::Inspection(d->flexvert_xpos,nodes,left.clearance.plate.floor).hits;
+  }
+
+  // Read the active constraint before forward kinematics refreshes contacts.
+  std::string stop_pair(const mjData* d) const {
+    if (stop!="invalid_overlap" && stop!="rigid_contact") return "none";
+    auto surface=[&](int g)->std::string {
+      if (g<0) return "ring";
+      if (const auto* name=mj_id2name(m,mjOBJ_GEOM,g)) return name;
+      const auto* body=mj_id2name(m,mjOBJ_BODY,m->geom_bodyid[g]);
+      return std::string(body?body:"body")+"_geom_"+std::to_string(g);
+    };
+    for (int i=0;i<d->ncon;++i) {
+      const auto& c=d->contact[i];
+      if (c.efc_address<0) continue;
+      if (stop=="invalid_overlap" ? -c.dist==overlap : c.geom[0]>=0 && c.geom[1]>=0)
+        return surface(c.geom[0])+" / "+surface(c.geom[1]);
+    }
+    throw std::runtime_error("Missing guard contact");
+  }
+};
+
+inline void test_score() {
+  Sequence s;
+  Evidence e;
+  e.picker=e.both=true;
+  e.rise=.001;
+  for (int i=0;i<16000;++i) s.observe(e);
+  if (s.retained || s.captured) throw std::runtime_error("Early retention");
+  s.observe(e);
+  if (!s.captured || s.cleared) throw std::runtime_error("Missing capture");
+  e.lip=e.inside=e.rim=.003;
+  e.empty=true;
+  s.observe(e);
+  if (!s.arrived || s.deposited) throw std::runtime_error("Arrival is not deposit");
+  e.picker=e.both=false;
+  e.separate=true;
+  s.observe(e);
+  Sequence regrip=s;
+  auto touch=e;
+  touch.separate=false;
+  regrip.observe(touch);
+  if (regrip.stop!="recontact") throw std::runtime_error("Missed recontact");
+  e.support=deposit::weight;
+  e.below=.003;
+  e.vz=-.1;
+  s.observe(e);
+  e.vz=0;
+  e.left=e.right=.012;
+  for (int i=0;i<16000;++i) s.observe(e);
+  if (s.deposited) throw std::runtime_error("Early deposit");
+  s.observe(e);
+  if (!s.deposited) throw std::runtime_error("Missing deposit");
+  e.empty=false;
+  s.observe(e);
+  if (s.deposited) throw std::runtime_error("False clear");
+}
+}  // namespace oring::policy
