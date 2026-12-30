@@ -262,8 +262,15 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   double moved[2]{},finger[2]{};
   for(;frame<length && stop.empty();++frame) {
     const int begin=clock.boundary(frame);
+    const int last=clock.boundary(frame+1);
     if(step!=begin) throw std::runtime_error("Policy timing drift");
     m->opt.timestep=frame?dt:dt/clock.ratio;
+    const auto track=[&] {
+      drive.track(d,knot(tape,frame-1),knot(tape,frame),knot(tape,frame+1),knot(tape,frame+2),
+                  double(step-begin)/(last-begin),clock.time(last)-clock.time(begin),
+                  controller!="cubic",controller=="soft");
+    };
+    if(smooth) track();
     mj_step1(m,d);
     const auto state=drive.read(d);
     write_calibration(views,m,d,ring,frame);
@@ -300,10 +307,12 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
       }
     }
     const auto target=tape.at(frame/window)[frame%window];
-    const int last=clock.boundary(frame+1);
     bool limited=false;
     for(;step<last && stop.empty();) {
-      if(step!=begin) mj_step1(m,d);
+      if(step!=begin) {
+        if(smooth) track();
+        mj_step1(m,d);
+      }
       // Sample every 250 us or faster. This is an intervention in the
       // guarded comparison only. Keep the original collision shapes.
       if(step%40==0 || step==begin) {
@@ -311,11 +320,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
         if(!std::isfinite(distance)) throw std::runtime_error("Invalid housing distance");
         housing=std::min(housing,distance);
       }
-      if(smooth) {
-        const double interval=clock.time(last)-clock.time(begin);
-        drive.track(d,knot(tape,frame-1),target,knot(tape,frame+1),knot(tape,frame+2),
-                    double(step-begin)/(last-begin),interval,controller!="cubic",controller=="soft");
-      } else {
+      if(!smooth) {
         drive.command(d,replay && controller=="advance"?knot(tape,frame+1):target,m->opt.timestep);
       }
       if(diagnostics && step==begin) observe_drive(*diagnostics,m,d,frame,clock.time(step));

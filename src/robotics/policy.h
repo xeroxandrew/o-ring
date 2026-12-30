@@ -156,8 +156,8 @@ class Joints {
     }
   }
 
-  // Evaluate after step1, with the model clock set to the current
-  // microstep. Only the joint targets and measured arm state enter here.
+  // As in ContactDrive, read the last completed dynamics evaluation
+  // before step1 replaces the friction constraint workspace.
   void track(mjData* d,const State& prev,const State& start,const State& end,const State& next,
              double u,double duration,bool compensate,bool soft) {
     const double dt=m->opt.timestep;
@@ -229,7 +229,9 @@ class Joints {
         ctrl+=(effort[v]+kv*velocity[v])/kp +
               std::clamp(gain*error+2*kv*(velocity[v]-d->qvel[v])/kp,-.004,.004);
       }
-      if (!std::isfinite(ctrl)) throw std::runtime_error("Invalid tracking command");
+      if (!std::isfinite(ctrl))
+        throw std::runtime_error(std::string("Invalid tracking ")+
+          (!std::isfinite(effort[v])?"effort":"command")+" at step time "+std::to_string(d->time));
       const auto* range=m->actuator_ctrlrange+2*a;
       const double bounded=std::clamp(ctrl,range[0],range[1]);
       limited|=bounded!=ctrl;
@@ -306,7 +308,7 @@ inline void test_policy() {
     control.command(d,action,.001);
     if (!control.limited || control.applied()[13]!=0) throw std::runtime_error("Missed gripper limit");
     mj_resetData(m,d);
-    mj_step1(m,d);
+    mj_forward(m,d);
     control.reset(d);
     State start{},end{};
     end[0]=.25f;
@@ -320,7 +322,7 @@ inline void test_policy() {
     if (std::abs(motor("left_joint1")-step)>step+1e-12 ||
         (clip && std::abs(motor("left_inner_slide_open")-.01938)>1e-10))
       throw std::runtime_error("Compensated command exceeds bounds");
-    mj_step2(m,d);
+    mj_step(m,d);
     action[0]=std::numeric_limits<float>::quiet_NaN();
     try { control.command(d,action,.001); }
     catch (const std::runtime_error&) { continue; }
