@@ -58,12 +58,17 @@ def extraction_cases(experiment, tool):
         mesh.extend((96, 25, name) for name in ("half", "limit_half", "edge_half"))
         if experiment == "handoff":
             mesh.extend((96, 6.25, name) for name in ("open", "smooth", "supported", "nominal"))
+        elif experiment == "depositmesh":
+            mesh.extend((96, 25, name) for name in ("inward", "closed", "stay"))
         return mesh
     timesteps = {"timing": (25, 50, 12.5, 6.25), "finest": (25, 6.25, 3.125),
                  "peeltime": (25, 12.5, 6.25), "traytime": (25, 12.5, 6.25),
                  "deposittime": (25, 12.5, 6.25)}
     if experiment in timesteps:
-        return [(96, dt, name) for name in poses for dt in timesteps[experiment]]
+        cases = [(96, dt, name) for name in poses for dt in timesteps[experiment]]
+        if experiment == "deposittime":
+            cases.extend([(192, 12.5, "edge"), (96, 12.5, "edge_half")])
+        return cases
     if experiment == "slipout":
         return [(96, 12.5, name) for name in ("smooth", "legacy", "stiff", "fast", "slow", "quick",
                                              "slow_new", "firm", "supported", "open", "nominal")]

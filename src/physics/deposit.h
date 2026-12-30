@@ -187,10 +187,16 @@ struct Check : Drop {
 };
 
 inline std::set<peel::Key> cases(const std::string& experiment) {
-  if (experiment=="depositmesh") return tray::cases("traymesh");
-  if (experiment=="deposittime") return tray::cases("traytime");
-  if (experiment!="deposit") throw std::runtime_error("Unknown deposit experiment");
+  if (experiment=="deposittime") {
+    auto keys=tray::cases("traytime");
+    // Repeat both meshes that showed contact one step after separation.
+    keys.emplace("edge",192,12.5e-6);
+    keys.emplace("edge_half",96,12.5e-6);
+    return keys;
+  }
   std::set<peel::Key> keys;
+  if (experiment=="depositmesh") keys=tray::cases("traymesh");
+  else if (experiment!="deposit") throw std::runtime_error("Unknown deposit experiment");
   for (auto name:{"nominal","limit","edge","inward","closed","stay"})
     keys.emplace(name,96,report_step);
   return keys;
@@ -198,7 +204,7 @@ inline std::set<peel::Key> cases(const std::string& experiment) {
 
 inline double change(const Drop& a,const Drop& b) {
   if (a.outcome(0)!="deposited" || b.outcome(0)!="deposited") return INFINITY;
-  return std::max({std::abs(a.release-b.release)/.8,
+  return std::max({std::abs(a.release-b.release)/(1000*opening_ramp),
       std::abs((a.impact-a.release)/(b.impact-b.release)-1),std::abs(a.down/b.down-1),
       std::abs(a.inside/b.inside-1),std::abs(a.below/b.below-1),
       std::abs(a.withdraw/b.withdraw-1),std::abs(a.clearance/b.clearance-1),
@@ -256,7 +262,9 @@ inline void review(std::istream& in,const std::filesystem::path& dir) {
         if (x.mode==mode && x.nodes==96 && x.dt==dt) return change(y,c);
       throw std::runtime_error("Missing deposit reference");
     };
-    worst=std::max(worst,compare(report_step));
+    // Hold the step fixed for mesh comparisons, including the two
+    // outward release checks at 12.5 us. Otherwise vary only the step.
+    worst=std::max(worst,compare(t.half() || t.nodes!=96?t.dt:report_step));
     if (t.dt==6.25e-6) worst=std::max(worst,compare(12.5e-6));
   }
   const auto& run=rows.front().run;
@@ -313,6 +321,12 @@ inline void test() {
   const Trial t{"A","deposit","nominal",96,report_step};
   Script script{t,0};
   const Script baseline{{"A","tray","nominal",96,report_step},0};
+  for (bool right:{false,true}) {
+    if (script.opening(open_at,right)!=0 ||
+        std::abs(script.opening(open_at+opening_ramp/2,right)-.00969)>1e-12 ||
+        std::abs(script.opening(open_at+opening_ramp,right)-.01938)>1e-12)
+      throw std::runtime_error("Incorrect opening ramp");
+  }
   for (int k=0;k<=4100;++k) {
     const double time=k*.001;
     if (script.picker(time)!=baseline.picker(time) || script.receiver(time)!=baseline.receiver(time) ||

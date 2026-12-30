@@ -126,8 +126,10 @@ def render_report(run: Path, tag: str) -> Path:
         "tracking_m": "Tracking<br>µm", "strain": "Strain", "other_geom": "Other contact", "faults": "Fault mask"})
     variants = {
         "deposit": "Closed keeps both clips shut and in place. Stay opens them without withdrawing.",
-        "depositmesh": "The mesh checks repeat each placement with more nodes and a half-edge shift.",
-        "deposittime": "The timestep checks repeat each placement at finer steps.",
+        "depositmesh": "Repeat three placements with more nodes and a half-edge shift. "
+                       "Closed and stay check for incomplete deposits.",
+        "deposittime": "Repeat three placements at finer steps. Check the outward offset "
+                       "on the denser and shifted meshes at 12.5 µs too.",
     }
     replay = "identical" if summary["replay_identical"] else "mismatch"
     status = "Passed" if summary["passed"] else "Failed"
@@ -151,9 +153,10 @@ both tools from 4440 to 4600 ms.
 <main><div>{player(run.name, tag)}</div><div>{plots}</div></main>
 <p>The landing plots start at 4100 ms. The video, overview plots and table times
 start at reset. The plots sample every 1 ms. The tables use every simulation step.</p>
-<p>Unloaded is the first simultaneous loss of load. Reload gives the largest later pad force.
-Separation requires both zero load and no overlap at every pad. Any subsequent contact fails the trial.
-Impact speed measures downward center of mass velocity at first contact with the tray base.
+<p>Unloaded marks the first time all four pad forces fall to 0.1 µN or less.
+Reload gives the largest later pad force above that threshold.
+Separation also requires zero overlap at every pad. Any return of load or overlap fails the trial.
+Impact speed is the downward speed of the center of mass when tray support first exceeds 0.1 µN.
 A dash means the event did not occur.</p>
 {release}{landing}
 <h2>Grip and groove occupancy from reset</h2>

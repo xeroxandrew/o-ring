@@ -160,8 +160,12 @@ class LaunchTests(unittest.TestCase):
         for suffix in ("mesh", "time"):
             self.assertEqual(extraction_cases("tray" + suffix, "hook"),
                              extraction_cases("peel" + suffix, "hook"))
-            self.assertEqual(extraction_cases("deposit" + suffix, "hook"),
-                             extraction_cases("tray" + suffix, "hook"))
+        self.assertEqual(extraction_cases("depositmesh", "hook"),
+                         extraction_cases("traymesh", "hook") +
+                         [(96, 25, name) for name in ("inward", "closed", "stay")])
+        self.assertEqual(extraction_cases("deposittime", "hook"),
+                         extraction_cases("traytime", "hook") +
+                         [(192, 12.5, "edge"), (96, 12.5, "edge_half")])
         self.assertEqual(extraction_cases("deposit", "hook"), [(96, 25, name) for name in
                          ("nominal", "limit", "edge", "inward", "closed", "stay")])
 

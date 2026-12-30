@@ -82,7 +82,14 @@ class DepositReportTests(unittest.TestCase):
             self.assertIn("Plate B", html)
             self.assertIn("4.20%", html)
             self.assertIn(label, html)
-            self.assertEqual(html.count('<tr class="Valid">'), 4*9)
+            self.assertEqual(html.count('<tr class="Valid">'), 4*len(self.rows))
+            self.assertIn("0.1 µN", html)
+            if experiment == "depositmesh":
+                self.assertIn("<td>blocked</td>", html)
+                self.assertIn("<td>held</td>", html)
+            else:
+                self.assertIn("edge_half</th><td>96</td><td>12.5</td>", html)
+                self.assertIn("edge</th><td>192</td><td>12.5</td>", html)
 
     def test_native_outcomes(self):
         for result in ("lost", "moving", "occupied"):
