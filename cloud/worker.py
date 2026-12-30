@@ -32,15 +32,15 @@ STATION = (
     "src/physics/deposit.h", "cloud/deposit_report.py",
     "src/robotics/policy.h", "src/rendering/policy.h", "src/physics/policy.h",
     "src/physics/impact.h", "src/rendering/calibration.h",
-    "src/simulation/policy.cpp", "cloud/policy.py", "cloud/pi05.py", "cloud/recorded.py",
+    "src/simulation/policy.cpp", "cloud/policy.py", "cloud/pi05.py", "cloud/recorded.py", "cloud/repeat.py",
 )
 
-INFERENCE = ("pi05block", "pi05ring", "yamcheck", "pi05refined")
+INFERENCE = ("pi05block", "pi05ring", "yamcheck", "pi05refined", "pi05repeat")
 POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE)
 
 
 def worker_cores(experiment):
-    if experiment in ("impact", "pi05refined"):
+    if experiment in ("impact", "pi05refined", "pi05repeat"):
         return 8
     if experiment in POLICY:
         return 4
@@ -48,6 +48,8 @@ def worker_cores(experiment):
 
 
 def worker_timeout(experiment):
+    if experiment == "pi05repeat":
+        return 940
     if experiment == "pi05refined":
         return 2400
     if experiment in POLICY:

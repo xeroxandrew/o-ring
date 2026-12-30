@@ -7,8 +7,10 @@
 #include "../rendering/calibration.h"
 #include <bit>
 #include <cstdint>
+#include <iomanip>
 #include <iostream>
 #include <optional>
+#include <sstream>
 
 namespace fs=std::filesystem;
 using namespace oring::policy;
@@ -157,7 +159,7 @@ struct Clock {
 struct Result { std::string trace,metrics,pair,impact,views; double gap; bool operator==(const Result&) const = default; };
 Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::string& plate,
            const std::string& task,int window,int seed,std::vector<Chunk>& tape,
-           int nodes,int factor,bool shifted) {
+           int nodes,int factor,bool shifted,bool first_command) {
   const bool impact=task=="impact";
   const bool probe=impact || task=="guard_base" || task=="guard_half" || task=="guard_quarter" ||
                    task=="fine_start";
@@ -165,7 +167,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   const bool prefix=task=="guard_prefix" || task=="wide" || task=="protected";
   const bool protect=refined || task=="protected";
   const bool ring=task=="ring" || refined || task=="hold" || probe || prefix;
-  const int length=probe?1:prefix?19:task=="hold"?15:task=="mock"?45:ring?150:90;
+  const int length=(first_command || probe)?1:prefix?19:task=="hold"?15:task=="mock"?45:ring?150:90;
   mj_resetData(m,d);
   std::optional<Extraction> seal;
   std::optional<Block> block;
@@ -276,7 +278,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   if(stop.empty()) {
     if(task=="hold") success=seal->hits==128 && !seal->engaged;
     else if(task=="mock") success=moved[0]>.015 && moved[1]>.01 && finger[0]>.2 && finger[1]>.1;
-    else if(task=="ring" || task=="refined") success=seal->deposited;
+    else if(task=="ring" || task=="refined") success=!first_command && seal->deposited;
     else if(probe || prefix) success=false;  // a replay prefix cannot qualify
     else if(task=="reach" || task=="demo_reach") success=block->reached;
     else if(task=="block" || task=="demo_block") success=block->lift;
@@ -287,10 +289,17 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   if(cam && (task=="ring" || refined || probe || prefix)) {
     // Freeze the terminal state for the viewer without advancing physics.
     cam->capture(d);
-    const auto label=impact?plate+" "+std::to_string(nodes)+(shifted?" shifted":" nodes")+
-        " "+std::to_string(1e6*dt)+" us":plate+"   seed "+std::to_string(seed)+"   window "+std::to_string(window);
-    cam->save(frames/(std::to_string(frame)+".ppm"),label+
-              "   "+stop+"   "+std::to_string(clock.time(step)*1000)+" ms");
+    const auto terminal=frames/(std::to_string(frame)+".ppm");
+    if(first_command) {
+      std::ostringstream label;
+      label<<task<<" "<<plate<<"  seed "<<seed<<"  "<<stop<<"  "
+           <<std::fixed<<std::setprecision(3)<<clock.time(step)*1000<<" ms";
+      cam->save(terminal,label.str());
+    } else {
+      const auto label=impact?plate+" "+std::to_string(nodes)+(shifted?" shifted":" nodes")+
+          " "+std::to_string(1e6*dt)+" us":plate+"   seed "+std::to_string(seed)+"   window "+std::to_string(window);
+      cam->save(terminal,label+"   "+stop+"   "+std::to_string(clock.time(step)*1000)+" ms");
+    }
   }
   row<<task<<','<<frame<<','<<step<<','<<clock.time(step)<<','<<dt<<','<<stop<<','<<success<<','
      <<bounds<<','<<slew<<','<<moved[0]<<','<<moved[1]<<','<<finger[0]<<','<<finger[1]<<','
@@ -311,7 +320,7 @@ int main(int argc,char** argv) try {
         throw std::runtime_error("Clock drift across refinement");
     test_policy(); test_score(); test_calibration(); return 0;
   }
-  if(argc!=3 && argc!=8 && argc!=11) throw std::runtime_error("Invalid policy arguments");
+  if(argc!=3 && argc!=8 && argc!=9 && argc!=11) throw std::runtime_error("Invalid policy arguments");
   char error[1024]{};
   std::unique_ptr<mjModel,decltype(&mj_deleteModel)> model(
       mj_loadXML(argv[1],nullptr,error,sizeof(error)),mj_deleteModel);
@@ -327,6 +336,9 @@ int main(int argc,char** argv) try {
   }
   const std::string plate=argv[4],task=argv[5];
   const int window=std::stoi(argv[6]),seed=std::stoi(argv[7]);
+  const bool first_command=argc==9;
+  if(first_command && (std::string_view(argv[8])!="--first-command" || (task!="ring" && task!="refined")))
+    throw std::runtime_error("Invalid first command diagnostic");
   if((plate!="A" && plate!="B") || (window!=16 && window!=4) || seed<0 ||
      (argc==11)!=(task=="impact")) throw std::runtime_error("Invalid policy run");
   const int nodes=argc==11?std::stoi(argv[8]):96;
@@ -340,10 +352,10 @@ int main(int argc,char** argv) try {
   }
   Cameras cam(m);
   std::vector<Chunk> tape;
-  auto sample=run(m,d.get(),&cam,argv[3],plate,task,window,seed,tape,nodes,factor,shifted);
+  auto sample=run(m,d.get(),&cam,argv[3],plate,task,window,seed,tape,nodes,factor,shifted,first_command);
   // Restore the nominal integration step before constructing the replay.
   if(task=="refined" || task=="fine_start") m->opt.timestep=6.25e-6;
-  if(sample!=run(m,d.get(),nullptr,argv[3],plate,task,window,seed,tape,nodes,factor,shifted))
+  if(sample!=run(m,d.get(),nullptr,argv[3],plate,task,window,seed,tape,nodes,factor,shifted,first_command))
     throw std::runtime_error("Policy replay mismatch");
   const fs::path dir=argv[2];
   std::ofstream gap(dir/"camera_gap.txt");

@@ -13,6 +13,7 @@ artifacts/manifest.jsonl
 cloud/__init__.py
 cloud/artifacts.py
 cloud/capture_report.py
+cloud/compare.py
 cloud/contact_report.py
 cloud/deposit_report.py
 cloud/extraction_report.py
@@ -23,6 +24,7 @@ cloud/peel_report.py
 cloud/pi05.py
 cloud/policy.py
 cloud/recorded.py
+cloud/repeat.py
 cloud/report.py
 cloud/requirements.txt
 cloud/scene.py
@@ -77,6 +79,7 @@ src/simulation/station.cpp
 tests/reference.cmake
 tests/test_artifacts.py
 tests/test_capture_report.py
+tests/test_compare.py
 tests/test_contact_report.py
 tests/test_deposit_report.py
 tests/test_extraction_report.py
@@ -87,6 +90,7 @@ tests/test_peel_report.py
 tests/test_policy.py
 tests/test_publication.py
 tests/test_recorded.py
+tests/test_repeat.py
 tests/test_report.py
 tests/test_station_report.py
 tests/test_tray_report.py
