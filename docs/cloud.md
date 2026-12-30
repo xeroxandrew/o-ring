@@ -196,7 +196,7 @@ Check `qualified` in each summary. For `depositmesh`, expect ten deposits, one `
 
 ### Pretrained policy
 
-Use the `policy` phase. Configure the [private limits](#private-limits) first. Use a fresh GitHub draft and review and commit each manifest entry before the next command. Only the three `pi05` jobs use a GPU, one A100 80 GB per job. Both block runs use stock fingers on the bench. The A label is for indexing.
+Use the `policy` phase. Configure the [private limits](#private-limits) first. Use a fresh GitHub draft and review and commit each manifest entry before the next command. In this sequence, the three `pi05` jobs each use one A100 80 GB. Both block runs use stock fingers on the bench. The A label is for indexing.
 
 ```powershell
 .\.venv\Scripts\python.exe -B -m cloud.launch run interface --plate A --tool hook --video-draft $tag
@@ -219,6 +219,42 @@ To examine the early stops, pass the public name of each new `pi05ring` recordin
 ```
 
 Read `guard_pair` in the summary. A horizon here means the selected prefix ended. The diagnostic always reports `passed=false` since a prefix cannot qualify as a deposit.
+
+### Contact and camera checks
+
+Use the `policy` phase and a new draft release. Run each command separately from a clean checkout. Review and commit the resulting index entry before continuing. Use your own [pretrained](#pretrained-policy) recording names for `$idA` and `$idB` unless you have the [original private inventory](../ARTIFACTS.md#open-a-private-report). Each replay uses the saved targets. The MP4 alone cannot supply them.
+
+```powershell
+$tag = 'station-check-example'
+gh release create $tag --draft --title 'YAM calibration' --notes 'First command and framing checks'
+$idA = 'hook-a-3d7f78f5de2b'
+$idB = 'hook-b-1a4bfc431ae4'
+.\.venv\Scripts\python.exe -B -m cloud.launch run impact --plate A --tool hook --video-draft $tag --replay-from $idA
+.\.venv\Scripts\python.exe -B -m cloud.launch run impact --plate B --tool hook --video-draft $tag --replay-from $idB
+.\.venv\Scripts\python.exe -B -m cloud.launch run yamcheck --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run focus --plate A --tool hook --video-draft $tag --replay-from $idA
+.\.venv\Scripts\python.exe -B -m cloud.launch run focus --plate B --tool hook --video-draft $tag --replay-from $idB
+```
+
+`impact` and `focus` run on CPU. Both report `passed=false` for diagnostic prefixes. Check the stop decisions on both node counts and alignments, the projected margin and the minimum sampled housing gap. `yamcheck` uses one A100 80 GB for the moving observations and stock tasks. Check `protocol.moving` in the private summary and review the paired stills.
+
+Once the [first command checks](../PLAN.md#first-command-refinement) agree, rerun both feedback windows on the original optics.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run pi05refined --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run pi05refined --plate B --tool hook --video-draft $tag
+```
+
+Each refined job requests one A100 80 GB and eight CPU cores for up to 40 minutes. Include startup and transfer overhead in the reservation. Compare `elapsed_s` directly. Multiplying `steps` by `dt_s` ignores the smaller first steps. A also checks for right-hand motion in the recorded session when time permits. Read `protocol.right_motion.status` before using that comparison. See the [results](../STATUS.md#first-contact-and-camera-calibration).
+
+Compare the first target on each plate with its source trace. If it differs, repeat the mesh sweep with the **new** recording. For [B](../STATUS.md#refined-model-runs), the refined recording in the original inventory was `hook-b-c6345179f767`.
+
+```powershell
+$refinedB = 'hook-b-c6345179f767'
+.\.venv\Scripts\python.exe -B -m cloud.launch run impact --plate B --tool hook --video-draft $tag --replay-from $refinedB
+```
+
+Only `impact` accepts refined sources. Check the initial state and target in each case. For an early stop on B, compare the complete first transition with the aligned 96-node case at 0.390625 µs. A full interval in the standalone sweep rounds to its own timestep grid.
 
 ## Private limits
 

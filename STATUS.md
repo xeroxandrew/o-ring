@@ -1,5 +1,108 @@
 # Results
 
+## First contact and camera calibration
+
+**The frozen checkpoint engaged the ring in 0 of 8 refined attempts.** None crossed the 5 µm overlap limit. At seed 0 the left tip made contact on both plates. A completed the first command. On B the clearance margin ran out before that command ended. The same decisions held at both mesh densities, both alignments and both finest steps.
+
+[Protocol](PLAN.md#first-command-refinement) · [Run the checks](docs/cloud.md#contact-and-camera-checks) · [Videos](#calibration-recordings) · [Original results](#pretrained-yam)
+
+### What changed at the tip
+
+In the original benchmark, both feedback windows sent the same seed 0 command on each plate. We replayed each original command at the original 6.25 µs step and at 1.5625, 0.78125 and 0.390625 µs. These are samples at the same simulated time on the same unshifted 96-node mesh. Tip speed is the magnitude of the left outer tip's velocity in world coordinates. Force and overlap are for that tip against the ring.
+
+| Plate | Time (ms) | Step (µs) | Speed (mm/s) | Overlap (µm) | Load (mN) |
+|---|---:|---:|---:|---:|---:|
+| A | 16.100 | 6.25 | 112.91 | 5.365 | 0.00 |
+| A | 16.100 | 1.5625 | 60.98 | 1.883 | 7.05 |
+| A | 16.100 | 0.78125 | 46.08 | 0.738 | 10.55 |
+| A | 16.100 | 0.390625 | 46.36 | 0.783 | 9.90 |
+| B | 13.925 | 6.25 | 139.83 | 5.107 | 0.00 |
+| B | 13.925 | 1.5625 | 68.04 | 2.657 | 10.11 |
+| B | 13.925 | 0.78125 | 49.42 | 1.364 | 9.22 |
+| B | 13.925 | 0.390625 | 39.18 | 0.573 | 9.28 |
+
+Each contact sample is timestamped at the beginning of the solver step. The stop time in the original report includes that step. The coarse rows show the instant the 5 µm limit tripped. Zero instantaneous load does not rule out earlier force.
+
+We tested 96 and 192 nodes, each aligned and shifted by half an edge, at the two finest steps. All eight A cases finished the first command. All eight B cases stopped on **plate clearance** between 17.176 and 17.178 ms. Maximum overlap across all active contacts was 2.217 µm on A and 2.483 µm on B. Both were below 5 µm, including the steps that triggered the clearance stop.
+
+The standalone sweeps round 1/30 s to their own solver grid. The exact command boundary for the policy rerun is 33.33125 ms.
+
+**The stop decisions were stable. Peak forces still varied.** On A, halving the step changed the outer tip impulse by at most 0.7% for a fixed mesh, but the aligned 192-node peak changed from 11.79 to 14.79 mN. The shifted 192-node peak at the finest step was 42.79 mN. B's impulse changed by up to 9.5% relative to the coarser of the two steps before the clearance stop. Do not use these peaks to infer a damage threshold.
+
+### What the cameras see
+
+On both plates the original right wrist cropped the top of the ring by 21.9 pixels at reset. Just 53 of 96 nodes, including their radii, projected fully inside the image. The left wrist and overhead views contained the entire projected ring. The arms still block parts of the overhead view.
+
+With a simulated right lens at 75% of the original focal length, all nodes were inside the image for all 19 observations on each plate. The smallest image margin was 28.49 pixels. This was a projection check on fixed targets. It cannot establish visibility through occlusions or better policy performance.
+
+Changing the lens left the replayed joint states unchanged. A still touched the opposing camera housing at 615.8 ms. With a 1 mm stop threshold, A halted at 340.5 ms with 0.999 mm of sampled clearance. B ran the same 19-frame test with a minimum gap of 1.456 mm. The clearance check samples the simulated housing boxes at intervals of at most 250 µs. It does not model braking.
+
+### Moving YAM observations
+
+We compared the three physical views from the [pinned session](https://huggingface.co/datasets/allenai/19012026-block-13/tree/dc6a332d227ad3c6e7a3f9debd12178dd8b92c6a) with the same joint poses rendered in C++. The simulated cube stays fixed in this comparison. In both wrist views the fingers enter from the lower edge. The recording shows both arms approaching from the same side of the table. The simulation places the arms opposite each other. At some recorded poses the other arm obscures the simulated right wrist. A change in channel order or a mirror flip cannot reproduce that layout.
+
+The first two qualifying cycles used the left hand. The six windows began at frames 266, 282, 327, 701, 717 and 760. The largest image timestamp error was under 1 µs. The checkpoint predicted the direction of 10 of 11 moving joint targets and all three moving aperture targets. Holding still gave less error for the largely idle right gripper.
+
+| Mean absolute error, six windows | π0.5 | Hold |
+|---|---:|---:|
+| Twelve joints (rad) | 0.01005 | 0.01089 |
+| Both apertures | 0.02242 | 0.02525 |
+| Left aperture | 0.04287 | 0.04935 |
+| Right aperture | 0.00198 | 0.00115 |
+
+Across 1,800 frames, the recorded left joint changes followed commands by 3–4 frames (100–133 ms) and the left aperture by two frames (67 ms). All seven correlations were positive and above 0.92. The right joint channels had too little motion to infer a reliable lag in this segment.
+
+The **right-hand** approach, closure and lift windows began at frames 3187, 3209 and 3249 in the same episode. Image timestamps agreed within 4 µs. Across those three windows the recorded state and the checkpoint each followed all nine moving joint directions and the one moving aperture direction. Over the remaining 4,339 frames, all 14 channels had positive correlations above 0.92. The right joints lagged by two to four frames and the right gripper by two.
+
+| Mean absolute error, right hand | π0.5 | Hold |
+|---|---:|---:|
+| Six joints (rad) | 0.01263 | 0.02048 |
+| Aperture, all three windows | 0.03945 | 0.03637 |
+| Aperture during closure | 0.05581 | 0.09359 |
+
+The right gripper improved on hold during closure but lost ground on approach and lift. These observations give no reason to invert either gripper channel. Keep the measured lag separate from the action timestamp. The camera and gripper checks do not calibrate the custom clips.
+
+The stock simulation repeated all 270 original model action intervals exactly. Both finger spans increased with the requested opening. Measured center spacing agreed with 3.4 mm plus 95 mm times normalized aperture within 0.04 µm. The checkpoint still missed all three tasks. The recording session helped select the checkpoint and cannot establish independent generalization.
+
+### Refined model runs
+
+The first A job timed out before reporting a result. The completed runs used the original optics and weights, a finer first command and the sampled 1 mm housing stop. Each trial ended at the first guard or at five seconds. All 128 groove samples were still occupied at the end of every trial.
+
+| Plate | Seed | Actions per observation | Time (ms) | First stop |
+|---|---:|---:|---:|---|
+| A | 0 | 4 | 191.156 | Left tool hit the right clip rail |
+| A | 0 | 16 | 786.450 | Plate clearance |
+| A | 1 | 4 | 674.038 | Camera clearance |
+| A | 1 | 16 | 2711.431 | Clip slide limit |
+| B | 0 | 4 and 16 | 17.023 | Plate clearance |
+| B | 1 | 4 | 293.038 | Camera clearance |
+| B | 1 | 16 | 5000.000 | Time limit without pad load |
+
+**Within each pair**, the states and targets agreed through four commands or the earlier stop. The target changed at the fifth command in all three pairs that reached it. Replaying the same action tape after reset reproduced every trace and outcome.
+
+**Across workers**, A repeated the original first targets. The seed 0 transition matched the CPU replay exactly. On B the starting joint values matched, but the first predicted targets differed from the original by up to 0.002401 rad and 0.000519 of normalized aperture. The saved previews cannot establish equality of the raw RGB inputs. The cause remains open.
+
+Replaying the **new B target** on CPU at 0.390625 µs with 96 aligned nodes reproduced the complete first transition exactly. All eight fine-step cases stopped on plate clearance at 17.0219–17.0234 ms. The largest overlap was 2.542 µm. Both the original and the new B targets therefore give the same decision. Their stop times differ by about 0.154 ms.
+
+Replaying the old A commands isolated the guard. During inference the model responds to the new pose. At seed 1 on A the four-action run changed its fifth target and reached the housing stop at 674 ms, later than the fixed replay at 341 ms. Two seeds give no reliable ranking of feedback windows.
+
+Median inference time was 98.0 ms on A and 99.3 ms on B over 15 and 14 calls respectively. This excludes one cold call per plate (24.0 s and 23.6 s). Simulation pauses during inference.
+
+### Calibration recordings
+
+The contact movies show the end of each short test for one second. The framing movies replay the original right lens, the wider lens, the wider lens with the clearance stop, then one refined command on the original lens. The public videos show only simulation.
+
+| Video | Source |
+|---|---|
+| [Tip contact A](https://github.com/xeroxandrew/o-ring/releases/download/station-calibration/hook-a-1dbcbbdcda96.mp4) | [57c209f](https://github.com/xeroxandrew/o-ring/commit/57c209fdce5ec51ed99c68f3c5d6e86c917f46da) |
+| [Tip contact B](https://github.com/xeroxandrew/o-ring/releases/download/station-calibration/hook-b-a91b7e16106e.mp4) | [57c209f](https://github.com/xeroxandrew/o-ring/commit/57c209fdce5ec51ed99c68f3c5d6e86c917f46da) |
+| [Stock tasks](https://github.com/xeroxandrew/o-ring/releases/download/station-calibration/hook-a-b508fcb15e25.mp4) | [57c209f](https://github.com/xeroxandrew/o-ring/commit/57c209fdce5ec51ed99c68f3c5d6e86c917f46da) |
+| [Framing A](https://github.com/xeroxandrew/o-ring/releases/download/station-calibration/hook-a-0f67332d23b7.mp4) | [9ee89ac](https://github.com/xeroxandrew/o-ring/commit/9ee89ac918c57c86f3c746ddabf340f3bb477ba1) |
+| [Framing B](https://github.com/xeroxandrew/o-ring/releases/download/station-calibration/hook-b-13326765f0cb.mp4) | [9ee89ac](https://github.com/xeroxandrew/o-ring/commit/9ee89ac918c57c86f3c746ddabf340f3bb477ba1) |
+| [Refined π0.5 on A](https://github.com/xeroxandrew/o-ring/releases/download/station-calibration/hook-a-7dc0a7ece5de.mp4) | [2d3ddc5](https://github.com/xeroxandrew/o-ring/commit/2d3ddc522251f5a064aace1e5debcd34c746ba7f) |
+| [Refined π0.5 on B](https://github.com/xeroxandrew/o-ring/releases/download/station-calibration/hook-b-c6345179f767.mp4) | [2d3ddc5](https://github.com/xeroxandrew/o-ring/commit/2d3ddc522251f5a064aace1e5debcd34c746ba7f) |
+| [New B target across meshes](https://github.com/xeroxandrew/o-ring/releases/download/station-calibration/hook-b-b5d726c8d0f5.mp4) | [26b99ea](https://github.com/xeroxandrew/o-ring/commit/26b99ea8f3f8782a8321e28a74ffe96e72eac7b8) |
+
 ## Pretrained YAM
 
 **The unmodified checkpoint never engaged the ring.** Of eight attempts on A and B, four exceeded the contact overlap limit. Of the four remaining attempts, three ran to five seconds and one stopped at rigid contact. All 128 groove samples were occupied at the end of every trial.

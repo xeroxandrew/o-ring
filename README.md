@@ -16,13 +16,13 @@ In simulation, both arms peeled the ring from plates A and B, lowered it into th
 
 [A · full sequence](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-a-5ce196383f35.mp4) · [B · full sequence](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-b-c3c09ba87a1a.mp4) · [All release attempts](https://github.com/xeroxandrew/o-ring/releases/tag/station-deposit)
 
-The [pretrained YAM baseline](STATUS.md#pretrained-yam) missed all three block and coordination tasks. It never engaged the ring. Four of eight attempts exceeded the numerical overlap limit. The [scripted stock control](https://github.com/xeroxandrew/o-ring/releases/download/station-policy/hook-a-97081100ad19.mp4) passed all three tasks.
+The [pretrained YAM baseline](STATUS.md#pretrained-yam) missed all three stock tasks. The [scripted control](https://github.com/xeroxandrew/o-ring/releases/download/station-policy/hook-a-97081100ad19.mp4) passed all three. With [finer steps at first contact](STATUS.md#first-contact-and-camera-calibration), all eight π0.5 trials stayed below the overlap limit. None engaged the ring.
 
-[Block tasks](https://github.com/xeroxandrew/o-ring/releases/download/station-policy/hook-a-b4c5b7e76db3.mp4) · [π0.5 on A](https://github.com/xeroxandrew/o-ring/releases/download/station-policy/hook-a-3d7f78f5de2b.mp4) · [π0.5 on B](https://github.com/xeroxandrew/o-ring/releases/download/station-policy/hook-b-1a4bfc431ae4.mp4) · [Data and training options](docs/data.md)
+[Block tasks](https://github.com/xeroxandrew/o-ring/releases/download/station-policy/hook-a-b4c5b7e76db3.mp4) · [Refined π0.5 on A](https://github.com/xeroxandrew/o-ring/releases/download/station-calibration/hook-a-7dc0a7ece5de.mp4) · [Refined π0.5 on B](https://github.com/xeroxandrew/o-ring/releases/download/station-calibration/hook-b-c6345179f767.mp4) · [All calibration videos](https://github.com/xeroxandrew/o-ring/releases/tag/station-calibration) · [Data and training options](docs/data.md)
 
 ## Run the station
 
-Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5.
+Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5. See the [contact and camera checks](docs/cloud.md#contact-and-camera-checks) to reproduce the refinement.
 
 Follow the [release instructions](docs/cloud.md#tray-release) to reproduce the full comparison. For the earlier press and slide test, use a draft release and run the following command.
 
