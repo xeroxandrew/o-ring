@@ -144,8 +144,9 @@ def guard_inputs(volume, source, plate, experiment="guardcheck"):
 
     original = json.loads(read("summary.json"))
     cases = [tuple(t) for t in original["protocol"]["cases"]]
-    if (original["experiment"] != "pi05ring" or original["plate"] != plate
-            or cases != CASES["pi05ring"] or not original["replay_identical"]):
+    kind = original["experiment"]
+    if (not (kind == "pi05ring" or (kind == "pi05refined" and experiment == "impact"))
+            or original["plate"] != plate or cases != CASES[kind] or not original["replay_identical"]):
         raise ValueError("Mismatched policy protocol")
     rows = list(csv.DictReader(io.StringIO(read("trajectory.csv"))))
     inputs = {}
@@ -156,7 +157,8 @@ def guard_inputs(volume, source, plate, experiment="guardcheck"):
             raise ValueError("Missing source frames")
         tape = [struct.pack("<14f", *(float(row[f"target_{j}"]) for j in range(14))) for row in sample]
         inputs[task] = tape, sample
-    return dict(inputs=inputs, source_sha256=source["video"]["sha256"], source_commit=source["git_commit"])
+    return dict(inputs=inputs, source_experiment=kind,
+                source_sha256=source["video"]["sha256"], source_commit=source["git_commit"])
 
 
 def motion_check(model, build, right=False):
@@ -222,7 +224,8 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
     if experiment in ("guardcheck", "impact", "focus"):
         mark("guard-source")
         inputs = replay["inputs"]
-        protocol.update(source_sha256=replay["source_sha256"], source_commit=replay["source_commit"])
+        protocol.update(source_experiment=replay["source_experiment"],
+                        source_sha256=replay["source_sha256"], source_commit=replay["source_commit"])
         if experiment == "impact":
             protocol.update(meshes=IMPACTS, trace=["t_s", "speed_m_s", "normal_m_s", "overlap_m", "load_n", "contacts"])
         elif experiment == "focus":
@@ -320,8 +323,11 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
                     raise ValueError("Unexpected guard time")
                 for line, old in zip(states, source, strict=True):
                     keys = cols[1:]
+                    # The coarse fixture matches the original benchmark only.
+                    # A refined source also rounds the frame boundary differently.
                     if (task in ("guard_half", "guard_quarter", "protected", "fine_start")
-                            or (task == "impact" and IMPACTS[i] != (96, False, 1))):
+                            or (task == "impact" and (IMPACTS[i] != (96, False, 1)
+                                                      or replay["source_experiment"] == "pi05refined"))):
                         keys = [k for k in keys if k.startswith(("target_", "state_"))]
                     new = dict(zip(cols[1:], line.split(","), strict=True))
                     if any(new[k] != old[k] for k in keys):

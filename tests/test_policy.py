@@ -1,6 +1,8 @@
 import io
+import json
 import struct
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from decimal import Decimal
@@ -95,6 +97,25 @@ class PolicyTests(unittest.TestCase):
         for experiment, source in (("guardcheck", None), ("interface", "hook-a-123456789abc")):
             with self.assertRaisesRegex(launch.Blocked, "replay-from"):
                 launch.launch({"phase": "policy"}, experiment, "A", "hook", "station-example", source)
+
+    def test_refined_source_only_replays_first_impact(self):
+        source = dict(artifact_id="test", git_commit="commit", video={"sha256": "digest"})
+        summary = dict(experiment="pi05refined", plate="B", replay_identical=True,
+                       protocol=dict(cases=policy.CASES["pi05refined"]))
+        header = "case,frame," + ",".join(f"target_{i}" for i in range(14))
+        data = (header + "\n0,0," + ",".join(map(str, range(14)))).encode()
+        def read(volume, key, name):
+            return source, json.dumps(summary).encode() if name == "summary.json" else data
+        with patch("cloud.artifacts.read_remote", side_effect=read):
+            result = policy.guard_inputs("volume", source, "B", "impact")
+            self.assertEqual(result["source_experiment"], "pi05refined")
+            self.assertEqual(result["inputs"]["impact"][0], [struct.pack("<14f", *range(14))])
+            for plate, task in (("A", "impact"), ("B", "guardcheck"), ("B", "focus")):
+                with self.assertRaisesRegex(ValueError, "protocol"):
+                    policy.guard_inputs("volume", source, plate, task)
+            summary["protocol"]["cases"] = policy.CASES["pi05ring"]
+            with self.assertRaisesRegex(ValueError, "protocol"):
+                policy.guard_inputs("volume", source, "B", "impact")
 
     def test_independent_reservations(self):
         cfg = dict(phase="policy", cpu_runs=1, gpu_runs=1, max_runs=2,

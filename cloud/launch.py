@@ -198,14 +198,15 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None):
     if not phase or cfg.get("phase", "reference") != phase:
         raise Blocked("Experiment differs from the approved allocation.")
     if (experiment in ("guardcheck", "impact", "focus")) != (replay_from is not None):
-        raise Blocked("Only guardcheck, impact and focus require --replay-from with a pi05ring recording.")
+        raise Blocked("Only guardcheck, impact and focus require --replay-from with a ring recording.")
     replay = None
     if replay_from is not None:
         from cloud.policy import guard_inputs
 
         replay = lookup(replay_from)
+        sources = ("pi05ring", "pi05refined") if experiment == "impact" else ("pi05ring",)
         if (not replay_from.startswith(f"hook-{plate.lower()}-")
-                or replay["name"] != artifacts._RECORDINGS["pi05ring"]["name"]):
+                or replay["name"] not in {artifacts._RECORDINGS[s]["name"] for s in sources}):
             raise Blocked("Expected a pretrained recording from the same plate.")
         try:
             replay = guard_inputs(volume_name(), replay, plate, experiment)
@@ -345,7 +346,7 @@ def main():
     run.add_argument("--plate", choices=("A", "B"), default="A")
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")
-    run.add_argument("--replay-from", metavar="ID", help="Source pi05ring recording for contact replay")
+    run.add_argument("--replay-from", metavar="ID", help="Source pi05ring recording, or pi05refined for impact")
     cmds.add_parser("verify").add_argument("artifact_id")
     fetch = cmds.add_parser("fetch")
     fetch.add_argument("artifact_id")
