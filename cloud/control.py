@@ -7,7 +7,7 @@ import json
 import math
 from pathlib import Path
 
-from cloud import artifacts, collection, pi05, policy
+from cloud import collection, pi05, policy
 from cloud.station_report import _policy, player
 
 
@@ -17,9 +17,12 @@ COMPARISONS = ("hold", "advance", "cubic", "firm")
 
 def verified_source(volume, record, plate):
     key = record["artifact_id"]
-    if artifacts.verify(volume, key) != record:
+    # The launcher verified this member through the volume API. A mounted
+    # volume need not have native filesystem link counts and root metadata.
+    member = volume/key/"summary.json"
+    if collection._hash(member) != record["summary_sha256"]:
         raise ValueError("Collection inventory mismatch")
-    summary = json.loads((volume/key/"summary.json").read_text())
+    summary = json.loads(member.read_text())
     source = volume/"datasets"/key
     path = source/"manifest.json"
     if (summary["experiment"] != "collect" or summary["plate"] != plate or not summary["qualified"]

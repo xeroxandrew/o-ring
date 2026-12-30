@@ -212,6 +212,10 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *, 
         if (not replay_from.startswith(f"hook-{plate.lower()}-")
                 or replay["name"] != artifacts._RECORDINGS["collect"]["name"]):
             raise Blocked("Expected a collection recording from the same plate.")
+        owner, summary = artifacts.read_remote(volume_name(), replay["artifact_id"], "summary.json")
+        if owner != replay:
+            raise Blocked("Collection inventory changed.")
+        replay = dict(replay, summary_sha256=hashlib.sha256(summary).hexdigest())
     elif replay_from is not None:
         from cloud.policy import guard_inputs
 
