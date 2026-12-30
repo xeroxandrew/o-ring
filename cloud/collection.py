@@ -22,7 +22,7 @@ CONTROLS = {"closed": "held", "stay": "blocked"}
 CAMERAS = ("overhead", "left_wrist_cam", "right_wrist_cam")
 STEPS = episodes.FRAME_COUNT
 JOINTS = struct.Struct("<14f")
-TRACKER = "blend"
+TRACKER = "primed"
 PREVIEW = 3
 
 

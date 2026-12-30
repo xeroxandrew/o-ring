@@ -36,6 +36,25 @@ std::vector<Chunk> read_targets(std::istream& in) {
   return tape;
 }
 
+// Three future samples fit in a 16-command chunk with a 4-step refresh.
+const State& knot(const std::vector<Chunk>& tape,int index) {
+  const int i=std::clamp(index,0,replay_frames-1);
+  return tape.at(i/16)[i%16];
+}
+
+// Start smoothing only when the cubic and the new spline can meet at
+// rest. Clip apertures have a separate drive and can move during a hold.
+bool arm_hold(const std::vector<Chunk>& tape,int frame) {
+  if(frame<1 || frame+2>=replay_frames) return false;
+  const auto& q=knot(tape,frame);
+  for(int offset:{-1,1,2}) {
+    const auto& other=knot(tape,frame+offset);
+    for(int j=0;j<14;++j)
+      if(j%7!=6 && q[j]!=other[j]) return false;
+  }
+  return true;
+}
+
 void test_targets() {
   std::string raw;
   for(int frame=0;frame<replay_frames;++frame) {
@@ -44,9 +63,13 @@ void test_targets() {
     raw.append(reinterpret_cast<const char*>(q.data()),sizeof q);
   }
   std::istringstream input(raw);
-  const auto tape=read_targets(input);
+  auto tape=read_targets(input);
   for(int i=0;i<replay_frames;++i)
     if(tape.at(i/16)[i%16].back()!=i) throw std::runtime_error("Shifted replay target");
+  if(arm_hold(tape,0) || !arm_hold(tape,15) || arm_hold(tape,replay_frames-2))
+    throw std::runtime_error("Incorrect replay hold");
+  tape[1][1][12]=.01f;
+  if(arm_hold(tape,15)) throw std::runtime_error("Moving joint at splice");
   auto reject=[](const std::string& bytes) {
     std::istringstream invalid(bytes);
     try { read_targets(invalid); }
@@ -201,12 +224,6 @@ struct Clock {
 
 struct Result { std::string trace,metrics,pair,impact,views; double gap; bool operator==(const Result&) const = default; };
 
-// Three future samples fit in a 16-command chunk with a 4-step refresh.
-const State& knot(const std::vector<Chunk>& tape,int index) {
-  const int i=std::clamp(index,0,replay_frames-1);
-  return tape.at(i/16)[i%16];
-}
-
 void observe_drive(std::ostream& out,const mjModel* m,const mjData* d,int frame,double t) {
   out<<frame<<','<<t;
   for (std::string prefix:{"left_","right_"}) {
@@ -258,6 +275,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   row<<std::setprecision(17);
   std::string stop;
   int step=0,frame=0,bounds=0,slew=0;
+  int blend_start=controller=="blend"?0:length;
   double moved[2]{},finger[2]{};
   for(;frame<length && stop.empty();++frame) {
     const int begin=clock.boundary(frame);
@@ -265,9 +283,12 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
     if(step!=begin) throw std::runtime_error("Policy timing drift");
     m->opt.timestep=frame?dt:dt/clock.ratio;
     std::vector<Blend> blends;
-    if(replay && controller=="blend") {
+    if(replay && controller=="primed" && blend_start==length && arm_hold(tape,frame))
+      blend_start=frame;
+    if(replay && frame>=blend_start) {
       for(int j=0;j<14;++j) {
-        auto q=[&](int offset) {return knot(tape,frame+offset)[j];};
+        // Clamp history at the hold to avoid carrying descent into lift.
+        auto q=[&](int offset) {return knot(tape,std::max(blend_start,frame+offset))[j];};
         blends.emplace_back(q(-2),q(-1),q(0),q(1),q(2),q(3));
       }
     }
@@ -441,7 +462,7 @@ int main(int argc,char** argv) try {
     const std::string plate=argv[3],placement=argv[6];
     const std::string control=argc>=8?argv[7]:"hold";
     if(control!="hold" && control!="advance" && control!="cubic" && control!="soft" &&
-       control!="firm" && control!="blend")
+       control!="firm" && control!="blend" && control!="primed")
       throw std::runtime_error("Unknown replay controller");
     if((plate!="A" && plate!="B") ||
        !oring::deposit::cases("deposit").contains({placement,96,oring::capture::report_step}))
