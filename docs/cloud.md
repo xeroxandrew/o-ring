@@ -256,6 +256,39 @@ $refinedB = 'hook-b-c6345179f767'
 
 Only `impact` accepts refined sources. Check the initial state and target in each case. For an early stop on B, compare the complete first transition with the aligned 96-node case at 0.390625 µs. A full interval in the standalone sweep rounds to its own timestep grid.
 
+### First prediction across workers
+
+Run `pi05repeat` twice in the `policy` phase, once per fresh worker. Each job covers both plates. The plate argument chooses which appears first in the video. The two runs reverse that order. Each needs an A100 80 GB, eight CPU cores and a reservation covering the 940 s limit, startup and transfer overhead.
+
+Use an unused draft tag and a clean checkout. Review and commit each recording entry before starting another job.
+
+```powershell
+$tag = 'station-first-example'
+gh release create $tag --draft --title 'First YAM command' --notes 'Both simulation clocks on A and B'
+.\.venv\Scripts\python.exe -B -m cloud.launch run pi05repeat --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run pi05repeat --plate B --tool hook --video-draft $tag
+```
+
+Set `$first` and `$second` to your recording names without the extension. The example uses the [confirmation pair](../STATUS.md#first-prediction-recordings) and needs the [private inventory](../ARTIFACTS.md#open-a-private-report).
+
+```powershell
+$first = 'hook-a-0492e38f662f'
+$second = 'hook-b-4e9df4982dd5'
+.\.venv\Scripts\python.exe -B -m cloud.compare $first $second
+```
+
+The [comparison](../cloud/compare.py) reads two verified summaries without starting a worker. Exit 0 means the fixed configuration repeated exactly and both controls used matching inputs. Exit 1 means a mismatch. Exit 2 means a missing or invalid comparison. Inspect `default_passed` independently. Use `across_workers` for the first differing stage, `across_timesteps` to check each simulation clock and `across_compilers` to measure the change in predictions when autotuning is disabled.
+
+Both settings matched for the confirmation pair. To see the default settings diverge, compare workers 1 and 2 from the original inventory.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.compare hook-a-2c6bdc2a958e hook-b-cbc7acd7dd78
+```
+
+The video shows only the first command with autotuning disabled. The second model process consumes the same in-memory inputs. The per-run `passed` field is always false because the prefix cannot qualify as a deposit. See the [protocol](../PLAN.md#first-prediction-repeatability).
+
+For a full `pi05ring` or `pi05refined` evaluation, append `--fixed-kernels` to the corresponding command above to use the same compiler setting. Omit it to reproduce the original configuration. The flag takes effect before JAX starts. Record the setting in every comparison and use the same one for both policies. The one-command check does not reserve a full evaluation or test later replanning.
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.

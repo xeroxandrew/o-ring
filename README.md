@@ -22,7 +22,7 @@ The [pretrained YAM baseline](STATUS.md#pretrained-yam) missed all three stock t
 
 ## Run the station
 
-Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5. See the [contact and camera checks](docs/cloud.md#contact-and-camera-checks) to reproduce the refinement.
+Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5. See the [contact and camera checks](docs/cloud.md#contact-and-camera-checks) to reproduce the refinement. For [repeatable first predictions](STATUS.md#first-prediction-across-workers), use [the same compiler setting](docs/cloud.md#first-prediction-across-workers) on both runs.
 
 Follow the [release instructions](docs/cloud.md#tray-release) to reproduce the full comparison. For the earlier press and slide test, use a draft release and run the following command.
 
