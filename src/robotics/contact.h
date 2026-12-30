@@ -214,12 +214,15 @@ class ContactDrive {
     return mju_dist3(p.data(), receiver_path(t).data());
   }
 
+  std::array<Arms::Pose,2> targets(double t) const {
+    return {pose(t),pose(t,true)};
+  }
+
   std::array<Arms::Pose,2> command(mjData* d, bool initial=false) {
     const double dt = m->opt.timestep;
-    std::array<Arms::Pose,2> q;
+    const auto q=targets(d->time);
     for (int i=0; i<2; ++i) {
       const auto prev = pose(d->time-dt,i);
-      q[i] = pose(d->time,i);
       const auto next = pose(d->time+dt,i);
       for (int j=0; j<6; ++j) {
         const int k = arms.sides[i].joint[j], v = m->jnt_dofadr[k];

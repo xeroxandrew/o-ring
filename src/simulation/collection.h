@@ -13,11 +13,22 @@ namespace fs=std::filesystem;
 using policy::State;
 constexpr int count=int(30*capture::finish+.5);
 constexpr int opening=int(30*capture::open_at+.5);
+constexpr double slide=.000380,drive=51*slide;
 
 // The script refines the step at 4.4 s, exactly on a camera boundary.
 inline int boundary(int frame,const capture::Trial& c) {
   return policy::tick(std::min(frame,opening),c.dt)+
          policy::tick(std::max(0,frame-opening),deposit::landing_step(c));
+}
+
+inline State target(const std::array<std::array<double,6>,2>& angles,
+                    const capture::Script& script,double t) {
+  State q{};
+  for (int i:{0,1}) {
+    for (int j=0;j<6;++j) q[7*i+j]=angles[i][j];
+    q[7*i+6]=script.opening(t,i)/drive;
+  }
+  return q;
 }
 
 inline void scene(mjModel* m,const capture::Trial& c,const fs::path& dir,std::string_view text) {
@@ -57,7 +68,6 @@ class Episode {
   std::unique_ptr<mjData,decltype(&mj_deleteData)> view;
   std::ofstream rgb,rows,evaluator,calibration;
   int frame=0,next_tick=0;
-  static constexpr double slide=.000380,drive=51*slide;
 
   int id(mjtObj kind,const std::string& name) const {
     const int k=mj_name2id(m,kind,name.c_str());
@@ -138,7 +148,7 @@ class Episode {
   // step of the interval. The native controller keeps running between rows.
   void action(const mjData* d,const std::array<std::array<double,6>,2>& angles,
               const capture::Script& script,double t) {
-    State velocity{},command{},applied{};
+    State velocity{},applied{};
     for (int i:{0,1}) {
       const std::string prefix=i?"right_":"left_";
       auto speed=[&](const std::string& name) { return d->qvel[m->jnt_dofadr[id(mjOBJ_JOINT,prefix+name)]]; };
@@ -146,17 +156,15 @@ class Episode {
       for (int j=0;j<6;++j) {
         const auto name="joint"+std::to_string(j+1);
         velocity[7*i+j]=speed(name);
-        command[7*i+j]=angles[i][j];
         applied[7*i+j]=control(name);
       }
       velocity[7*i+6]=(speed("outer_slide")+speed("inner_slide"))/(2*slide);
-      command[7*i+6]=script.opening(t,i)/drive;
       applied[7*i+6]=control("outer_slide_open")/drive;
       if (control("outer_slide_open")!=control("inner_slide_open"))
         throw std::runtime_error("Asymmetric clip command");
     }
     append(velocity);
-    append(command);
+    append(target(angles,script,t));
     append(applied);
   }
 
@@ -197,6 +205,18 @@ inline void test() {
     const double dt=frame<opening?run.dt:deposit::landing_step(run);
     const double time=frame<opening?k*dt:capture::open_at+(k-176000)*dt;
     if (std::abs(time-frame/30.)>dt/2) throw std::runtime_error("Collection clock drift");
+  }
+  for (const auto& p:capture::outward_cases) {
+    const capture::Script script{{"A","deposit",std::string(p.name),96,capture::report_step},0};
+    const auto left=script.picker(.45);
+    if (capture::outward(script.run.mode)!=&p ||
+        std::abs(left[0]+capture::radius+p.radial_um*1e-6)>1e-12 ||
+        std::abs(left[2]+.000250-p.shallow_um*1e-6)>1e-12)
+      throw std::runtime_error("Wrong outward placement");
+    const auto closed=target({},script,capture::open_at);
+    const auto opened=target({},script,capture::open_at+.001);
+    if (closed[6]!=0 || closed[13]!=0 || opened[6]!=1 || opened[13]!=1)
+      throw std::runtime_error("Wrong release command");
   }
 }
 }  // namespace oring::collection

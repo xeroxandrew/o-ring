@@ -204,10 +204,10 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *, 
         raise Blocked("Collection requires A or B, the hook and --fixed-kernels.")
     if fixed_kernels and experiment not in ("pi05ring", "pi05refined", *COLLECTION):
         raise Blocked("Only pi05ring, pi05refined and collection runs accept --fixed-kernels.")
-    if (experiment in ("guardcheck", "impact", "focus", "control")) != (replay_from is not None):
-        raise Blocked("Only guardcheck, impact, focus and control require --replay-from.")
+    if (experiment in ("guardcheck", "impact", "focus", "control", "outward")) != (replay_from is not None):
+        raise Blocked("Only guardcheck, impact, focus, control and outward require --replay-from.")
     replay = None
-    if experiment == "control":
+    if experiment in ("control", "outward"):
         replay = lookup(replay_from)
         if (not replay_from.startswith(f"hook-{plate.lower()}-")
                 or replay["name"] != artifacts._RECORDINGS["collect"]["name"]):

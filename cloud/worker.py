@@ -38,7 +38,7 @@ STATION = (
 
 INFERENCE = ("pi05block", "pi05ring", "yamcheck", "pi05refined", "pi05repeat")
 POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE)
-COLLECTION = ("collect", "control")
+COLLECTION = ("collect", "control", "outward")
 
 
 def worker_cores(experiment):
@@ -56,6 +56,8 @@ def worker_memory_gib(experiment):
 
 
 def worker_timeout(experiment):
+    if experiment == "outward":
+        return 3600
     if experiment in COLLECTION:
         return 1500
     if experiment == "pi05repeat":
@@ -125,7 +127,7 @@ def make_job(volume_name: str, experiment: str):
         if experiment == "collect":
             from cloud.episodes import configure
             image = configure(image)
-        extra = ("cloud/collection.py", "cloud/episodes.py", "cloud/control.py")
+        extra = ("cloud/collection.py", "cloud/episodes.py", "cloud/control.py", "cloud/outward.py")
     for source in SOURCES + (STATION if station else ()) + extra:
         image = image.add_local_file(source_path(source), f"/root/{source}")
 
@@ -168,7 +170,7 @@ def make_job(volume_name: str, experiment: str):
             if station and not VIDEO_TAG.fullmatch(video_draft or ""):
                 raise ValueError
             if collection and (fixed_kernels is not True or tool != "hook" or plate not in ("A", "B")
-                               or (experiment == "control") != bool(replay)):
+                               or (experiment in ("control", "outward")) != bool(replay)):
                 raise ValueError
             if fixed_kernels and experiment not in ("pi05ring", "pi05refined", *COLLECTION):
                 raise ValueError
@@ -361,7 +363,10 @@ def make_job(volume_name: str, experiment: str):
                     nonlocal stage
                     stage = label
 
-                if experiment == "control":
+                if experiment == "outward":
+                    from cloud.outward import evaluate, render_report
+                    evaluate(build, run, plate, replay, execute, mark)
+                elif experiment == "control":
                     from cloud.control import evaluate, render_report
                     evaluate(build, run, plate, replay, execute, mark)
                 elif collection:
@@ -442,7 +447,7 @@ def make_job(volume_name: str, experiment: str):
                                        "size_bytes": len(clip)}
                     config.update(plate=plate, tool=tool, nodes=48 if experiment == "station" else 96,
                                   upstream=json.loads(Path("/opt/yam/source.json").read_text()))
-                    if experiment == "control":
+                    if experiment in ("control", "outward"):
                         config.update(protocol=summary["protocol"])
                     elif collection:
                         config.update(protocol=summary["protocol"], dataset=summary["dataset"],
@@ -495,7 +500,8 @@ def make_job(volume_name: str, experiment: str):
             if collection:
                 import traceback
                 sites = [str(f.lineno) for f in traceback.extract_tb(exc.__traceback__)
-                         if Path(f.filename).name in ("collection.py", "episodes.py", "control.py", "lerobot_dataset.py")]
+                         if Path(f.filename).name in ("collection.py", "episodes.py", "control.py", "outward.py",
+                                                      "lerobot_dataset.py")]
                 detail += " lines " + " ".join(sites)
             return {"failure": stage, "detail": detail}
 

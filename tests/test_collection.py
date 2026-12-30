@@ -5,10 +5,48 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from cloud import collection as c, launch, policy, worker
+from cloud import collection as c, launch, outward, policy, worker
 
 
 class CollectionTests(unittest.TestCase):
+    def test_outward_budget_and_scope(self):
+        cfg = dict(phase="collection", cpu_second=1, gib_second=1, overhead_reserve=1)
+        self.assertEqual(launch.estimate(cfg, "outward")[1], 24*3722+1)
+        self.assertNotIn("outward", worker.INFERENCE)
+        for plate, fixed, source in (("A", True, None), ("C", True, "hook-c-example"),
+                                     ("A", False, "hook-a-example"), ("B", True, "hook-a-example")):
+            with patch.object(launch, "lookup", return_value={"name": "YAM scripted collection"}):
+                with self.assertRaises(launch.Blocked):
+                    launch.launch(cfg, "outward", plate, "hook", replay_from=source, fixed_kernels=fixed)
+
+    def test_outward_requires_all_pairs_and_convergence(self):
+        trials = [dict(mode=mode, factor=level, commands_sha256=mode, correct=True, gap_m=1e-6)
+                  for mode, level in outward.CASES]
+        self.assertEqual(len(trials), 15)
+        self.assertTrue(all(p["passed"] for p in outward.compare(trials)))
+        with self.assertRaises(ValueError):
+            outward.compare(trials[1:])
+        trials[0]["gap_m"] = .8e-6
+        self.assertFalse(outward.compare(trials)[0]["passed"])
+        trials[0]["gap_m"] = 1e-6
+        trials[-1]["correct"] = False
+        self.assertFalse(outward.compare(trials)[-1]["passed"])
+        trials[0]["commands_sha256"] = "drift"
+        with self.assertRaises(ValueError):
+            outward.compare(trials)
+
+    def test_paired_replay_clock(self):
+        for f in (1, 2, 4):
+            item = dict.fromkeys(policy.FIELDS, 0)
+            item.update(task="replay", frames=141, steps=831995*f, dt_s=6.25e-6/f,
+                        elapsed_s=4.7, outcome="horizon")
+            row = [str(item[k]) for k in policy.FIELDS]
+            result = policy.check(row, [0]*141, "replay", 1, refinement=f)
+            self.assertEqual(result["fine_steps"], 85328*f)
+            if f != 1:
+                with self.assertRaises(ValueError):
+                    policy.check(row, [0]*141, "replay", 1)
+
     def test_control_requires_original_recording_and_fixed_kernels(self):
         cfg = dict(phase="collection", cpu_second=1, gib_second=1, overhead_reserve=1)
         self.assertEqual(launch.estimate(cfg), launch.estimate(cfg, "control"))

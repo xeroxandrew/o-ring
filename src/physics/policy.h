@@ -3,6 +3,8 @@
 #include "deposit.h"
 #include "../robotics/contact.h"
 #include <deque>
+#include <iomanip>
+#include <ostream>
 
 namespace oring::policy {
 
@@ -78,12 +80,35 @@ class Sequence {
   }
 };
 
+// The swept tip and shaft minima and peak blade bend need not coincide.
+// Record when their combined bound first reaches its final value.
+struct Margin {
+  double tip=0,shaft=0,allowance=0,value=0,time=-1;
+
+  double observe(double tip_min,double shaft_min,double peak_bend,double t) {
+    tip=tip_min;
+    shaft=shaft_min;
+    allowance=extraction::Beam::allowance(peak_bend);
+    const double next=std::min(tip,shaft)-allowance;
+    if (time<0 || next<value) time=t;
+    value=next;
+    return value;
+  }
+
+  void write(std::ostream& out,const char* side) const {
+    if (time<0 || !std::isfinite(tip+shaft+allowance+value+time))
+      throw std::runtime_error("Missing plate clearance measurement");
+    out<<side<<','<<tip<<','<<shaft<<','<<allowance<<','<<value<<','<<time<<'\n';
+  }
+};
+
 class Extraction : public Sequence {
   struct Side {
     extraction::Blades blade;
     extraction::Deflection deflection;
     extraction::Pads pads;
     extraction::Clearance clearance;
+    Margin margin;
     int fingers[2], slides[2], joints[6];
 
     Side(mjModel* m,const std::string& prefix,patch::Response response)
@@ -105,8 +130,8 @@ class Extraction : public Sequence {
       return std::min(d->geom_xpos[3*clearance.tip_geom+2],d->geom_xpos[3*pads.inner()+2])-.000070;
     }
 
-    double margin() const {
-      return std::min(clearance.tip,clearance.shaft)-extraction::Beam::allowance(deflection.maximum());
+    double measure(const extraction::Clearance& sweep,double t) {
+      return margin.observe(sweep.tip,sweep.shaft,deflection.maximum(),t);
     }
 
     std::string guard(const mjModel* m,const mjData* d) const {
@@ -139,7 +164,7 @@ class Extraction : public Sequence {
   double peak_n=0, overlap=0, gap=1;
 
   Extraction(mjModel* model,mjData* d,const std::string& plate,int factor,int n=96,bool shifted=false,
-             const std::string& placement="nominal")
+             const std::string& placement="nominal",bool matched=false)
       : Sequence(factor),m(model),nodes(n),trial{plate,"deposit",shifted?"half":placement,nodes,capture::report_step},
         left(m,"left_",trial.response()),right(m,"right_",trial.response()) {
     center=left.clearance.plate.floor+capture::section;
@@ -149,7 +174,9 @@ class Extraction : public Sequence {
         std::abs(m->flex_radius[0]-capture::section)>1e-10 ||
         std::abs(center+capture::section-(plate=="A"?.00883:.00833))>1e-9)
       throw std::runtime_error("Unexpected policy fixture");
-    m->opt.timestep=dt/factor;
+    // ContactDrive estimates the initial servo input by finite differences.
+    // Paired replays share the baseline reset before subdividing its steps.
+    m->opt.timestep=matched?dt:dt/factor;
     m->opt.impratio=trial.impedance_ratio();
     base=deposit::configure(m,trial);
     mj_resetData(m,d);
@@ -165,6 +192,24 @@ class Extraction : public Sequence {
       throw std::runtime_error("Unexpected ring mesh phase");
     hits=deposit::Inspection(d->flexvert_xpos,nodes,left.clearance.plate.floor).hits;
     if (hits!=128) throw std::runtime_error("Incomplete initial groove occupancy");
+    if (matched) m->opt.timestep=dt/factor;
+  }
+
+  void initial_margins(const mjData* d) {
+    // Keep a measurement even if the solver fails on its first step.
+    // A copy leaves the guard's swept history untouched.
+    for (auto* side:{&left,&right}) {
+      auto initial_sweep=side->clearance;
+      initial_sweep.sample(m,d,0.);
+      side->measure(initial_sweep,0.);
+    }
+    gap=std::min(left.margin.value,right.margin.value);
+  }
+
+  void write_margins(std::ostream& out) const {
+    out<<"side,tip_m,shaft_m,allowance_m,margin_m,time_s\n"<<std::setprecision(17);
+    left.margin.write(out,"left");
+    right.margin.write(out,"right");
   }
 
   void prepare(mjData* d) {
@@ -187,7 +232,7 @@ class Extraction : public Sequence {
     const double force=std::max({l.tip,l.heel,r.tip,r.heel});
     peak_n=std::max(peak_n,force);
     overlap=std::max(overlap,l.overlap);
-    gap=std::min(left.margin(),right.margin());
+    gap=std::min(left.measure(left.clearance,t),right.measure(right.clearance,t));
     if (l.strike) { stop="rigid_contact"; return; }
     if (gap<=0) { stop="plate_clearance"; return; }
     if (l.other || r.other) { stop="unexpected_contact"; return; }
@@ -264,16 +309,16 @@ class Extraction : public Sequence {
   }
 };
 
-inline void test_score() {
-  Sequence s;
+inline void test_holds(int factor) {
+  Sequence s(factor);
   Evidence e;
   e.picker=e.both=true;
   e.rise=.001;
-  constexpr double step=6.25e-6;
+  const double step=6.25e-6/factor;
   int i=0;
   // A fine first command must not shorten either hold.
-  for (int j=0;j<5333*16;++j) s.observe(e,j*step/16);
-  for (i=5333;i<16000;++i) s.observe(e,i*step);
+  for (int j=0;j<5333*16*factor;++j) s.observe(e,j*step/16);
+  for (i=5333*factor;i<16000*factor;++i) s.observe(e,i*step);
   if (s.retained || s.captured) throw std::runtime_error("Early retention");
   s.observe(e,i++*step);
   if (!s.captured || s.cleared) throw std::runtime_error("Missing capture");
@@ -295,12 +340,23 @@ inline void test_score() {
   s.observe(e,i++*step);
   e.vz=0;
   e.left=e.right=.012;
-  for (int j=0;j<16000;++j) s.observe(e,i++*step);
+  for (int j=0;j<16000*factor;++j) s.observe(e,i++*step);
   if (s.deposited) throw std::runtime_error("Early deposit");
   s.observe(e,i++*step);
   if (!s.deposited) throw std::runtime_error("Missing deposit");
   e.empty=false;
   s.observe(e,i++*step);
   if (s.deposited) throw std::runtime_error("False clear");
+}
+
+inline void test_score() {
+  for (int factor:{1,2,4}) test_holds(factor);
+  Margin margin;
+  margin.observe(8e-6,9e-6,0.,0.);
+  margin.observe(8e-6,7e-6,0.,.1);
+  margin.observe(8e-6,7e-6,13.5e-6,.2);
+  margin.observe(7.5e-6,7e-6,13.5e-6,.3);
+  if (margin.time!=.2 || margin.tip!=7.5e-6 || std::abs(margin.value-5e-6)>1e-15)
+    throw std::runtime_error("Incorrect first minimum clearance time");
 }
 }  // namespace oring::policy

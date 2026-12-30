@@ -7,6 +7,7 @@
 #include "../robotics/contact.h"
 #include "../rendering/contact.h"
 #include "collection.h"
+#include <bit>
 #include <iostream>
 #include <memory>
 #include <set>
@@ -105,6 +106,46 @@ std::string surface(const mjModel* m,const mjData* d,double peak) {
   throw std::runtime_error("Missing peak contact");
 }
 
+oring::ContactDrive scripted_drive(mjModel* m,mjData* d,const Script& s) {
+  return oring::ContactDrive(m,d,s.center+section,79,false,[&s](double t){return s.picker(t);},
+                             .30,[&s](double t){return s.receiver(t);},55,
+                             s.run.deposit()?finish:s.run.tray()?stop:0);
+}
+
+// Sample the original teacher clock without integrating dynamics or rendering.
+// Arm IK reads the accumulated MuJoCo time. The jaw script uses integer ticks.
+void write_targets(mjModel* m,mjData* d,const Script& s,const fs::path& path) {
+  using namespace oring::collection;
+  static_assert(sizeof(State)==14*4 && std::endian::native==std::endian::little);
+  if (fs::exists(path) || fs::exists(path.string()+".state"))
+    throw std::runtime_error("Expected new target files");
+  mj_resetData(m,d);
+  deposit::configure(m,s.run);
+  const auto arm=scripted_drive(m,d,s);
+  const auto state=oring::policy::Joints(m,true).read(d);
+  std::array<State,count> tape;
+  const int release=boundary(opening,s.run);
+  const double fine=deposit::landing_step(s.run);
+  int tick=0;
+  double elapsed=0;
+  for (int frame=0;frame<count;++frame) {
+    const int k=boundary(frame,s.run);
+    for (;tick<k;++tick) elapsed+=tick<release?s.run.dt:fine;
+    const double t=k<release?k*s.run.dt:open_at+(k-release)*fine;
+    if (std::abs(elapsed-t)>1e-9) throw std::runtime_error("Teacher clock drift");
+    tape[frame]=target(arm.targets(elapsed),s,t);
+    for (float v:tape[frame]) if (!std::isfinite(v)) throw std::runtime_error("Invalid target");
+  }
+  auto write=[](const fs::path& dst,const State* rows,int n) {
+    std::ofstream out(dst,std::ios::binary);
+    out.exceptions(std::ios::badbit|std::ios::failbit);
+    out.write(reinterpret_cast<const char*>(rows),n*sizeof(State));
+    out.close();
+  };
+  write(path.string()+".state",&state,1);
+  write(path,tape.data(),count);
+}
+
 Sample simulate(mjModel* m,mjData* d,Clip& left,Clip& right,const Script& s,
                 bool record,oring::ContactViews* views,const fs::path& frames,
                 oring::collection::Episode* episode=nullptr) {
@@ -113,8 +154,7 @@ Sample simulate(mjModel* m,mjData* d,Clip& left,Clip& right,const Script& s,
   const bool carrying=s.run.tray();
   const bool placing=s.run.deposit();
   const int base=placing?deposit::configure(m,s.run):-1;
-  oring::ContactDrive arm(m,d,s.center+section,79,false,[&](double t){return s.picker(t);},
-                        .30,[&](double t){return s.receiver(t);},55,placing?finish:carrying?stop:0);
+  auto arm=scripted_drive(m,d,s);
   left.check_pose(m,d);
   right.check_pose(m,d);
   if ((std::abs(d->flexvert_xpos[3*(s.run.nodes/2)+1])>1e-9)!=s.run.half())
@@ -452,20 +492,25 @@ int main(int argc,char** argv) try {
   if (argc==2 && std::string_view(argv[1])=="--test-peel") { peel::test(); return 0; }
   if (argc==2 && std::string_view(argv[1])=="--test") { test(); return 0; }
   if (argc==3 && std::string_view(argv[1])=="--review") { review(argv[2]); return 0; }
+  const bool targets=argc>=2 && std::string_view(argv[1])=="--targets";
+  if (targets && argc!=6)
+    throw std::runtime_error("Usage: oring_capture --targets scene plate mode output.bin");
   const bool collect=argc>=8 && std::string_view(argv[7])=="--collect";
-  if ((collect?(argc!=9 && argc!=10):(argc!=7 && argc!=8)) || std::string_view(argv[4])!="hook")
+  if (!targets && ((collect?(argc!=9 && argc!=10):(argc!=7 && argc!=8)) || std::string_view(argv[4])!="hook"))
     throw std::runtime_error("Usage: oring_capture scene output plate hook experiment case [--collect seed] [frames]");
   char error[2048]{};
   std::unique_ptr<mjModel,decltype(&mj_deleteModel)> model(
-      mj_loadXML(argv[1],nullptr,error,sizeof(error)),mj_deleteModel);
+      mj_loadXML(argv[targets?2:1],nullptr,error,sizeof(error)),mj_deleteModel);
   auto* m=model.get();
   if (!m || *error) throw std::runtime_error(*error?error:"Station not loaded");
   const int floor=mj_name2id(m,mjOBJ_GEOM,"groove_floor");
   if (floor<0 || m->nflex!=1 || m->nu!=18 || m->flex_vertnum[0]!=m->flex_edgenum[0])
     throw std::runtime_error("Expected two driven clips");
-  const Trial c{argv[3],argv[5],argv[6],m->flex_vertnum[0],m->opt.timestep};
+  const Trial c{argv[3],targets?"deposit":argv[5],argv[targets?4:6],m->flex_vertnum[0],m->opt.timestep};
   const double center=m->geom_pos[3*floor+2]+m->geom_size[3*floor+2]+section;
-  if ((c.plate!="A" && c.plate!="B") || !cases(c.experiment).contains({c.mode,c.nodes,c.dt}) ||
+  const bool valid=targets ? outward(c.mode) && c.nodes==96 && c.dt==report_step
+                           : cases(c.experiment).contains({c.mode,c.nodes,c.dt});
+  if ((c.plate!="A" && c.plate!="B") || !valid ||
       std::abs(center+section-(c.plate=="A"?.00883:.00833))>1e-9 ||
       std::abs(m->flex_radius[0]-section)>1e-10) throw std::runtime_error("Wrong trial or fixture");
   // Match the response across the machined groove. A loose ring can
@@ -496,6 +541,10 @@ int main(int argc,char** argv) try {
        right(m,true,c.smooth(),"right_",c.response(),c.peel());
   std::unique_ptr<mjData,decltype(&mj_deleteData)> d(mj_makeData(m),mj_deleteData);
   if (!d) throw std::runtime_error("Missing state");
+  if (targets) {
+    write_targets(m,d.get(),{c,center},argv[5]);
+    return 0;
+  }
   const bool record=argc==8;
   const fs::path dir=argv[2],frames=record?argv[7]:"",csv=dir/"validation.csv";
   if (collect) {
