@@ -1,5 +1,78 @@
 # Results
 
+## Pretrained YAM
+
+**The unmodified checkpoint never engaged the ring.** Of eight attempts on A and B, four exceeded the contact overlap limit. Of the four remaining attempts, three ran to five seconds and one stopped at rigid contact. All 128 groove samples were occupied at the end of every trial.
+
+[Protocol](PLAN.md#closed-loop-evaluation) · [Checkpoint](https://huggingface.co/robocurve/pi0.5-yam/tree/ee17bb361e95eeba57853a2840480f5a1fc81a84) · [OpenPI](https://github.com/Physical-Intelligence/openpi/tree/15a9616a00943ada6c20a0f158e3adb39df2ccac) · [Recordings](#policy-recordings) · [Reproduce](docs/cloud.md#pretrained-policy)
+
+| Plate | Noise seed | Actions before replanning | Stop time | Outcome |
+|---|---:|---:|---:|---|
+| A | 0 | 4 and 16 | 16.106 ms | Invalid. Contact overlap reached 5.365 µm. |
+| B | 0 | 4 and 16 | 13.931 ms | Invalid. Contact overlap reached 5.107 µm. |
+| A | 1 | 4 | 615.8 ms | Rigid contact before engagement |
+| A | 1 | 16 | 5 s | No pad load |
+| B | 1 | 4 and 16 | 5 s | No pad load |
+
+The two schedules issued identical targets and produced identical states through their first four actions or the earlier stop. Seed 0 stopped on the very first target, before a new observation could change the result. At seed 1 the fifth targets differed on both plates.
+
+The four invalid trials are excluded from the task score. The other four yielded zero engagements and zero deposits. Two paired seeds at one placement cannot estimate reliability or establish a better feedback window.
+
+### Which contacts stopped the motion
+
+The 5 µm limit applies to the largest overlap across active contacts. Any contact between rigid bodies stops the trial. We replayed the recorded commands on CPU to identify the pairs. The original traces matched exactly at 6.25 µs. At 615.8 ms on A, the [D405 collision boxes](https://github.com/google-deepmind/mujoco_menagerie/blob/0b8773ab17a2472e819ac366cd9f73d4df352435/i2rt_yam/yam_linear_4310.xml) on the two wrists touched. The simulation does not measure plate damage.
+
+At seed 0 the [left outer tip](models/tools/blade.xml) contacted the ring. The table reports maximum overlap through the first stop or the end of the first command. Stopped cases end early, so their values cannot be compared as full-interval peaks.
+
+| Physics step | A | B |
+|---|---|---|
+| 6.25 µs | 5.365 µm, stopped | 5.107 µm, stopped |
+| 3.125 µs | 5.038 µm, stopped | 5.095 µm, stopped |
+| 1.5625 µs | 2.885 µm, completed one command | 5.004 µm, stopped |
+
+A changed outcome as the step shrank. B still stopped at 14.078 ms on the finest step. Neither result establishes convergence. The replays contain no further predictions and do not replace the original attempts.
+
+### What the interface checks establish
+
+Both arms moved in the requested directions during the mock trial. The left gripper closed by 0.400 and the right opened by 0.200 on a unit scale. The clips held their start pose for 500 ms on each plate without loading the ring. Three distinct 640 × 360 RGB views passed the camera checks. Replaying the saved targets after reset reproduced each trace and score exactly.
+
+Passing the image checks does not guarantee visibility. At reset on both plates the left wrist frames the ring. The right wrist crops it at the upper edge, and the arms obscure much of the plate from overhead. The red cube is visible in all three stock views. The replays alone cannot explain the failed motions.
+
+On [one YAM observation](https://huggingface.co/datasets/allenai/19012026-block-13/tree/dc6a332d227ad3c6e7a3f9debd12178dd8b92c6a), all three cameras started at the first action's timestamp. Across the next 16 targets, the model's mean absolute error was 0.00743 rad for the joints and 0.00192 for grippers. Holding the initial pose gave 0.01089 rad and 0.00111. The grippers did worse than holding still. This is a check on the adapter using a session from [checkpoint selection](https://huggingface.co/robocurve/pi0.5-yam).
+
+### Stock fingers
+
+With the checkpoint, the left grasp site never came closer than its initial 186.43 mm to the cube center. Neither arm touched the block. The two grasp sites never exceeded 230 mm together. All three tasks ran for three seconds with 23 predictions each. No target needed range clipping.
+
+A separate C++ control used known block coordinates with the same starting state, action clock and actuator limits. It passed all three tasks, reaching within 3.37 mm of the center, lifting the cube 65.79 mm and raising both hands together. The original lift scorer allowed contact by either arm. The control required both fingers of the left hand for 100 ms. The stricter rule leaves the zero-contact model result unchanged.
+
+### Inference time
+
+| Run | Calls | Median | 95th percentile |
+|---|---:|---:|---:|
+| Stock tasks | 69 | 130.2 ms | 140.4 ms |
+| A | 16 | 98.1 ms | 100.5 ms |
+| B | 49 | 85.9 ms | 89.7 ms |
+
+Times cover [one model call](cloud/policy.py) on an A100 80 GB, including preprocessing and conversion back to joint targets. The recorded example warmed up the stock run. The table excludes the longest call on each plate (37.8 s on A, 39.2 s on B, including compilation). On the stock tasks, 19 of 69 calls took longer than the 133.3 ms covered by four actions. The simulator pauses during inference. These results do not establish real-time control.
+
+### Policy recordings
+
+Each movie shows the three input views with titles added after capture, plus an external view hidden from the model. The ring movies pause for one second on each outcome. Each run passed 19 native tests and replayed from reset.
+
+| Video | Source |
+|---|---|
+| [Interface A](https://github.com/xeroxandrew/o-ring/releases/download/station-policy/hook-a-a806b5a6d553.mp4) | [8da3000](https://github.com/xeroxandrew/o-ring/commit/8da3000e5565e8b73730c63afbe7564d101af2df) |
+| [Interface B](https://github.com/xeroxandrew/o-ring/releases/download/station-policy/hook-b-ef0685526a77.mp4) | [07b7211](https://github.com/xeroxandrew/o-ring/commit/07b721121eebbc431682446a2ffc419db4109cdd) |
+| [Scripted stock tasks](https://github.com/xeroxandrew/o-ring/releases/download/station-policy/hook-a-97081100ad19.mp4) | [b18253d](https://github.com/xeroxandrew/o-ring/commit/b18253d333b2285a602239d4d5b8ba800a9d2553) |
+| [π0.5 stock tasks](https://github.com/xeroxandrew/o-ring/releases/download/station-policy/hook-a-b4c5b7e76db3.mp4) | [c5cce84](https://github.com/xeroxandrew/o-ring/commit/c5cce84a088621fbd7631d15ac73c7bdbee1a81c) |
+| [π0.5 on A](https://github.com/xeroxandrew/o-ring/releases/download/station-policy/hook-a-3d7f78f5de2b.mp4) | [01a9b5f](https://github.com/xeroxandrew/o-ring/commit/01a9b5f79e56f0540445980fba4ec614b1d1b422) |
+| [π0.5 on B](https://github.com/xeroxandrew/o-ring/releases/download/station-policy/hook-b-1a4bfc431ae4.mp4) | [59c1303](https://github.com/xeroxandrew/o-ring/commit/59c13039f2fd38e0acfbb70069c9d8b985cafa85) |
+| [Guard replay A](https://github.com/xeroxandrew/o-ring/releases/download/station-policy/hook-a-955ee7e3b125.mp4) | [6bf6da5](https://github.com/xeroxandrew/o-ring/commit/6bf6da57e12fada1965731e6a844c7939f501e57) |
+| [Guard replay B](https://github.com/xeroxandrew/o-ring/releases/download/station-policy/hook-b-46c7e23ceea8.mp4) | [4696be2](https://github.com/xeroxandrew/o-ring/commit/4696be29489ae487e458222d2e5138adf245194a) |
+
+Before training, resolve the timestep sensitivity and check camera and gripper calibration on moving examples. See the [data source review](docs/data.md) for candidates and exclusions.
+
 ## Tray release
 
 **Both arms released the ring into the tray and withdrew on A and B.** The groove was clear throughout the last 100 ms. This was a continuous 4.7 s simulation from insertion through inspection. The script used fixed timing and the [transfer grip](#why-the-grip-changed).

@@ -243,9 +243,11 @@ C++ handles physics, inverse kinematics, controls, collision checks, rendering a
 
 The [pinned Menagerie model](cloud/yam.py) is the MIT-licensed linear 4310. Each arm has six position servos and two coupled finger slides. [The controller](src/robotics/arms.h) solves planar inverse kinematics at a fixed 45° pitch, checks both grasp sites against the model and feeds desired joint rates and uncompensated load into the position targets. Targets slew by at most 1.5 rad/s. The normalized gripper value is the mean of both slides divided by 47.5 mm, clipped to [0, 1]. Peak force is the largest resultant at any one active arm contact.
 
-The state and command traces each contain 14 values. The camera tiles in the replay are 320 × 180 inspection views. The checkpoint's gripper variant, calibration and camera preprocessing still need checks against the training setup.
+The state and command traces each contain 14 values. The inspection tiles are 320 × 180. The policy uses larger views. The joint and image tests cover the simulated station. Exact calibration against the recording rig is still open.
 
 ## Test π0.5
+
+Start with the [recording audit](docs/data.md#yam-recordings). Pin the dataset revision and check the order, units and timing of all three views and both arms. Compare a 16-step prediction on a public YAM observation with the recorded actions and a constant-pose predictor. The single observation checks the adapter. Only closed-loop trials measure task success.
 
 [Robocurve](https://huggingface.co/robocurve/pi0.5-yam) trained on blocks, packing and cables. Its published test compares predicted and recorded actions. Measure closed-loop performance separately. Review Gemma terms and data provenance before redistribution.
 
@@ -253,7 +255,21 @@ The state and command traces each contain 14 values. The camera tiles in the rep
 - Load [OpenPI](https://github.com/Physical-Intelligence/openpi) with JAX, Orbax weights and checkpoint normalization. Confirm camera projection, orientation, color order and timing. At [224 × 224 input](https://github.com/Physical-Intelligence/openpi/blob/15a9616a00943ada6c20a0f158e3adb39df2ccac/src/openpi/training/config.py#L115-L127), 0.05 mm spans 0.11 pixels over a 100 mm field.
 - Each prediction contains 16 × 14 absolute targets at 30 Hz, about 0.53 s. Test shorter windows with fresh observations. Verify reaching, block handling and two-arm coordination before running the unchanged model on A and B.
 
+### Closed-loop evaluation
+
+The [native policy runner](src/simulation/policy.cpp) reads state in left then right order. [Joint positions](src/robotics/policy.h) use radians and a normalized aperture after each arm. The right base already includes its half turn. Both arms slew at most 1.5 rad/s in target space. The model never sees contact signals, scores or the overview camera.
+
+- **Stock fingers.** Divide the mean slide position by 47.5 mm. Send the requested aperture to the position drive. Check opposing yaw changes while closing only the left hand and opening the right.
+- **Clips.** Hold each mounting gripper at 45% and divide mean clip travel by 380 µm, clipped to [0, 1]. One opening command sets both slide motors on that arm from passive closure to 19.38 mN each. A measured aperture under load can differ from the request. This maps the checkpoint's aperture channel onto a tool it has never been calibrated against.
+- **Images.** Render the top and two wrist views at 640 × 360. Check the camera mount, axes, channel order, vertical flip, nonblank pixels and distinct views. Copy the RGB arrays before adding replay labels. These tests validate the simulated views. The training cameras' exact poses and appearance can differ.
+- **Inference.** Send observations over local pipes to [OpenPI](cloud/pi05.py). Use checkpoint quantiles, padded 224 × 224 images, discrete state tokens and ten denoising steps. Invert normalization and take the first 14 channels from all 16 rows. Schedule absolute targets on the nearest physics tick to each 30 Hz boundary. Simulation pauses during inference. Replay the same targets after reset and require identical recorded states and measurements.
+- **Simple tasks.** Start with stock fingers and a free red cube. Allow three seconds per instruction with four actions per observation. Check whether the left grasp site comes within 50 mm of the cube center, the cube rises over 20 mm for 100 ms in contact with both left fingers, or both grasp sites exceed 230 mm above the bench, respectively. Use the same clock, reset and servo limits for the scripted controls. Only those controls have the cube position built into their path.
+- **Extraction.** Start at the nominal pre-insertion pose with the same loop and clips as the script. Run up to five seconds at 6.25 µs per step. Pair seeds 0 and 1 with windows of four and sixteen actions on each plate. Use one instruction throughout. Treat the first guard stop as the end of the attempt. Report numerical faults separately. The [evaluator](src/physics/policy.h) scores engagement, 100 ms retention, 10 ms shared load, full clearance, arrival and deposit by event order. It does not assume scripted timestamps.
+- **Guard replay.** Reuse the original four-action-window traces. At seed 0 play just the first target at 6.25, 3.125 and 1.5625 µs. At seed 1 replay the first 19 commands at the original timestep on both plates. Require identical traces at the original step and identical starting states and targets at the finer steps. Read the active pair before recomputing the terminal pose. Keep all the original stop limits. These replays test the cause and timing of stops. They add no policy trials.
+
 ## Train and compare
+
+Use the [data source and architecture plan](docs/data.md) to choose public demonstrations. Keep the checkpoint's training and selection sessions out of the independent benchmark. Vary public data separately from the architecture, and report outcomes for the task-only comparison first.
 
 Record synchronized frames, commanded and executed actions, joint positions and velocities, tool pose, contacts, deformation, outcome, seed and configuration. Keep evaluator-only measurements out of policy inputs. Store proprietary demonstrations privately. Check timing by loading one episode end to end. The checkpoint describes LeRobot v3 data while [its OpenPI revision](https://github.com/Physical-Intelligence/openpi/blob/15a9616a00943ada6c20a0f158e3adb39df2ccac/pyproject.toml#L67) pins [LeRobot v2.1](https://github.com/huggingface/lerobot/blob/0cf864870cf29f4738d3ade893e6fd13fbd7cdb5/lerobot/common/datasets/lerobot_dataset.py#L72).
 

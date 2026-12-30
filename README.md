@@ -4,7 +4,7 @@
   <a href="PLAN.md">Experiment</a> · <a href="STATUS.md">Results</a> · <a href="docs/cloud.md">Run on Modal</a> · <a href="ARTIFACTS.md">Replays</a> · <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-Can two YAM arms remove a recessed O-ring? This repo tests the mechanics in MuJoCo before comparing scripted control with π0.5.
+Can two YAM arms remove a recessed O-ring? This repo compares a scripted controller with π0.5 in MuJoCo.
 
 Start with the [C++20 simulation](src/simulation/capture.cpp). It drives [both arms](src/robotics/contact.h) against a [closed elastic ring](src/physics/fixture.cpp), measures the [four pad forces](src/physics/extraction.h) separately and [renders four views](src/rendering/contact.h). Python assembles the XML, launches the build on Modal and writes the report.
 
@@ -16,7 +16,13 @@ In simulation, both arms peeled the ring from plates A and B, lowered it into th
 
 [A · full sequence](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-a-5ce196383f35.mp4) · [B · full sequence](https://github.com/xeroxandrew/o-ring/releases/download/station-deposit/hook-b-c3c09ba87a1a.mp4) · [All release attempts](https://github.com/xeroxandrew/o-ring/releases/tag/station-deposit)
 
+The [pretrained YAM baseline](STATUS.md#pretrained-yam) missed all three block and coordination tasks. It never engaged the ring. Four of eight attempts exceeded the numerical overlap limit. The [scripted stock control](https://github.com/xeroxandrew/o-ring/releases/download/station-policy/hook-a-97081100ad19.mp4) passed all three tasks.
+
+[Block tasks](https://github.com/xeroxandrew/o-ring/releases/download/station-policy/hook-a-b4c5b7e76db3.mp4) · [π0.5 on A](https://github.com/xeroxandrew/o-ring/releases/download/station-policy/hook-a-3d7f78f5de2b.mp4) · [π0.5 on B](https://github.com/xeroxandrew/o-ring/releases/download/station-policy/hook-b-1a4bfc431ae4.mp4) · [Data and training options](docs/data.md)
+
 ## Run the station
+
+Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5.
 
 Follow the [release instructions](docs/cloud.md#tray-release) to reproduce the full comparison. For the earlier press and slide test, use a draft release and run the following command.
 

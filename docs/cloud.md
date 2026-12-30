@@ -194,13 +194,39 @@ Use the `extraction` phase and a fresh draft release. Run `bend` on A and B firs
 
 Check `qualified` in each summary. For `depositmesh`, expect ten deposits, one `held` and one `blocked`. A clear groove alone cannot pass. For `deposittime`, require eleven deposits. Both sweeps must have `max_change` below 0.1. They share three reference cases per plate. Run `deposit` alone for the shorter comparison with four placements and two controls. See the [criteria](../PLAN.md#tray-release) and [recordings](../STATUS.md#release-recordings).
 
+### Pretrained policy
+
+Use the `policy` phase. Configure the [private limits](#private-limits) first. Use a fresh GitHub draft and review and commit each manifest entry before the next command. Only the three `pi05` jobs use a GPU, one A100 80 GB per job. Both block runs use stock fingers on the bench. The A label is for indexing.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run interface --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run interface --plate B --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run stockcheck --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run pi05block --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run pi05ring --plate A --tool hook --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run pi05ring --plate B --tool hook --video-draft $tag
+```
+
+Require both interface checks to pass before interpreting model behavior. Use `stockcheck` to test whether each task can be solved with 30 Hz joint targets. Inspect the [recorded comparison](data.md#yam-recordings) and the simple tasks first. The [loader](../cloud/pi05.py) pins the OpenPI source, tokenizer and checkpoint inventory. The worker verifies the cached weights on each load and keeps them private. It needs no Hugging Face credential. Check the [model card](https://huggingface.co/robocurve/pi0.5-yam) and applicable terms before use.
+
+`passed` means every task succeeded. A valid measurement can report a failed task. Check each `outcome` in `validation.csv` and the action trace in `trajectory.csv`. The extraction movie freezes the final state for a second per case. These extra video frames are excluded from timing and scores.
+
+To examine the early stops, pass the public name of each new `pi05ring` recording without its extension. The launcher verifies the summary and trajectory in the same workspace and passes only the selected rows to a CPU worker. The replay needs at least one frame at seed 0 and 19 frames at seed 1 in the four-action cases.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run guardcheck --plate A --tool hook --video-draft $tag --replay-from $idA
+.\.venv\Scripts\python.exe -B -m cloud.launch run guardcheck --plate B --tool hook --video-draft $tag --replay-from $idB
+```
+
+Read `guard_pair` in the summary. A horizon here means the selected prefix ended. The diagnostic always reports `passed=false` since a prefix cannot qualify as a deposit.
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for inspection or press tests, `extraction` for side contact, lift, seating, handoff, peeling, tray transfer or release, or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, or `reference` for the sphere drop |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |
 | `allocation`, `lifetime_limit`, `verified_credit` | Approved amount, lifetime ceiling and eligible credit at baseline |
@@ -208,6 +234,8 @@ Check [rates](https://modal.com/pricing), eligible credits, storage and [workspa
 | `cpu_second`, `gib_second` | Rates per physical core-second and GiB-second |
 | `overhead_reserve`, `per_run_reserve` | Allowance for builds, restarts, transfer and storage, then full reservation including worker time |
 | `max_runs` | Number of authorized launches |
+| `cpu_runs`, `gpu_runs` | Separate launch limits within the policy phase |
+| `gpu_second`, `gpu_overhead`, `gpu_reserve` | Policy phase only. Rate for one accelerator, allowance for overhead and total reservation for one inference job |
 
 Use nonnegative amounts in one currency. The launcher uses the larger of reported usage and its itemized sum. Both can lag or include unrelated work. Reconcile again after metering settles. Failed runs retain their reservations in `.private/ledger.jsonl`. Preserve the ledger across cycles. If a launch stops unexpectedly, check the worker and its lock before resuming.
 

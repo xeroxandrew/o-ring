@@ -32,6 +32,7 @@ cloud/trials.py
 cloud/worker.py
 cloud/yam.py
 docs/cloud.md
+docs/data.md
 docs/groove.svg
 models/fixtures/reference.xml
 models/station.xml
