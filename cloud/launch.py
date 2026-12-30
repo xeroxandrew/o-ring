@@ -17,7 +17,7 @@ import warnings
 
 from cloud import artifacts
 from cloud.trials import DUAL_ARM, SHALLOW
-from cloud.worker import INFERENCE, POLICY, worker_cores, worker_memory_gib, worker_timeout
+from cloud.worker import COLLECTION, INFERENCE, POLICY, worker_cores, worker_memory_gib, worker_timeout
 
 PRIVATE = Path(".private")
 LEDGER = PRIVATE / "ledger.jsonl"
@@ -28,7 +28,7 @@ REPO = "xeroxandrew/o-ring"
 REQUIRES_BEND = ("tolerance", "margin", *SHALLOW, *DUAL_ARM)
 EXTRACTION = ("flank", "lift", "replay", "seat", "clasp", "bend", *REQUIRES_BEND)
 PHASE = {"reference": "reference", "station": "station", "contact": "station",
-         "collect": "collection",
+         **dict.fromkeys(COLLECTION, "collection"),
          **dict.fromkeys(POLICY, "policy"),
          **dict.fromkeys(EXTRACTION, "extraction")}
 
@@ -202,12 +202,17 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *, 
         raise Blocked("Experiment differs from the approved allocation.")
     if phase == "collection" and (fixed_kernels is not True or plate not in ("A", "B") or tool != "hook"):
         raise Blocked("Collection requires A or B, the hook and --fixed-kernels.")
-    if fixed_kernels and experiment not in ("pi05ring", "pi05refined", "collect"):
-        raise Blocked("Only pi05ring, pi05refined and collect accept --fixed-kernels.")
-    if (experiment in ("guardcheck", "impact", "focus")) != (replay_from is not None):
-        raise Blocked("Only guardcheck, impact and focus require --replay-from with a ring recording.")
+    if fixed_kernels and experiment not in ("pi05ring", "pi05refined", *COLLECTION):
+        raise Blocked("Only pi05ring, pi05refined and collection runs accept --fixed-kernels.")
+    if (experiment in ("guardcheck", "impact", "focus", "control")) != (replay_from is not None):
+        raise Blocked("Only guardcheck, impact, focus and control require --replay-from.")
     replay = None
-    if replay_from is not None:
+    if experiment == "control":
+        replay = lookup(replay_from)
+        if (not replay_from.startswith(f"hook-{plate.lower()}-")
+                or replay["name"] != artifacts._RECORDINGS["collect"]["name"]):
+            raise Blocked("Expected a collection recording from the same plate.")
+    elif replay_from is not None:
         from cloud.policy import guard_inputs
 
         replay = lookup(replay_from)
@@ -355,7 +360,7 @@ def main():
     run.add_argument("--plate", choices=("A", "B"), default="A")
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")
-    run.add_argument("--replay-from", metavar="ID", help="Source pi05ring recording, or pi05refined for impact")
+    run.add_argument("--replay-from", metavar="ID", help="Source ring recording, or collect recording for control")
     run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning. Required for collection.")
     cmds.add_parser("verify").add_argument("artifact_id")
     fetch = cmds.add_parser("fetch")

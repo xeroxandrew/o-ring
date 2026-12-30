@@ -9,6 +9,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace oring::policy {
 using State = std::array<float,14>;
@@ -23,6 +24,24 @@ inline int tick(int frame,double dt) {
   return static_cast<int>(std::lround(k));
 }
 
+// Local Hermite segment through start and end, with two neighbouring
+// targets from the action chunk. Zero the slope at holds and reversals.
+// Differentiate in double precision before scaling to physical time.
+struct Reference {
+  double position,velocity,acceleration;
+};
+
+inline Reference interpolate(double prev,double start,double end,double next,double u,double duration) {
+  auto tangent=[](double a,double b) {
+    if (a*b<=0) return 0.;
+    return std::copysign(std::min({.5*std::abs(a+b),2*std::abs(a),2*std::abs(b)}),a);
+  };
+  const double delta=end-start;
+  const double a=tangent(start-prev,delta),b=tangent(delta,next-end);
+  const double c=3*delta-2*a-b,h=a+b-2*delta;
+  return {start+u*(a+u*(c+u*h)), (a+u*(2*c+3*u*h))/duration, (2*c+6*u*h)/(duration*duration)};
+}
+
 class Joints {
   static constexpr double rail=.0475, opening=.000380, spring=51, rate=1.5;
   struct Side {
@@ -33,6 +52,7 @@ class Joints {
   std::array<Side,2> sides{};
   // Keep the integrator in double precision even on 6.25 us steps.
   std::array<double,14> reference{};
+  std::vector<mjtNum> velocity,acceleration,effort;
 
   int find(mjtObj kind,const std::string& name) const {
     const int id=mj_name2id(m,kind,name.c_str());
@@ -45,6 +65,9 @@ class Joints {
 
   Joints(const mjModel* model,bool clips) : m(model),clip(clips) {
     if (!m || m->nu!=(clip?18:14)) throw std::runtime_error("Unexpected policy drives");
+    velocity.resize(m->nv);
+    acceleration.resize(m->nv);
+    effort.resize(m->nv);
     for (int i=0;i<2;++i) {
       const std::string p=i?"right_":"left_";
       auto& s=sides[i];
@@ -132,11 +155,99 @@ class Joints {
       if (clip) for (int a:s.motor) d->ctrl[a]=spring*opening*g;
     }
   }
+
+  // Evaluate after step1, with the model clock set to the current
+  // microstep. Only the joint targets and measured arm state enter here.
+  void track(mjData* d,const State& prev,const State& start,const State& end,const State& next,
+             double u,double duration,bool compensate,bool soft) {
+    const double dt=m->opt.timestep;
+    if (!ready || !(u>=0 && u<1 && dt>0 && dt<=duration && duration<.034))
+      throw std::runtime_error("Invalid tracking clock");
+    for (auto* q:{&prev,&start,&end,&next}) for (float x:*q)
+      if (!std::isfinite(x)) throw std::runtime_error("Invalid tracking target");
+    const auto sample=[&](int j) {
+      return interpolate(prev[j],start[j],end[j],next[j],u,duration);
+    };
+    limited=slewed=false;
+    const double step=rate*dt;
+    for (int i=0;i<2;++i) {
+      const auto& s=sides[i];
+      for (int j=0;j<6;++j) {
+        const int k=s.joint[j],v=m->jnt_dofadr[k],slot=7*i+j;
+        const auto* range=m->jnt_range+2*k;
+        const auto p=sample(slot);
+        const double goal=std::clamp(p.position,range[0],range[1]);
+        const double delta=goal-reference[slot];
+        const double change=std::clamp(delta,-step,step);
+        reference[slot]+=change;
+        limited|=goal!=p.position;
+        slewed|=change!=delta;
+        // A constrained reference cannot request unconstrained acceleration.
+        if (change!=delta || goal!=p.position || std::abs(p.velocity)>rate) {
+          velocity[v]=change/dt;
+          acceleration[v]=0;
+        } else {
+          acceleration[v]=p.acceleration;
+          velocity[v]=std::clamp(p.velocity-.5*dt*p.acceleration,-rate,rate);
+        }
+      }
+      const int g=7*i+6;
+      double aperture=sample(g).position;
+      // A full-stroke opening edge commands the fast clip release.
+      // Partial openings and all closure commands follow the spline.
+      if (clip && start[g]==0 && end[g]==1) {
+        const double x=std::min(1.,u*duration/.0004);
+        aperture=x*x*x*(10+x*(-15+6*x));
+      }
+      reference[g]=std::clamp(aperture,0.,1.);
+      limited|=reference[g]!=aperture;
+      d->ctrl[s.grip]=rail*(clip?.45:reference[g]);
+      if (clip) for (int a:s.motor) d->ctrl[a]=spring*opening*reference[g];
+    }
+
+    if (compensate) {
+      // Feed forward joint inertia and dry friction. Contact forces
+      // remain external loads and cannot cancel their own reaction.
+      mj_mulM(m,d,effort.data(),acceleration.data());
+      for (int row=0;row<d->nefc;++row) {
+        if (d->efc_type[row]!=mjCNSTR_FRICTION_DOF) continue;
+        const int v=d->efc_id[row];
+        const double loss=d->efc_frictionloss[row];
+        const double demand=acceleration[v]+d->efc_KBIP[4*row+1]*velocity[v];
+        effort[v]+=std::clamp(d->efc_D[row]*demand,-loss,loss);
+      }
+    }
+    for (int i=0;i<2;++i) for (int j=0;j<6;++j) {
+      const int k=sides[i].joint[j],a=sides[i].drive[j],v=m->jnt_dofadr[k];
+      const double kp=m->actuator_gainprm[mjNGAIN*a];
+      const double desired=reference[7*i+j];
+      double ctrl=desired+(d->qfrc_bias[v]-d->qfrc_gravcomp[v])/kp;
+      if (compensate) {
+        const double kv=-m->actuator_biasprm[mjNBIAS*a+2];
+        const double gain=soft && !i && j>0 && j<=3 ? 3. : 20.;
+        const double error=desired-d->qpos[m->jnt_qposadr[k]];
+        ctrl+=(effort[v]+kv*velocity[v])/kp +
+              std::clamp(gain*error+2*kv*(velocity[v]-d->qvel[v])/kp,-.004,.004);
+      }
+      if (!std::isfinite(ctrl)) throw std::runtime_error("Invalid tracking command");
+      const auto* range=m->actuator_ctrlrange+2*a;
+      const double bounded=std::clamp(ctrl,range[0],range[1]);
+      limited|=bounded!=ctrl;
+      d->ctrl[a]+=std::clamp(bounded-d->ctrl[a],-step,step);
+    }
+  }
 };
 
 inline void test_policy() {
   if (tick(1,25e-6)!=1333 || tick(2,25e-6)!=2667 || tick(30,25e-6)!=40000 ||
       tick(141,6.25e-6)!=752000) throw std::runtime_error("Policy frame drift");
+
+  const auto linear=interpolate(-.125,0,.125,.25,.25,.125);
+  const auto hold=interpolate(-.125,0,0,.25,.5,1./30);
+  if (linear.position!=.03125 || linear.velocity!=1 || linear.acceleration!=0 ||
+      hold.position!=0 || hold.velocity!=0 || hold.acceleration!=0 ||
+      interpolate(0.,.1,0.,-.1,0.,1./30).velocity!=0)
+    throw std::runtime_error("Invalid tracking derivative");
 
   // Deliberately put the right side first and interleave finger actuators.
   for (bool clip:{false,true}) {
@@ -194,6 +305,22 @@ inline void test_policy() {
     action[13]=-1;
     control.command(d,action,.001);
     if (!control.limited || control.applied()[13]!=0) throw std::runtime_error("Missed gripper limit");
+    mj_resetData(m,d);
+    mj_step1(m,d);
+    control.reset(d);
+    State start{},end{};
+    end[0]=.25f;
+    end[6]=1;
+    const double duration=1./30,step=1.5*m->opt.timestep;
+    control.track(d,start,start,end,end,.5,duration,false,false);
+    if (!control.slewed || control.limited || std::abs(motor("left_joint1")-step)>1e-12 ||
+        std::abs(control.applied()[0]-step)>1e-8 || control.applied()[6]!=(clip?1.f:.5f))
+      throw std::runtime_error("Tracking slew or aperture");
+    control.track(d,start,start,end,end,.75,duration,true,true);
+    if (std::abs(motor("left_joint1")-step)>step+1e-12 ||
+        (clip && std::abs(motor("left_inner_slide_open")-.01938)>1e-10))
+      throw std::runtime_error("Compensated command exceeds bounds");
+    mj_step2(m,d);
     action[0]=std::numeric_limits<float>::quiet_NaN();
     try { control.command(d,action,.001); }
     catch (const std::runtime_error&) { continue; }

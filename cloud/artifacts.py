@@ -181,7 +181,9 @@ _TRAYTIME = {
     "name": "YAM tray transfer timestep refinement",
     "description": "Check the tray approach at smaller timesteps.",
 }
-_RECORDINGS = {"collect": {**_LINKED, "name": "YAM scripted collection",
+_RECORDINGS = {"control": {**_LINKED, "name": "YAM command tracking",
+                           "description": "Compare playback of the same joint targets through the guarded controller."},
+               "collect": {**_LINKED, "name": "YAM scripted collection",
                            "description": "Check synchronized observations, task outcomes and command replay at 30 Hz."},
                "interface": {**_LINKED, "name": "YAM policy interface",
                              "description": "Check RGB input, command order and replay on both grippers."},

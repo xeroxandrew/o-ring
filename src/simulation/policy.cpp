@@ -200,10 +200,35 @@ struct Clock {
 };
 
 struct Result { std::string trace,metrics,pair,impact,views; double gap; bool operator==(const Result&) const = default; };
+
+// Only the neighbouring samples are available to the interpolator. The
+// future pair fits inside the existing 16-command chunk with a 4-step refresh.
+const State& knot(const std::vector<Chunk>& tape,int index) {
+  const int i=std::clamp(index,0,replay_frames-1);
+  return tape.at(i/16)[i%16];
+}
+
+void observe_drive(std::ostream& out,const mjModel* m,const mjData* d,int frame,double t) {
+  out<<frame<<','<<t;
+  for (std::string prefix:{"left_","right_"}) {
+    const int tip=mj_name2id(m,mjOBJ_SITE,(prefix+"tool_tip").c_str());
+    if(tip<0) throw std::runtime_error("Missing replay tool");
+    for(int j=0;j<3;++j) out<<','<<d->site_xpos[3*tip+j];
+    for(int j=1;j<=6;++j) {
+      const int a=mj_name2id(m,mjOBJ_ACTUATOR,(prefix+"joint"+std::to_string(j)).c_str());
+      if(a<0) throw std::runtime_error("Missing replay servo");
+      out<<','<<d->ctrl[a];
+    }
+  }
+  out<<'\n';
+}
+
 Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::string& plate,
            const std::string& task,int window,int seed,std::vector<Chunk>& tape,
-           int nodes,int factor,bool shifted,bool first_command,const std::string& placement="nominal") {
+           int nodes,int factor,bool shifted,bool first_command,const std::string& placement="nominal",
+           const std::string& controller="hold",std::ostream* diagnostics=nullptr) {
   const bool replay=task=="replay";
+  const bool smooth=replay && controller!="hold" && controller!="advance";
   const bool impact=task=="impact";
   const bool probe=impact || task=="guard_base" || task=="guard_half" || task=="guard_quarter" ||
                    task=="fine_start";
@@ -244,12 +269,13 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
     write_calibration(views,m,d,ring,frame);
     if(cam) {
       cam->capture(d);
-      const std::string label=impact?plate+"   "+std::to_string(nodes)+(shifted?" shifted":" nodes")+
+      const std::string label=replay?plate+"   "+controller+"   "+placement:
+          impact?plate+"   "+std::to_string(nodes)+(shifted?" shifted":" nodes")+
           "   "+std::to_string(1e6*dt)+" us":
           task+"   "+plate+"   seed "+std::to_string(seed)+"   window "+std::to_string(window);
       cam->save(frames/(std::to_string(frame)+".ppm"),label+
                 "   "+std::to_string(frame)+" / "+std::to_string(length));
-      if(frame%window==0) {
+      if(!replay && frame%window==0) {
         auto chunk=request(frame,state,*cam);
         // Interface mode sends an echo through the same binary bridge.
         // The excitation is generated here, never by the model adapter.
@@ -285,7 +311,14 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
         if(!std::isfinite(distance)) throw std::runtime_error("Invalid housing distance");
         housing=std::min(housing,distance);
       }
-      drive.command(d,target,m->opt.timestep);
+      if(smooth) {
+        const double interval=clock.time(last)-clock.time(begin);
+        drive.track(d,knot(tape,frame-1),target,knot(tape,frame+1),knot(tape,frame+2),
+                    double(step-begin)/(last-begin),interval,controller!="cubic",controller=="soft");
+      } else {
+        drive.command(d,replay && controller=="advance"?knot(tape,frame+1):target,m->opt.timestep);
+      }
+      if(diagnostics && step==begin) observe_drive(*diagnostics,m,d,frame,clock.time(step));
       limited|=drive.limited;
       if(ring) seal->prepare(d);
       mj_step2(m,d);
@@ -342,7 +375,8 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
            <<std::fixed<<std::setprecision(3)<<clock.time(step)*1000<<" ms";
       cam->save(terminal,label.str());
     } else {
-      const auto label=impact?plate+" "+std::to_string(nodes)+(shifted?" shifted":" nodes")+
+      const auto label=replay?plate+"   "+controller:
+          impact?plate+" "+std::to_string(nodes)+(shifted?" shifted":" nodes")+
           " "+std::to_string(1e6*dt)+" us":plate+"   seed "+std::to_string(seed)+"   window "+std::to_string(window);
       cam->save(terminal,label+"   "+stop+"   "+std::to_string(clock.time(step)*1000)+" ms");
     }
@@ -376,7 +410,7 @@ int main(int argc,char** argv) try {
         throw std::runtime_error("Clock drift across refinement");
     test_targets(); test_policy(); test_score(); test_calibration(); return 0;
   }
-  const bool replay=argc==7 && std::string_view(argv[4])=="--replay";
+  const bool replay=argc>=7 && argc<=9 && std::string_view(argv[4])=="--replay";
   if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11) throw std::runtime_error("Invalid policy arguments");
   char error[1024]{};
   std::unique_ptr<mjModel,decltype(&mj_deleteModel)> model(
@@ -392,14 +426,31 @@ int main(int argc,char** argv) try {
     return 0;
   }
   if(replay) {
-    // oring_policy scene output plate --replay actions.bin placement
+    // oring_policy scene output plate --replay actions.bin placement [controller [frames]]
     const std::string plate=argv[3],placement=argv[6];
+    const std::string control=argc>=8?argv[7]:"hold";
+    if(control!="hold" && control!="advance" && control!="cubic" && control!="soft" && control!="firm")
+      throw std::runtime_error("Unknown replay controller");
     if((plate!="A" && plate!="B") ||
        !oring::deposit::cases("deposit").contains({placement,96,oring::capture::report_step}))
       throw std::runtime_error("Unexpected replay fixture");
     std::ifstream actions(argv[5],std::ios::binary);
     auto tape=read_targets(actions);
-    save(argv[2],run(m,d.get(),nullptr,{},plate,"replay",16,0,tape,96,1,false,false,placement));
+    std::unique_ptr<Cameras> cam;
+    fs::path frames;
+    if(argc==9) {
+      frames=argv[8];
+      if(!fs::create_directory(frames)) throw std::runtime_error("Expected new frames directory");
+      cam=std::make_unique<Cameras>(m);
+    }
+    std::ofstream diagnostics;
+    if(argc>=8) {
+      diagnostics.exceptions(std::ios::failbit|std::ios::badbit);
+      diagnostics.open(fs::path(argv[2])/"drive.csv");
+      diagnostics<<std::setprecision(17);
+    }
+    save(argv[2],run(m,d.get(),cam.get(),frames,plate,"replay",16,0,tape,96,1,false,false,
+                     placement,control,argc>=8?&diagnostics:nullptr));
     return 0;
   }
   const std::string plate=argv[4],task=argv[5];
