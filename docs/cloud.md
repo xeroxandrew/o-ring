@@ -39,7 +39,7 @@ After each run, check usage as it settles.
 
 The first launch records a private volume name in `.private/volume.txt`. Keep that file and the same Modal workspace and environment. A verified run updates [the public index](../artifacts/manifest.jsonl) locally. Review the diff before committing.
 
-Review and commit the updated index before launching another run. Each experiment uses one worker, 8 GiB RAM, no GPU and no configured retries. Blade seating, the four shallow insertion sweeps and all eleven two-arm tests request eight CPU cores. Other runs request two. Allow 120 s for startup and 2 s for scale-down. Execution is limited to 600 s for handoff and peel tests and 300 s otherwise. Image builds, platform restarts and storage can add usage.
+Review and commit the updated index before launching another run. Each contact or extraction experiment uses one worker, 8 GiB RAM, no GPU and no configured retries. Blade seating, the four shallow insertion sweeps and all eleven two-arm tests request eight CPU cores. Other runs request two. Allow 120 s for startup and 2 s for scale-down. Execution is limited to 600 s for handoff and peel tests and 300 s otherwise. Image builds, platform restarts and storage can add usage.
 
 ### Side contact and lift
 
@@ -289,13 +289,26 @@ The video shows only the first command with autotuning disabled. The second mode
 
 For a full `pi05ring` or `pi05refined` evaluation, append `--fixed-kernels` to the corresponding command above to use the same compiler setting. Omit it to reproduce the original configuration. The flag takes effect before JAX starts. Record the setting in every comparison and use the same one for both policies. The one-command check does not reserve a full evaluation or test later replanning.
 
+### Scripted collection
+
+Set the private phase to `collection` and prepare a fresh release draft. Run each plate separately. Review and commit the recording entry between launches.
+
+```sh
+python -m cloud.launch run collect --plate A --tool hook --fixed-kernels --video-draft station-example
+python -m cloud.launch run collect --plate B --tool hook --fixed-kernels --video-draft station-example
+```
+
+Each CPU worker builds the native programs, runs CTest, records six episodes and repeats the nominal one. It compares the two nominal captures byte for byte, runs the [deposit checks](../src/physics/deposit.h) and replays each target sequence with the [policy controller](../src/simulation/policy.cpp). The collection worker allows one container, eight cores, 16 GiB and 25 minutes with no retries. It blocks outbound network access after the image build. It sets the same fixed XLA flag as the policy checks and uses deterministic CPU operations for the loader. No model runs.
+
+Read the [episode layout](data.md#scripted-episodes) before interpreting a result. `qualified` covers the high-rate script and its two failure controls. `replay_identical` covers the repeated native capture. Only `executable` counts successful 30 Hz deposits outside the controls. See [results](../STATUS.md#scripted-collection).
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, or `reference` for the sphere drop |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |
 | `allocation`, `lifetime_limit`, `verified_credit` | Approved amount, lifetime ceiling and eligible credit at baseline |
