@@ -277,6 +277,16 @@ Keep the [original runs](STATUS.md#pretrained-yam) intact. Use the same command 
 
 For the paired rerun, use the original lenses, prompts, weights, seeds and feedback windows. Enable the housing stop. Subdivide each of the first 5,333 physics steps into 16 parts. Resume 6.25 µs steps at 33.33125 ms. This preserves the 30 Hz sampling grid and limits the finer solve to the first action. Check the seed 0 transition against a CPU replay on each plate. If the initial prediction changes, run the mesh sweep on the new target too. Count any later numerical stop separately.
 
+### First prediction repeatability
+
+Run each plate at seeds 0 and 1 with both first-command clocks. The [C++ runner](src/simulation/policy.cpp) stops after one command and repeats the same target from reset. Keep the prompt, checkpoint, optics, 96-node mesh, action window and initial joint positions fixed.
+
+[Trace the sampler](cloud/pi05.py) on the pinned [OpenPI inference path](https://github.com/Physical-Intelligence/openpi/blob/15a9616a00943ada6c20a0f158e3adb39df2ccac/src/openpi/policies/policy.py#L62-L93). Record SHA-256 digests of each raw view, joints and prompt, the processed views, masks, state, tokens, sampled noise, normalized actions and final 16 × 14 targets. Repeat each call without tracing at the same seed.
+
+The [worker](cloud/repeat.py) sets `--xla_gpu_autotune_level=0` before JAX starts. [XLA autotuning](https://openxla.org/xla/determinism) uses runtime measurements to choose kernels. Repeat inference with default settings in a separate process on exactly the same input bytes. Only the fixed configuration drives the diagnostic. Preserve the original benchmark.
+
+Require identical inputs for both configurations and exact repeats with autotuning off, across workers and between clocks. Report default repeatability separately. Compare maximum absolute joint and aperture differences for the first command and the entire prediction. These checks cover reset only.
+
 ## Train and compare
 
 Use the [data source and architecture plan](docs/data.md) to choose public demonstrations. Keep the checkpoint's training and selection sessions out of the independent benchmark. Vary public data separately from the architecture, and report outcomes for the task-only comparison first.

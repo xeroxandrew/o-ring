@@ -1,6 +1,7 @@
 """Local pipes for one simulator and one optional OpenPI policy per Modal job."""
 import csv
 import copy
+from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from html import escape
 import io
@@ -32,6 +33,7 @@ CASES = {"interface": [("mock", 0, 4), ("hold", 0, 4)],
          "impact": [("impact", 0, 4) for _ in IMPACTS],
          "focus": [(task, 1, 4) for task in FOCUS] + [("fine_start", 0, 4)],
          "pi05refined": [("refined", seed, window) for seed in (0, 1) for window in (4, 16)],
+         "pi05repeat": [(task, seed, 4) for _ in range(2) for seed in (0, 1) for task in ("ring", "refined")],
          "yamcheck": [(name, 0, 4) for name in STOCK],
          "guardcheck": [(name, int(name == "guard_prefix"), 4) for name in GUARDS],
          "stockcheck": [("demo_"+name, 0, 4) for name in STOCK],
@@ -211,7 +213,7 @@ def impact_check(work, item, layout):
     return trace
 
 
-def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
+def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None, *, fixed_kernels=False):
     started = time.monotonic()
     from cloud.scene import make_station
     from cloud.pi05 import OPENPI, REVISION
@@ -220,6 +222,8 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
     protocol = dict(cases=CASES[experiment], fps=30, chunk=16, shape=[360, 640, 3],
                     cameras=["overhead", "left_wrist_cam", "right_wrist_cam"])
     model = None
+    batch = None
+    plates = [plate]*len(CASES[experiment])
     inputs = {}
     if experiment in ("guardcheck", "impact", "focus"):
         mark("guard-source")
@@ -232,10 +236,19 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
             protocol.update(right_focal_scale=[1, .75, .75, 1], camera_stop_m=[None, None, .001, .001],
                             first_substeps=[1, 1, 1, 16])
     elif experiment not in ("interface", "stockcheck"):
-        from cloud.pi05 import Yam
+        from cloud.pi05 import FIXED_KERNELS, Yam
         cache = Path("/artifacts/checkpoints")
-        model = Yam(cache, stage=mark)
-        volume.commit()
+        if experiment == "pi05repeat":
+            from cloud.repeat import Batch, Probe
+            batch = Batch()
+            plates = [plate]*4 + ["B" if plate=="A" else "A"]*4
+            protocol.update(compiler_flag=FIXED_KERNELS, worker_nonce=os.urandom(16).hex(), plates=plates,
+                            applied_call="plain",
+                            first_command_only=True, first_substeps=[1,16]*4, camera_stop_m=[None,.001]*4)
+        else:
+            model = Yam(cache, stage=mark, fixed_kernels=fixed_kernels)
+            protocol["compiler_flag"] = FIXED_KERNELS if fixed_kernels else None
+            volume.commit()
         protocol.update(weights=REVISION, openpi=OPENPI, prompts=PROMPTS, denoising_steps=10)
         if experiment == "pi05refined":
             protocol.update(first_substeps=16, camera_stop_m=.001, right_focal_scale=1)
@@ -266,10 +279,13 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
         nodes, shifted, factor = IMPACTS[i] if task == "impact" else (96, False, 1)
         fixture, scene = work/"fixture.xml", work/"station.xml"
         if ring:
-            execute(build/"oring_fixture", plate, str(nodes), "0.00000625", fixture, *(["half"] if shifted else []))
+            execute(build/"oring_fixture", plates[i], str(nodes), "0.00000625", fixture, *(["half"] if shifted else []))
         make_station(Path("/opt/yam"), scene, fixture, clip=ring, flexible=ring,
                      capture=ring, opposed=ring, stock=not ring)
-        cmd = [build/"oring_policy", scene, work, work/"frames", plate, task, str(window), str(seed)]
+        cmd = [build/"oring_policy", scene, work, work/"frames", plates[i], task, str(window), str(seed)]
+        if batch:
+            cmd.append("--first-command")
+            return episode(cmd, Probe(batch, i), task, seed, window, mark)
         if task == "impact":
             cmd.extend([str(nodes), str(factor), "half" if shifted else "base"])
         # Each client owns its own noise stream. Only the immutable model
@@ -277,9 +293,13 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
         return episode(cmd, copy.copy(model), task, seed, window, mark, inputs[task][0] if inputs else None)
 
     mark("policy-scene")
-    parallel = {"pi05ring": 4, "pi05refined": 4, "impact": 8, "focus": 4}
-    with ThreadPoolExecutor(max_workers=parallel.get(experiment, 1)) as pool:
+    parallel = {"pi05ring": 4, "pi05refined": 4, "pi05repeat": 4, "impact": 8, "focus": 4}
+    with (batch.sample() if batch else nullcontext()), ThreadPoolExecutor(max_workers=parallel.get(experiment, 1)) as pool:
         timings = list(pool.map(simulate, range(len(CASES[experiment]))))
+    if batch:
+        mark("default-control")
+        batch.control(mark)
+        volume.commit()
     if experiment == "pi05refined" and plate == "A":
         # Leave room for the optional recording probe and final video upload.
         protocol["right_motion"] = {"status": "skipped-time"}
@@ -303,6 +323,12 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
             row, = csv.reader((work/"result.csv").read_text().splitlines())
             item = check(row, times, task, window)
             states = (work/"states.csv").read_text().splitlines()
+            if batch:
+                prediction = batch.results[i]
+                if (len(states)!=1 or item["success"]
+                        or list(map(float, states[0].split(",")[19:33])) != prediction["fixed"]["actions"][0]):
+                    raise ValueError("First target does not match native trace")
+                item.update(plate=plates[i], prediction=prediction)
             item["guard_pair"] = (work/"pair.txt").read_text()
             item["min_camera_gap_m"] = float((work/"camera_gap.txt").read_text())
             if task == "impact":
@@ -357,6 +383,7 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
 def render_report(run, tag):
     data = json.loads((run/"summary.json").read_text())
     name = {"interface": "Interface check", "stockcheck": "Scripted stock controls",
+            "pi05repeat": "First prediction on A and B",
             "impact": "First tip contact", "yamcheck": "Moving YAM calibration",
             "focus": "Framing and camera clearance", "pi05refined": "Refined first command",
             "guardcheck": "Replay of recorded commands",
@@ -364,10 +391,12 @@ def render_report(run, tag):
             "pi05ring": "Ring extraction"}[data["experiment"]]
     policy = _policy(tag).replace("script-src 'unsafe-inline'", "script-src 'none'")
     columns = ["task", "seed", "window", "outcome", "elapsed_s", "limited", "slewed"]
+    if data["experiment"] == "pi05repeat":
+        columns.insert(0, "plate")
     columns += (["nodes", "shifted", "dt_s", "guard_pair", "onset_speed_m_s", "depth_m", "force_n"]
                 if data["experiment"] == "impact" else
                 ["min_camera_gap_m", "guard_pair"] if data["experiment"] == "focus" else
-                ["dt_s", "guard_pair", "overlap_m", "hits"] if data["experiment"] == "guardcheck" else
+                ["dt_s", "guard_pair", "overlap_m", "hits"] if data["experiment"] in ("guardcheck","pi05repeat") else
                 ["engaged", "retained", "captured", "cleared", "hits", "deposited"]
                 if data["experiment"] in ("pi05ring","pi05refined") else ["nearest_m", "lift_m", "touched"])
     def fmt(x):
@@ -375,13 +404,18 @@ def render_report(run, tag):
     table = "<tr>"+"".join(f"<th>{c}</th>" for c in columns)+"</tr>"
     for r in data["results"]:
         table += "<tr>"+"".join(f"<td>{fmt(r[c])}</td>" for c in columns)+"</tr>"
-    title = name if data["experiment"] in ("stockcheck", "pi05block", "yamcheck") else name+" · "+data["plate"]
+    title = name if data["experiment"] in ("stockcheck", "pi05block", "yamcheck", "pi05repeat") else name+" · "+data["plate"]
+    note = ""
+    if data["experiment"] == "pi05repeat":
+        note = ("<p>Each case applies only the first command with compiler autotuning off. "
+                "The control repeats inference on those pixels with default settings. "
+                "These short tests cannot score a deposit.</p>")
     html = f"""<!doctype html><html lang="en"><meta charset="utf-8">{policy}
 <title>{title}</title><style>body{{font:16px system-ui;max-width:1150px;margin:3em auto;color:#173449}}
 video{{width:100%}}table{{border-collapse:collapse}}td,th{{padding:6px;border-bottom:1px solid #ccc}}
 pre{{white-space:pre-wrap;overflow-wrap:anywhere}}</style><h1>{title}</h1>
 <p>Three RGB inputs and 14 joint and gripper values. The station view is for review only.
-The video joins trials in table order. Each starts at reset.</p>{player(run.name, tag)}
+The video joins trials in table order. Each starts at reset.</p>{note}{player(run.name, tag)}
 <table>{table}</table><p>Window is the number of absolute commands used from each 16-step prediction.
 Limited counts frames with a range correction. Slewed counts frames that ended before a target was reached.
 Distances use metres. State and action traces are private.</p>

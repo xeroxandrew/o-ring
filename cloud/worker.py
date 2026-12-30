@@ -32,15 +32,15 @@ STATION = (
     "src/physics/deposit.h", "cloud/deposit_report.py",
     "src/robotics/policy.h", "src/rendering/policy.h", "src/physics/policy.h",
     "src/physics/impact.h", "src/rendering/calibration.h",
-    "src/simulation/policy.cpp", "cloud/policy.py", "cloud/pi05.py", "cloud/recorded.py",
+    "src/simulation/policy.cpp", "cloud/policy.py", "cloud/pi05.py", "cloud/recorded.py", "cloud/repeat.py",
 )
 
-INFERENCE = ("pi05block", "pi05ring", "yamcheck", "pi05refined")
+INFERENCE = ("pi05block", "pi05ring", "yamcheck", "pi05refined", "pi05repeat")
 POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE)
 
 
 def worker_cores(experiment):
-    if experiment in ("impact", "pi05refined"):
+    if experiment in ("impact", "pi05refined", "pi05repeat"):
         return 8
     if experiment in POLICY:
         return 4
@@ -48,6 +48,8 @@ def worker_cores(experiment):
 
 
 def worker_timeout(experiment):
+    if experiment == "pi05repeat":
+        return 940
     if experiment == "pi05refined":
         return 2400
     if experiment in POLICY:
@@ -127,7 +129,8 @@ def make_job(volume_name: str, experiment: str):
         retries=0,
         scaledown_window=2,
     )
-    def run_job(artifact_id: str, commit: str, plate: str, tool: str, video_draft=None, replay=None) -> dict:
+    def run_job(artifact_id: str, commit: str, plate: str, tool: str, video_draft=None, replay=None,
+                fixed_kernels=False) -> dict:
         import hashlib
         import json
         import re
@@ -144,6 +147,8 @@ def make_job(volume_name: str, experiment: str):
             ):
                 raise ValueError
             if station and not VIDEO_TAG.fullmatch(video_draft or ""):
+                raise ValueError
+            if fixed_kernels and experiment not in ("pi05ring", "pi05refined"):
                 raise ValueError
             if extraction and (plate not in ("A", "B") or tool not in ("hook", "probe")
                                or ((blades or experiment in ("flank", "seat", "clasp")) and tool != "hook")
@@ -337,7 +342,8 @@ def make_job(volume_name: str, experiment: str):
                         nonlocal stage
                         stage = label
 
-                    evaluate(build, run, plate, experiment, execute, mark, volume, replay)
+                    evaluate(build, run, plate, experiment, execute, mark, volume, replay,
+                             fixed_kernels=fixed_kernels)
                 elif contact:
                     from cloud.contact_report import render_report
                     test_contact(build, run)

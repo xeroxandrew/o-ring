@@ -1,9 +1,11 @@
 """Run the public YAM checkpoint in the same worker as the native simulator."""
 
+import copy
 import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 
 
 MODEL = "robocurve/pi0.5-yam"
@@ -13,6 +15,20 @@ STATS = "assets/yam-bimanual-merged/norm_stats.json"
 STATS_SHA256 = "16daf28cec63d4829f01d7858bfed079ad18e183ce826a268f66c6669f323863"
 INVENTORY_SHA256 = "fb287aa0c633b3b805e61fd0899c04ef507186f405490084bdc564e35643c230"
 CAMERAS = ("base_0_rgb", "left_wrist_0_rgb", "right_wrist_0_rgb")
+VIEWS = ("overhead", "left", "right")
+FIXED_KERNELS = "--xla_gpu_autotune_level=0"
+
+
+def _select_kernels(fixed):
+    # XLA reads these process-wide settings on initialization. Never claim a
+    # matched control when the host has already chosen an autotuning level.
+    flags = os.environ.get("XLA_FLAGS", "")
+    if "xla_gpu_autotune_level" in flags:
+        raise ValueError("Expected the original compiler settings")
+    if fixed:
+        if "jax" in sys.modules:
+            raise RuntimeError("Select kernels before importing JAX")
+        os.environ["XLA_FLAGS"] = (flags+" "+FIXED_KERNELS).strip()
 
 
 def configure(image):
@@ -108,9 +124,47 @@ def _tokenizer(cache: Path):
         vocab.write_bytes(data)
 
 
+def _digest(*arrays):
+    """Hash typed arrays in C order, retaining each array's dimensions."""
+    import numpy as np
+
+    digest = hashlib.sha256()
+    for value in arrays:
+        array = np.asarray(value)
+        if array.dtype.hasobject:
+            raise ValueError("Expected a numeric inference tensor")
+        header = json.dumps([array.dtype.name, array.dtype.str, array.shape], separators=(",", ":"))
+        digest.update(header.encode("ascii") + b"\n")
+        digest.update(array.tobytes(order="C"))
+    return digest.hexdigest()
+
+
+def _traced_policy(policy, trace):
+    # Intercept the pinned OpenPI call after Observation.from_dict has
+    # scaled the pixels. Keep the shared policy and JIT sampler untouched.
+    def sample(rng, obs, **kwargs):
+        if (obs.token_ar_mask is not None or obs.token_loss_mask is not None
+                or set(obs.images) != set(CAMERAS) or set(obs.image_masks) != set(CAMERAS)
+                or set(kwargs) != {"noise", "num_steps"} or kwargs["num_steps"] != 10):
+            raise ValueError("Unexpected YAM sampler inputs")
+        for name, camera in zip(VIEWS, CAMERAS, strict=True):
+            trace["processed_" + name] = _digest(obs.images[camera])
+        trace.update(masks=_digest(*(obs.image_masks[c] for c in CAMERAS)),
+                     state=_digest(obs.state), tokens=_digest(obs.tokenized_prompt),
+                     token_mask=_digest(obs.tokenized_prompt_mask), noise=_digest(kwargs["noise"]))
+        normalized = policy._sample_actions(rng, obs, **kwargs)
+        trace["normalized"] = _digest(normalized)
+        return normalized
+
+    traced = copy.copy(policy)
+    traced._sample_actions = sample
+    return traced
+
+
 class Yam:
-    def __init__(self, cache: Path, stage=lambda name: None):
+    def __init__(self, cache: Path, stage=lambda name: None, *, fixed_kernels=False):
         stage("pi05-import")
+        _select_kernels(fixed_kernels)
         import jax
         from openpi import transforms
         from openpi.models import model, pi0_config, tokenizer
@@ -149,7 +203,7 @@ class Yam:
 
         self.key = jax.random.key(seed)
 
-    def infer(self, images, state, prompt):
+    def infer(self, images, state, prompt, *, trace=None):
         import jax
         import numpy as np
 
@@ -165,7 +219,16 @@ class Yam:
         # so that compilation and prior episodes cannot affect comparisons.
         self.key, key = jax.random.split(self.key)
         noise = jax.random.normal(key, (1, 16, 32))
-        actions = self.policy.infer(obs, noise=noise)["actions"]
+        policy = self.policy
+        if trace is not None:
+            for name, image in zip(VIEWS, images, strict=True):
+                trace["raw_" + name] = _digest(image)
+            trace.update(raw_state=_digest(state), prompt=hashlib.sha256(prompt.encode("utf-8")).hexdigest())
+            policy = _traced_policy(policy, trace)
+        actions = policy.infer(obs, noise=noise)["actions"]
         if actions.shape != (16, 32) or not np.isfinite(actions).all():
             raise ValueError("Invalid YAM action chunk")
-        return np.ascontiguousarray(actions[:, :14], dtype=np.float32)
+        targets = np.ascontiguousarray(actions[:, :14], dtype=np.float32)
+        if trace is not None:
+            trace["targets"] = _digest(targets)
+        return targets

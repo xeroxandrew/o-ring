@@ -1,5 +1,45 @@
 # Results
 
+## First prediction across workers
+
+**Disabling GPU autotuning made the first 16 predicted actions identical across four A100 workers on both plates.** With the default settings the first difference appeared in the normalized actions returned by the sampler. The three raw views, joint state, prompt, processed inputs and noise matched. Switching from the original to the finer first timestep did not change a prediction within any worker.
+
+[Protocol](PLAN.md#first-prediction-repeatability) · [Run the comparison](docs/cloud.md#first-prediction-across-workers) · [Videos](#first-prediction-recordings) · [Original discrepancy](#refined-model-runs)
+
+### How much did the predictions change?
+
+These are maximum absolute differences across six worker pairs, both seeds and both simulation clocks. Joints are in radians. Aperture is on a 0–1 scale. The full prediction includes all 16 steps. C++ applied only the first.
+
+| Plate | GPU autotuning | First command, joints | First command, aperture | All 16, joints | All 16, aperture |
+|---|---|---:|---:|---:|---:|
+| A | Default | 0.001410 | 0.000484 | 0.004280 | 0.007811 |
+| A | Off | 0 | 0 | 0 | 0 |
+| B | Default | 0.001223 | 0.000514 | 0.008776 | 0.004896 |
+| B | Off | 0 | 0 | 0 | 0 |
+
+Three of six pairs matched exactly with default settings. Worker 2 differed from workers 1, 3 and 4. All six matched with autotuning off. The pairs share workers and are not independent trials.
+
+Changing the compiler setting also changed the prediction itself. On B the largest shift between the two settings on the same worker was 0.003669 rad for a joint in the first command and 0.014886 in aperture over the full prediction. Keep the setting fixed when comparing checkpoints.
+
+With autotuning off, each native first-command trace and stop matched across workers. At seed 0, both plates exceeded the 5 µm overlap limit on the original step. Refining the step let A finish the first command and stopped B on plate clearance at 17.144 ms. Seed 1 completed the first command on both clocks. These diagnostic prefixes add no extraction attempts.
+
+### Cost in inference time
+
+The median warm call rose from 118.7 to 187.7 ms with autotuning off. Of 32 calls per setting, 9 with the default and 32 with autotuning off took longer than the 133.3 ms covered by four actions. These are ordinary calls immediately after a traced call, excluding compilation and simulation. The simulator waits for inference.
+
+Use `--fixed-kernels` for repeatable comparisons on this setup. The two original benchmarks keep their defaults. This test covers reset on the pinned model and GPU type. The original recordings lack raw input digests, so we cannot identify the exact operation that produced the historical difference or establish repeatability over a full episode.
+
+### First prediction recordings
+
+Each worker ran both plates with the original and refined clocks at seeds 0 and 1. The movies hold each stop for one second. The first pair sent the traced prediction to C++. The confirmation pair sent the ordinary prediction through the shared YAM adapter after verifying exact agreement with the traced call. The default control reused the same input bytes in a separate process.
+
+| Worker | Video | Source |
+|---|---|---|
+| 1 | [A then B](https://github.com/xeroxandrew/o-ring/releases/download/station-predictions/hook-a-2c6bdc2a958e.mp4) | [0a8d4e4](https://github.com/xeroxandrew/o-ring/commit/0a8d4e4db83d58901528d3e8439b4958ba6c5ac9) |
+| 2 | [B then A](https://github.com/xeroxandrew/o-ring/releases/download/station-predictions/hook-b-cbc7acd7dd78.mp4) | [24737a6](https://github.com/xeroxandrew/o-ring/commit/24737a60cc19a6dddba1dffb9f5e9b7b31806c1b) |
+| 3 | [A then B](https://github.com/xeroxandrew/o-ring/releases/download/station-predictions/hook-a-0492e38f662f.mp4) | [ea0bc07](https://github.com/xeroxandrew/o-ring/commit/ea0bc07b1b967b6464e4a2287c4d22795af8330d) |
+| 4 | [B then A](https://github.com/xeroxandrew/o-ring/releases/download/station-predictions/hook-b-4e9df4982dd5.mp4) | [e8ad4d7](https://github.com/xeroxandrew/o-ring/commit/e8ad4d7d0e77b48d75273a572d00ead1d2b6bb3f) |
+
 ## First contact and camera calibration
 
 **The frozen checkpoint engaged the ring in 0 of 8 refined attempts.** None crossed the 5 µm overlap limit. At seed 0 the left tip made contact on both plates. A completed the first command. On B the clearance margin ran out before that command ended. The same decisions held at both mesh densities, both alignments and both finest steps.
@@ -80,7 +120,7 @@ The first A job timed out before reporting a result. The completed runs used the
 
 **Within each pair**, the states and targets agreed through four commands or the earlier stop. The target changed at the fifth command in all three pairs that reached it. Replaying the same action tape after reset reproduced every trace and outcome.
 
-**Across workers**, A repeated the original first targets. The seed 0 transition matched the CPU replay exactly. On B the starting joint values matched, but the first predicted targets differed from the original by up to 0.002401 rad and 0.000519 of normalized aperture. The saved previews cannot establish equality of the raw RGB inputs. The cause remains open.
+**Across workers**, A repeated the original first targets. The seed 0 transition matched the CPU replay exactly. On B the starting joint values matched, but the first predicted targets differed from the original by up to 0.002401 rad and 0.000519 of normalized aperture. The saved previews cannot establish equality of the raw RGB inputs. See the [separate worker comparison](#first-prediction-across-workers) for the first measured difference.
 
 Replaying the **new B target** on CPU at 0.390625 µs with 96 aligned nodes reproduced the complete first transition exactly. All eight fine-step cases stopped on plate clearance at 17.0219–17.0234 ms. The largest overlap was 2.542 µm. Both the original and the new B targets therefore give the same decision. Their stop times differ by about 0.154 ms.
 
