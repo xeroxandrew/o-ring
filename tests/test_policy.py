@@ -105,6 +105,8 @@ class PolicyTests(unittest.TestCase):
                    overage_checks_passed=True, approved_until_utc="2099-01-01T00:00:00+00:00")
         _, upper = launch.estimate(cfg, "pi05ring")
         self.assertEqual(upper, Decimal(69*1622+3))
+        self.assertEqual(launch.estimate(cfg, "pi05refined")[1], Decimal(73*2522+3))
+        self.assertEqual(launch.estimate(cfg), launch.estimate(cfg, "pi05refined"))
         cfg.update(allocation=130000, verified_credit=130000, lifetime_limit=130000,
                    workspace_limit=130000)
         ledger = [dict(event="reserve", experiment="pi05block", phase="policy", amount=120000)]

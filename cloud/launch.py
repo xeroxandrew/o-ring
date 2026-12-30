@@ -49,7 +49,7 @@ def amount(value):
 
 def estimate(cfg, experiment=None):
     if experiment is None and cfg.get("phase") == "policy":
-        experiment = INFERENCE[0]
+        experiment = "pi05refined"
     # A phase-wide estimate covers the widest sweep. Each reservation uses
     # the actual experiment's worker limits.
     phase_wide = experiment is None and cfg.get("phase") == "extraction"

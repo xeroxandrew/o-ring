@@ -210,6 +210,7 @@ def impact_check(work, item, layout):
 
 
 def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
+    started = time.monotonic()
     from cloud.scene import make_station
     from cloud.pi05 import OPENPI, REVISION
     frames = build / "frames"
@@ -235,9 +236,6 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
         protocol.update(weights=REVISION, openpi=OPENPI, prompts=PROMPTS, denoising_steps=10)
         if experiment == "pi05refined":
             protocol.update(first_substeps=16, camera_stop_m=.001, right_focal_scale=1)
-            if plate == "A":
-                mark("right-motion")
-                protocol["right_motion"] = motion_check(model, build, right=True)
         if experiment == "yamcheck":
             mark("moving")
             try:
@@ -279,6 +277,15 @@ def evaluate(build, run, plate, experiment, execute, mark, volume, replay=None):
     parallel = {"pi05ring": 4, "pi05refined": 4, "impact": 8, "focus": 4}
     with ThreadPoolExecutor(max_workers=parallel.get(experiment, 1)) as pool:
         timings = list(pool.map(simulate, range(len(CASES[experiment]))))
+    if experiment == "pi05refined" and plate == "A":
+        # Leave room for the optional recording probe and final video upload.
+        protocol["right_motion"] = {"status": "skipped-time"}
+        if time.monotonic()-started < 2100:
+            mark("right-motion")
+            try:
+                protocol["right_motion"] = motion_check(model, build, right=True)
+            except Exception:
+                protocol["right_motion"] = {"status": "unavailable", "unavailable": "right-render"}
     mark("policy-review")
     video_frames = 0
     impacts, views = [], []

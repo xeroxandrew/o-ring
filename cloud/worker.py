@@ -40,7 +40,7 @@ POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE
 
 
 def worker_cores(experiment):
-    if experiment == "impact":
+    if experiment in ("impact", "pi05refined"):
         return 8
     if experiment in POLICY:
         return 4
@@ -48,6 +48,8 @@ def worker_cores(experiment):
 
 
 def worker_timeout(experiment):
+    if experiment == "pi05refined":
+        return 2400
     if experiment in POLICY:
         return 1500 if experiment in INFERENCE else 600
     return 600 if experiment in DUAL_ARM else 300
