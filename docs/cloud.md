@@ -302,6 +302,21 @@ Each CPU worker builds the native programs, runs CTest, records six episodes and
 
 Read the [episode layout](data.md#scripted-episodes) before interpreting a result. `qualified` covers the high-rate script and its two failure controls. `replay_identical` covers the repeated native capture. Only `executable` counts successful 30 Hz deposits outside the controls. See [results](../STATUS.md#scripted-collection).
 
+### Guarded command replay
+
+Use the `collection` phase, the private [original episodes](../STATUS.md#scripted-collection) and a new release draft. Review and commit each new entry before running the other plate.
+
+```sh
+python -m cloud.launch run control --plate A --tool hook --fixed-kernels --replay-from hook-a-c2b1cf789949 --video-draft station-example
+python -m cloud.launch run control --plate B --tool hook --fixed-kernels --replay-from hook-b-7df1f699c01c --video-draft station-example
+```
+
+The launcher checks the source report against its private inventory. The CPU worker checks the report, dataset manifest, scene files, native transitions, calibration, evaluator traces and exact command bytes. It reuses the original six tapes. No new training rows or model calls are needed. The worker films only the nominal replay.
+
+Compare the four placements and two negative controls. Repeat nominal without rendering and require the same state, drive and score traces. Reproduce the original nominal stop before interpreting the comparison runs. Each 30 Hz boundary supplies an absolute target, with three more available for smoothing. Repeat the last target when the preview extends past the recording. Use `passed` to check the four deposits and both controls. The original pretrained benchmark keeps its hold controller.
+
+See [results](../STATUS.md#guarded-command-replay) and [the private trace format](../ARTIFACTS.md).
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.

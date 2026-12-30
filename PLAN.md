@@ -289,7 +289,7 @@ Require identical inputs for both configurations and exact repeats with autotuni
 
 ## Train and compare
 
-First check [scripted episodes](docs/data.md#scripted-episodes) against the 30 Hz controller. Require a complete replay with the same start, clear groove, stable deposit and withdrawn tools before counting a scripted success as an executable demonstration. Keep failed approaches and negative controls separate.
+First check [scripted episodes](docs/data.md#scripted-episodes) with [guarded replay at 30 Hz](STATUS.md#guarded-command-replay). Record the controller and its command preview with each verdict. Require a complete replay with the same start, clear groove, stable deposit and withdrawn tools before counting a scripted success as an executable demonstration. Keep failed approaches and negative controls separate.
 
 Use the [data source and architecture plan](docs/data.md) to choose public demonstrations. Keep the checkpoint's training and selection sessions out of the independent benchmark. Vary public data separately from the architecture, and report outcomes for the task-only comparison first.
 

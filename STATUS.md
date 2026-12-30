@@ -1,8 +1,51 @@
 # Results
 
+## Guarded command replay
+
+**The same 30 Hz commands now deposit the ring in all eight placements.** On each plate the nominal repeat without rendering matched the filmed states, drive measurements and verdict exactly. Keeping the clips closed left the ring held. Skipping withdrawal left the tools over the ring. Both controls reached the tray on both plates and all four were rejected.
+
+| Placement | A margin (µm) | B margin (µm) | A overlap (µm) | B overlap (µm) |
+|---|---:|---:|---:|---:|
+| `nominal` | 51.049 | 51.081 | 2.859 | 2.509 |
+| `limit` | 51.048 | 51.046 | 1.999 | 1.785 |
+| `edge` | 0.999 | 0.968 | 2.703 | 2.695 |
+| `inward` | 27.388 | 27.379 | 3.283 | 2.701 |
+
+Margin is the smallest tool clearance after the blade deflection allowance. Overlap is the largest contact penetration. The outward case on B passed with **0.968 µm** to spare. All eight finished 141 intervals in 4.7 s with zero occupied groove probes out of 128, no range clamp, overlap below 5 µm and at least 25.97 mm between camera housings. The guard requires more than 1 mm between housings. Each replay used 96 nodes, a 0.390625 µs first interval step and 6.25 µs steps thereafter.
+
+### What changed during approach
+
+| Nominal replay | Plate A | Plate B | A tip error (µm) | B tip error (µm) |
+|---|---|---|---:|---:|
+| Hold | plate clearance at 262.85 ms | rigid contact at 147.11 ms | 811.07 | 532.32 |
+| Advance one frame | plate clearance at 229.51 ms | rigid contact at 113.78 ms | 676.05 | 395.96 |
+| Cubic only | plate clearance at 245.99 ms | rigid contact at 129.89 ms | 770.30 | 381.94 |
+| Compensate, softer left arm | plate clearance at 547.89 ms | plate clearance at 547.91 ms | 6.37 | 6.42 |
+| Cubic to first hold, then quintic | Deposited | Deposited | 3.30 | 3.32 |
+
+Tip error is the largest distance from the script at either tip over the first ten observation times or until the first stop, whichever came first. Over those samples the largest arm servo input difference fell from 3.778 to 0.554 mrad on A and from 3.779 to 0.554 mrad on B. The hold comparison reproduced the [original nominal stops](#first-stop-during-replay) exactly.
+
+Moving the target forward one frame and interpolating the joint angles both failed on their own. On A, drive compensation with softer left-arm feedback carried the nominal approach through engagement but lost clearance during lift. Firmer feedback on both arms fixed nominal and shallow insertion. The outward case still lost clearance at 514.68 ms and the inward case touched the ring again after release. Smoothing from reset fixed the inward case but drove the outer blade into the rim at 76.44 ms on the outward case.
+
+The final [C++ controller](src/simulation/policy.cpp) keeps cubic tracking through approach, compensates inertia and dry friction, and starts smoothing at the first stationary span. All twelve command sequences met that condition at frame 12 (400 ms). The change uses up to three future targets and no future observations. Collection now checks replay with this controller. The [pretrained baseline](#first-prediction-across-workers) still uses the original drive.
+
+### Replay recordings
+
+| Plate | Tracking | Deposits | Source | Nominal replay |
+|---|---|---|---|---|
+| A | soft | 0/4 | [b95a77a](https://github.com/xeroxandrew/o-ring/commit/b95a77a8bdb98649066338bd9309960e7f246233) | [hook-a-d78606104df9](https://github.com/xeroxandrew/o-ring/releases/download/station-tracking/hook-a-d78606104df9.mp4) |
+| A | firm | 2/4 | [8a39814](https://github.com/xeroxandrew/o-ring/commit/8a3981436635f95b195283e65a21c9ace59ff0e9) | [hook-a-9cdb372e85b0](https://github.com/xeroxandrew/o-ring/releases/download/station-tracking/hook-a-9cdb372e85b0.mp4) |
+| A | blend | 3/4 | [ba8c515](https://github.com/xeroxandrew/o-ring/commit/ba8c5150c2fbbb74eacd7b3e0bedc7075a03b1e3) | [hook-a-221eba409b01](https://github.com/xeroxandrew/o-ring/releases/download/station-tracking/hook-a-221eba409b01.mp4) |
+| A | primed | 4/4 | [580f5e5](https://github.com/xeroxandrew/o-ring/commit/580f5e581f3e0de4ff60d9c5b20ec15c65898e95) | [hook-a-9b9c61c29cf5](https://github.com/xeroxandrew/o-ring/releases/download/station-tracking/hook-a-9b9c61c29cf5.mp4) |
+| B | primed | 4/4 | [c4bb9e3](https://github.com/xeroxandrew/o-ring/commit/c4bb9e32e3f255dacc99dcd202d4c98d319ba7ae) | [hook-b-cd0841b9f82b](https://github.com/xeroxandrew/o-ring/releases/download/station-tracking/hook-b-cd0841b9f82b.mp4) |
+
+The videos show nominal runs only. The final A and B workers used identical simulation and controller sources and fixed kernels. These are development cases. The original [private episodes](docs/data.md#scripted-episodes) and their verdicts are unchanged. Check the narrow outward margin under fresh placements and timestep refinement before scaling.
+
+[Reproduce](docs/cloud.md#guarded-command-replay) · [GitHub recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-tracking)
+
 ## Scripted collection
 
-**All eight scripted deposits succeeded. Replaying their recorded joint targets at 30 Hz completed none.** All eight stopped before pad loading with 128 of 128 groove probes still occupied. Keep these episodes in the development set.
+**All eight scripted deposits succeeded. The original hold controller completed none at 30 Hz.** All eight stopped before pad loading with 128 of 128 groove probes still occupied. The [subsequent controller tests](#guarded-command-replay) use the same development episodes.
 
 | Plate | Script | 30 Hz deposit replays | Source | Recording |
 |---|---|---|---|---|
