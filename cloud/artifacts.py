@@ -145,13 +145,25 @@ _PEELTIME = {
     "name": "YAM peel timestep refinement",
     "description": "Compare the coordinated peel at finer timesteps.",
 }
+_PEELDROP = {
+    **_LINKED,
+    "version": "3",
+    "name": "YAM peel slip and drop",
+    "description": "Trace the four pad loads and the ring as it drops back to the plate.",
+}
+_PEELPAD = {
+    **_LINKED,
+    "name": "YAM peel pad response",
+    "description": "Compare pad response and frictional impedance during the coordinated peel.",
+}
 _RECORDINGS = {"contact": _CONTACT, "flank": _FLANK, "lift": _LIFT, "replay": _REPLAY,
                "seat": _SEAT, "clasp": _CLASP, "bend": _BEND,
                "tolerance": _TOLERANCE, "margin": _MARGIN,
                "depth": _DEPTH, "refine": _REFINE, "damping": _DAMPING, "threshold": _THRESHOLD,
                "capture": _CAPTURE, "handoff": _HANDOFF, "timing": _TIMING,
                "finest": _FINEST, "slipout": _SLIPOUT,
-               "peel": _PEEL, "peelmesh": _PEELMESH, "peeltime": _PEELTIME}
+               "peel": _PEEL, "peelmesh": _PEELMESH, "peeltime": _PEELTIME,
+               "peeldrop": _PEELDROP, "peelpad": _PEELPAD}
 MEMBERS = sorted(_STATION_FILES | _CONTACT_FILES | {"views.mp4", "release.csv"})
 
 

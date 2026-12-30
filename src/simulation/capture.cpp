@@ -113,6 +113,8 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
   Deflection dl,dr;
   Transfer transfer{{s.run}};
   peel::Hold hold;
+  peel::Loss loss;
+  const int floor=mj_name2id(m,mjOBJ_GEOM,"groove_floor");
   const bool peeling=s.run.peel();
   auto& r=transfer.r;
   std::ostringstream trace,release;
@@ -125,7 +127,8 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
   const bool closeup=s.run.experiment=="slipout";
   const int stride=ticks(peeling?peel::interval:trace_step),steps=ticks(peeling?peel::finish:end);
   const int start=ticks(.85),stop=ticks(.94);
-  if (s.run.release_trace())
+  if (peeling && s.run.release_trace()) release<<std::setprecision(10)<<peel::drop_header;
+  else if (s.run.release_trace())
     release<<std::setprecision(10)<<"case,time_s,outer_m_s,inner_m_s,outer_m,inner_m,outer_n,inner_n\n";
   for (int k=0;k<=steps;++k) {
     const double t=k*dt;
@@ -138,6 +141,8 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
     right.blades.sample(m,d,dr,false);
     left.pads.prepare(d);
     right.pads.prepare(d);
+    if (peeling) loss.impedance=std::max({loss.impedance,left.pads.max_impedance(),
+                                          right.pads.max_impedance()});
     // Contact positions and forces belong to the start of this step.
     // Read both slider velocities before step2 advances the state.
     const double outer=d->qvel[m->jnt_dofadr[right.joint[0]]];
@@ -168,6 +173,8 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
       const double left_arc=(s.run.half()?(p[2]+p[-1])*.5:p[2])-s.center;
       const auto progress=peel::measure(d->flexvert_xpos,s.run.nodes);
       hold.sample(t,progress,l,v,left_arc-z,local-rz);
+      loss.sample(t,l,v,left_arc-z,local-rz,peel::floor_depth(d,floor),progress.gap,
+                  s.run.release_trace()?&release:nullptr);
       if (record && k%stride==0)
         trace<<t<<','<<l.tip<<','<<l.heel<<','<<v.tip<<','<<v.heel<<','<<z<<','<<rz
              <<','<<left_arc<<','<<local<<','<<l.vertical<<','<<v.vertical<<','<<l.overlap
@@ -199,7 +206,7 @@ Sample simulate(const mjModel* m,mjData* d,Clip& left,Clip& right,const Script& 
   r.pair=a.pair;
   r.bend=std::max(dl.maximum(),dr.maximum());
   transfer.finish();
-  return {peeling?hold.row(r):r.row(),trace.str(),release.str()};
+  return {peeling?hold.row(r,loss):r.row(),trace.str(),release.str()};
 }
 
 using Key=std::tuple<std::string,int,double>;
@@ -380,9 +387,17 @@ int main(int argc,char** argv) try {
   if (c.peel()) {
     if (m->opt.cone!=mjCONE_ELLIPTIC) throw std::runtime_error("Expected elliptic friction");
     m->opt.impratio=c.impedance_ratio();
+    // Isolate the landing surface. Keep both groove walls, the ring and
+    // the pads identical in each matched timestep comparison.
+    if (c.floor_tau_us()!=300) {
+      const double tau=c.floor_tau_us()*1e-6;
+      if (tau<2*c.dt) throw std::runtime_error("Underresolved floor response");
+      m->geom_priority[floor]=1;
+      m->geom_solref[mjNREF*floor]=tau;
+    }
   }
-  Clip left(m,false,false,"left_"),
-       right(m,true,c.smooth(),"right_",c.peel()?oring::patch::Response{}:c.response(),c.peel());
+  Clip left(m,false,false,"left_",c.peel()?c.response():oring::patch::Response{}),
+       right(m,true,c.smooth(),"right_",c.response(),c.peel());
   std::unique_ptr<mjData,decltype(&mj_deleteData)> d(mj_makeData(m),mj_deleteData);
   if (!d) throw std::runtime_error("Missing state");
   const bool record=argc==8;

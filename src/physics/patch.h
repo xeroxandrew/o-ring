@@ -80,7 +80,9 @@ inline void test_response() {
   struct Case { Response response; double force,damper; };
   constexpr Case cases[]={
     {{},.008,2.4},{{8000,.00015},.016,2.4},{{12000,.0001},.024,2.4},
-    {{4000,.00015},.008,1.2},{{8000,.0003},.016,4.8}
+    {{4000,.00015},.008,1.2},{{8000,.0003},.016,4.8},
+    {{16000,.0003},.032,9.6},{{16000,.000075},.032,2.4},
+    {{4000,.0012},.008,9.6},{{40000,.0003},.08,24}
   };
   auto check=[](double x,double expected) {
     if (!(std::abs(x-expected)<1e-12)) throw std::runtime_error("Incorrect pad response");

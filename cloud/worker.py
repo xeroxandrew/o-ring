@@ -178,7 +178,10 @@ def make_job(volume_name: str, experiment: str):
                     traces = []
                     for i, (_, _, mode) in enumerate(cases):
                         src = (run if i == 0 else build / f"case-{i}") / "release.csv"
-                        if experiment != "slipout" and mode not in ("open", "smooth", "supported"):
+                        # Only the filmed unit-ratio run records the peel drop.
+                        expected = (experiment == "peeldrop" and i == 0 if peel else
+                                    experiment == "slipout" or mode in ("open", "smooth", "supported"))
+                        if not expected:
                             if src.exists():
                                 raise ValueError("Unexpected release trace")
                             continue
@@ -186,6 +189,11 @@ def make_job(volume_name: str, experiment: str):
                         if (not labels.strip() or not rows.strip() or not rows.endswith(b"\n")
                                 or (header is not None and labels != header)):
                             raise ValueError("Invalid release trace")
+                        if peel:
+                            if (not labels.startswith(b"case,time_s,") or rows.count(b"\n") != 20_001
+                                    or any(not row.startswith(b"unit,") for row in rows.splitlines())):
+                                raise ValueError("Invalid peel drop trace")
+                            continue  # Already in the run directory.
                         header = labels
                         traces.append(rows)
                     if traces:
@@ -240,7 +248,7 @@ def make_job(volume_name: str, experiment: str):
                         stage = "validation"
                         with (run / "validation.csv").open("ab") as stream:
                             stream.writelines(rows)
-                        if capture and not peel:
+                        if capture:
                             stage = "release"
                             merge_release()
                     else:

@@ -13,7 +13,12 @@ constexpr auto header="plate,tool,experiment,case,nodes,dt_s,shallow_um,radial_u
     "picker_hold_m,picker_slip_m,shared_ms,peak_fraction,held_fraction,clear_ms,gap_m,"
     "left_slip_m,right_slip_m,left_up_n,right_up_n,left_gap_m,right_gap_m,overlap_m,"
     "tracking_m,strain,bend_m,peak_ms,peak_surface,plate_steps,rigid_pair,faults,valid,"
-    "retained,cleared,outcome";
+    "retained,cleared,outcome,ratio,pad_n_m,pad_tau_us,floor_tau_us,first_pad,first_loss_ms,"
+    "unload_ms,impact_ms,left_drift_m,right_drift_m,pre_loss_m,pre_impact_m,floor_peak_m,"
+    "max_impedance";
+constexpr auto drop_header="case,time_s,left_outer_n,left_inner_n,right_outer_n,right_inner_n,"
+    "left_outer_m,left_inner_m,right_outer_m,right_inner_m,left_drift_m,right_drift_m,"
+    "overlap_m,floor_m,gap_m\n";
 constexpr auto trace_header="time_s,left_outer_n,left_inner_n,right_outer_n,right_inner_n,"
     "left_tip_m,right_tip_m,left_arc_m,right_arc_m,left_up_n,right_up_n,overlap_m,"
     "clear_fraction,gap_m,left_slip_m,right_slip_m\n";
@@ -38,6 +43,53 @@ inline Arc measure(const mjtNum* vertex,int n) {
   a.fraction/=n;
   return a;
 }
+
+inline double floor_depth(const mjData* d,int floor) {
+  double depth=0;
+  for (int i=0;i<d->ncon;++i) {
+    const auto& c=d->contact[i];
+    if (c.efc_address>=0 && ((c.flex[0]==0 && c.geom[1]==floor) ||
+                             (c.flex[1]==0 && c.geom[0]==floor)))
+      depth=std::max(depth,-c.dist);
+  }
+  return depth;
+}
+
+// First unloaded pad, complete release and landing can be three distinct
+// events. Track the material under each clip, relative to its moving wrist.
+struct Loss {
+  std::string pad="none";
+  double first=-1,unload=-1,impact=-1,left=0,right=0;
+  double before=0,flight=0,floor_peak=0,impedance=0;
+  double l0=0,r0=0;
+
+  void sample(double t,const Load& l,const Load& r,double lp,double rp,double floor,
+              double gap,std::ostream* trace) {
+    if (std::abs(t-.85)<1e-9) { l0=lp; r0=rp; }
+    if (t>=.85-1e-9) {
+      const double a=l0-lp,b=r0-rp;
+      if (first<0) {
+        if (l.tip<=loaded) pad="left_outer";
+        else if (l.heel<=loaded) pad="left_inner";
+        else if (r.tip<=loaded) pad="right_outer";
+        else if (r.heel<=loaded) pad="right_inner";
+        if (pad!="none") first=t*1000;
+        else { left=std::max(left,a); right=std::max(right,b); }
+      }
+      if (unload<0 && std::max({l.tip,l.heel,r.tip,r.heel})<=loaded) unload=t*1000;
+      if (first>=0 && floor>0) {
+        if (impact<0) impact=t*1000;
+        floor_peak=std::max(floor_peak,floor);
+      }
+      if (trace)
+        *trace<<"unit,"<<t<<','<<l.tip<<','<<l.heel<<','<<r.tip<<','<<r.heel<<','
+              <<l.tip_overlap<<','<<l.heel_overlap<<','<<r.tip_overlap<<','<<r.heel_overlap
+              <<','<<a<<','<<b<<','<<l.overlap<<','<<floor<<','<<gap<<'\n';
+    }
+    if (first<0) before=std::max(before,l.overlap);
+    if (impact<0) flight=std::max(flight,l.overlap);
+  }
+};
 
 struct Hold {
   double peak=0,fraction=1,clear=-1,gap=1;
@@ -78,7 +130,7 @@ struct Hold {
     return peak>0?"partial":"seated";
   }
 
-  std::string row(const Result& r) {
+  std::string row(const Result& r,const Loss& loss) {
     const auto& c=r.run;
     if (samples!=1+std::lround(.1/c.dt)) throw std::runtime_error("Incomplete peel hold");
     left/=samples;
@@ -90,7 +142,10 @@ struct Hold {
      <<ls<<','<<rs<<','<<left<<','<<right<<','<<r.left_gap<<','<<r.right_gap<<','
      <<r.overlap<<','<<r.tracking<<','<<r.strain<<','<<r.bend<<','<<r.peak_ms<<','
      <<r.surface<<','<<r.strikes<<','<<r.pair<<','<<r.faults<<','<<(!r.faults)<<','
-     <<retained(r)<<','<<cleared(r)<<','<<outcome(r)<<'\n';
+     <<retained(r)<<','<<cleared(r)<<','<<outcome(r)<<','<<c.impedance_ratio()<<','
+     <<c.pad_stiffness()<<','<<c.pad_tau_us()<<','<<c.floor_tau_us()<<','<<loss.pad<<','
+     <<loss.first<<','<<loss.unload<<','<<loss.impact<<','<<loss.left<<','<<loss.right<<','
+     <<loss.before<<','<<loss.flight<<','<<loss.floor_peak<<','<<loss.impedance<<'\n';
     return o.str();
   }
 };
@@ -98,13 +153,23 @@ struct Hold {
 using Key=std::tuple<std::string,int,double>;
 inline std::set<Key> cases(const std::string& experiment) {
   std::set<Key> keys;
+  if (experiment=="peeldrop") {
+    keys.emplace("unit",96,report_step);
+    for (auto s:{"unit","floor"}) for (double dt:{12.5e-6,6.25e-6}) keys.emplace(s,96,dt);
+    return keys;
+  }
+  if (experiment=="peelpad") {
+    for (auto s:{"nominal","legacy","soft","medium","hard","damped","fastpad","five","ten","twenty"})
+      keys.emplace(s,96,report_step);
+    return keys;
+  }
   for (auto s:{"nominal","limit","edge"}) {
     keys.emplace(s,96,report_step);
     if (experiment=="peelmesh") keys.emplace(s,192,report_step);
     if (experiment=="peeltime") for (double dt:{12.5e-6,6.25e-6}) keys.emplace(s,96,dt);
   }
   if (experiment=="peel") {
-    for (auto s:{"still","short","mid","inward","unit","ten","twenty"})
+    for (auto s:{"still","short","mid","inward","five","ten","twenty"})
       keys.emplace(s,96,report_step);
   } else if (experiment=="peelmesh") {
     for (auto s:{"half","limit_half","edge_half"}) keys.emplace(s,96,report_step);
@@ -143,17 +208,28 @@ inline void review(std::istream& in,const std::filesystem::path& dir) {
     auto& [r,h,good]=row;
     auto& c=r.run;
     int shallow,radial,valid,retained;
+    int ratio,stiffness,tau,floor_tau;
+    Loss loss;
     std::string tool,outcome,extra;
     double stroke;
     if (!(is>>c.plate>>tool>>c.experiment>>c.mode>>c.nodes>>c.dt>>shallow>>radial>>stroke
         >>r.picker_hold>>r.picker_slip>>r.shared>>h.peak>>h.fraction>>h.clear>>h.gap>>h.ls
         >>h.rs>>h.left>>h.right>>r.left_gap>>r.right_gap>>r.overlap>>r.tracking>>r.strain
         >>r.bend>>r.peak_ms>>r.surface>>r.strikes>>r.pair>>r.faults>>valid>>retained>>good
-        >>outcome) || is>>extra || tool!="hook" || (c.plate!="A" && c.plate!="B") ||
+        >>outcome>>ratio>>stiffness>>tau>>floor_tau>>loss.pad>>loss.first>>loss.unload
+        >>loss.impact>>loss.left>>loss.right>>loss.before>>loss.flight>>loss.floor_peak
+        >>loss.impedance) || is>>extra || tool!="hook" || (c.plate!="A" && c.plate!="B") ||
+        ratio!=c.impedance_ratio() || stiffness!=c.pad_stiffness() || tau!=c.pad_tau_us() ||
+        floor_tau!=c.floor_tau_us() || (loss.first<0)!=(loss.pad=="none") ||
+        (loss.first>=0 && (loss.first<850-1e-8 || loss.first>1350+1e-8)) ||
+        (loss.unload>=0 && (loss.first<0 || loss.unload<loss.first)) ||
+        (loss.impact>=0 && (loss.first<0 || loss.impact<loss.first)) ||
+        loss.before>loss.flight || loss.flight>r.overlap || loss.floor_peak>r.overlap ||
+        (loss.impact<0)!=(loss.floor_peak==0) || (r.overlap>=5e-6 && !(r.faults&16)) ||
         shallow!=c.shallow() || radial!=c.radial() || stroke!=c.stroke() || valid!=!r.faults ||
         h.fraction<0 || h.peak<h.fraction || h.peak>1 || retained>1 || retained<0)
       throw std::runtime_error("Bad peel row");
-    h.continuous=outcome!="dropped";
+    h.continuous=loss.first<0;
     if (retained!=h.retained(r) || good!=h.cleared(r) || outcome!=h.outcome(r))
       throw std::runtime_error("Inconsistent peel result");
     if (trials.empty()) {
@@ -163,8 +239,11 @@ inline void review(std::istream& in,const std::filesystem::path& dir) {
       throw std::runtime_error("Mixed peel trials");
     if (!pending.erase({c.mode,c.nodes,c.dt})) throw std::runtime_error("Unexpected peel case");
     passed&=valid;
-    if (c.mode=="still") qualified&=!good && h.peak==0;
-    else if (c.mode!="short" && c.mode!="mid" && c.impedance_ratio()==5) qualified&=good;
+    // Screen the legacy drop and single-factor probes separately. Neither
+    // experiment is a qualification of the operational stroke.
+    if (c.experiment=="peeldrop" || c.experiment=="peelpad") qualified=false;
+    else if (c.mode=="still") qualified&=!good && h.peak==0;
+    else if (c.mode!="short" && c.mode!="mid") qualified&=good;
     trials.push_back(row);
   }
   if (trials.empty() || !pending.empty()) throw std::runtime_error("Missing peel trials");
@@ -173,6 +252,7 @@ inline void review(std::istream& in,const std::filesystem::path& dir) {
   double worst=0;
   for (const auto& row:trials) {
     const auto& c=row.r.run;
+    if (run.experiment=="peeldrop" || run.experiment=="peelpad") continue;
     if (c.nodes==96 && !c.half() && c.dt==report_step) continue;
     const auto mode=c.mode=="half"?"nominal":c.mode.substr(0,c.mode.find("_half"));
     auto compare=[&](double step){
@@ -193,7 +273,7 @@ inline void review(std::istream& in,const std::filesystem::path& dir) {
      <<mj_versionString()<<"\",\"replay_identical\":true,\"passed\":"<<passed
      <<",\"qualified\":"<<(passed && qualified && worst<.1)<<",\"outcome\":\""
      <<first.h.outcome(first.r)<<"\",\"max_change\":";
-  if (run.experiment!="peel" && std::isfinite(worst)) out<<worst;
+  if ((run.experiment=="peelmesh" || run.experiment=="peeltime") && std::isfinite(worst)) out<<worst;
   else out<<"null";
   out<<",\"baseline_change\":null}\n";
   out.close();
@@ -202,7 +282,8 @@ inline void review(std::istream& in,const std::filesystem::path& dir) {
 inline void test() {
   const Trial c{"A","peel","nominal",96,report_step};
   const Script path{c,0};
-  if (cases("peel").size()!=10 || cases("peelmesh").size()!=9 || cases("peeltime").size()!=9 ||
+  if (cases("peeldrop").size()!=5 || cases("peelpad").size()!=10 || c.impedance_ratio()!=1 ||
+      cases("peel").size()!=10 || cases("peelmesh").size()!=9 || cases("peeltime").size()!=9 ||
       path.opening(hold,false)!=0 || path.opening(hold,true)!=0 ||
       std::abs(path.picker(hold)[2]-path.picker(.45)[2]-c.stroke())>1e-12 ||
       std::abs(path.receiver(.45)[2]+.00018)>1e-12 ||
@@ -217,6 +298,18 @@ inline void test() {
   Result r{c};
   r.shared=12;
   const Load grip{.003,.003,0,.0049};
+  Loss loss;
+  Load pair=grip;
+  pair.overlap=2e-6;
+  loss.sample(.85,pair,grip,.001,0,0,0,nullptr);
+  loss.sample(.96,pair,grip,.0008,0,0,0,nullptr);
+  loss.sample(1,pair,Load{.003,0},0,0,0,0,nullptr);
+  loss.sample(1.1,Load{},Load{},0,0,0,0,nullptr);
+  pair.overlap=40e-6;
+  loss.sample(1.2,pair,grip,0,0,40e-6,0,nullptr);
+  if (loss.pad!="right_inner" || loss.first!=1000 || loss.unload!=1100 || loss.impact!=1200 ||
+      std::abs(loss.left-.0002)>1e-12 || loss.before!=2e-6 || loss.flight!=2e-6 ||
+      loss.floor_peak!=40e-6) throw std::runtime_error("Incorrect release sequence");
   for (int fault=0;fault<6;++fault) {
     Hold h;
     for (int i=0;i<=5000;++i) {

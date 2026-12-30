@@ -15,15 +15,17 @@ struct Trial {
   int nodes;
   double dt;
   bool peel() const {
-    return experiment=="peel" || experiment=="peelmesh" || experiment=="peeltime";
+    return experiment=="peel" || experiment=="peelmesh" || experiment=="peeltime" ||
+           experiment=="peeldrop" || experiment=="peelpad";
   }
   double stroke() const {
     if (!peel() || mode=="still") return 0;
     return mode=="short"?.00225:mode=="mid"?.00325:.006;
   }
   double impedance_ratio() const {
-    return mode=="unit"?1:mode=="ten"?10:mode=="twenty"?20:5;
+    return mode=="five"?5:mode=="ten"?10:mode=="twenty"?20:1;
   }
+  int floor_tau_us() const { return experiment=="peeldrop" && mode=="floor"?26:300; }
   bool half() const { return mode=="half" || mode.ends_with("_half"); }
   int shallow() const {
     return mode=="limit" || mode=="limit_half" || radial()!=0 ? 35 : 0;
@@ -38,18 +40,26 @@ struct Trial {
   }
   bool smooth() const { return mode=="smooth" || probe(); }
   bool impact() const { return smooth() || mode=="open" || mode=="supported"; }
-  bool release_trace() const { return experiment=="slipout" || impact(); }
+  bool release_trace() const {
+    return experiment=="slipout" || impact() || (experiment=="peeldrop" && film());
+  }
   bool film() const {
+    if (experiment=="peeldrop") return mode=="unit" && nodes==96 && dt==report_step;
     return nodes==96 && (experiment=="slipout" ? mode=="smooth" && dt==12.5e-6 :
                                                 mode=="nominal" && dt==report_step);
   }
   // Change normal compliance while keeping K * tau fixed in the
   // production pair. The two one-factor trials separate these effects.
   int pad_stiffness() const {
+    if (peel()) {
+      if (experiment=="peeldrop" || mode=="legacy" || mode=="damped") return 4000;
+      return mode=="soft"?8000:mode=="medium"?12000:mode=="hard"?40000:16000;
+    }
     if (mode=="legacy" || mode=="slow" || mode=="quick" || mode=="fast") return 4000;
     return mode=="firm"?12000:8000;
   }
   int pad_tau_us() const {
+    if (peel()) return mode=="fastpad"?75:mode=="damped"?1200:300;
     if (mode=="legacy" || mode=="slow" || mode=="quick" || mode=="stiff") return 300;
     return mode=="firm"?100:150;
   }

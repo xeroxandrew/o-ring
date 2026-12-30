@@ -156,7 +156,13 @@ class LaunchTests(unittest.TestCase):
         poses = ("nominal", "limit", "edge")
         self.assertEqual(extraction_cases("peel", "hook"),
                          [(96, 25, mode) for mode in (*poses, "still", "short", "mid", "inward",
-                                                      "unit", "ten", "twenty")])
+                                                      "five", "ten", "twenty")])
+        self.assertEqual(extraction_cases("peeldrop", "hook"),
+                         [(96, 25, "unit"), (96, 12.5, "unit"), (96, 6.25, "unit"),
+                          (96, 12.5, "floor"), (96, 6.25, "floor")])
+        self.assertEqual(extraction_cases("peelpad", "hook"),
+                         [(96, 25, mode) for mode in ("nominal", "legacy", "soft", "medium", "hard",
+                                                      "damped", "fastpad", "five", "ten", "twenty")])
         self.assertEqual(extraction_cases("peelmesh", "hook"),
                          [(n, 25, mode) for mode in poses for n in (96, 192)]
                          + [(96, 25, mode) for mode in ("half", "limit_half", "edge_half")])
@@ -197,6 +203,12 @@ class LaunchTests(unittest.TestCase):
                     self.assertEqual(csv.read_bytes(), b"")
                     other.set()
                 csv.write_text(f"{i}\n")
+                if experiment == "peeldrop" and (i == 0 or (i == 1 and fail == "extra")):
+                    if fail != "missing":
+                        header = "bad" if fail == "header" else "case,time_s,gap_m"
+                        mode = "floor" if fail == "wrong" else "unit"
+                        rows = drop_rows.partition("\n")[2] if fail == "short" else drop_rows
+                        (args[2] / "release.csv").write_text(f"{header}\n" + rows.replace("unit", mode))
                 if i in traces:
                     if fail == "missing" and i == traces[-1]:
                         return Mock(stdout=b"log")
@@ -205,15 +217,21 @@ class LaunchTests(unittest.TestCase):
             return Mock(stdout=b"log")
 
         with patch.dict("sys.modules", {"modal": self.mock_modal()}), patch("subprocess.run", side_effect=command):
+            drop_rows = "".join(f"unit,{t/1e6},0\n" for t in range(850000, 1350001, 25))
             for experiment in DUAL_ARM:
                 _, run = make_job("example", experiment)
                 cases = extraction_cases(experiment, "hook")
                 traces = {"capture": range(6, 9), "handoff": range(9, 12), "slipout": range(11)}.get(experiment, ())
-                for fail in (None, "replay", "missing", "header") if traces else (None, "replay"):
+                failures = [None, "replay"]
+                if traces or experiment == "peeldrop":
+                    failures.extend(("missing", "header"))
+                if experiment == "peeldrop":
+                    failures.extend(("extra", "wrong", "short"))
+                for fail in failures:
                     with self.subTest(experiment=experiment, failure=fail):
                         other, reviewed, merged = Event(), [], []
                         station.reset_mock()
-                        result = run(artifacts.new_id(), "a"*40, "B", "hook", "station-unit")
+                        result = run(artifacts.new_id(), "a"*40, "B", "hook", "station-grip")
                         n, dt, mode = cases[0]
                         if fail == "replay":
                             self.assertEqual(result["failure"], f"{experiment}-{mode}-{n}-{dt}")
@@ -227,8 +245,11 @@ class LaunchTests(unittest.TestCase):
                                                                    flexible=True, capture=True,
                                                                    opposed=experiment.startswith("peel")))
                         self.assertEqual(reviewed, [] if fail else list(map(str, range(len(cases)))))
-                        rows = [f"{i},{t}" for i in traces for t in (0.85, 0.94)]
-                        self.assertEqual(merged, ["case,time_s", *rows] if traces and not fail else [])
+                        if experiment == "peeldrop" and not fail:
+                            self.assertEqual(merged, ["case,time_s,gap_m", *drop_rows.splitlines()])
+                        else:
+                            rows = [f"{i},{t}" for i in traces for t in (0.85, 0.94)]
+                            self.assertEqual(merged, ["case,time_s", *rows] if traces and not fail else [])
 
     @patch("cloud.launch.draft_id")
     def test_extraction_requires_separate_allocation_and_supported_geometry(self, draft):
@@ -277,7 +298,7 @@ class LaunchTests(unittest.TestCase):
                     path.mkdir()
                     for name in artifacts._STATION_FILES:
                         (path / name).write_bytes(b"test")
-                    if experiment in ("capture", "handoff", "slipout"):
+                    if experiment in ("capture", "handoff", "slipout", "peeldrop"):
                         (path / "release.csv").write_bytes(b"test")
                     movie = path / "views.mp4"
                     movie.write_bytes(b"test")

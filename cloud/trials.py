@@ -2,7 +2,7 @@
 
 SHALLOW = ("depth", "refine", "damping", "threshold")
 CAPTURE = ("capture", "handoff", "timing", "finest", "slipout")
-PEEL = ("peel", "peelmesh", "peeltime")
+PEEL = ("peel", "peelmesh", "peeltime", "peeldrop", "peelpad")
 DUAL_ARM = CAPTURE + PEEL
 
 
@@ -33,7 +33,13 @@ def extraction_cases(experiment, tool):
                 + [(96, 12.5, name) for name in ("open", "smooth", "supported", "nominal")])
     if experiment == "peel":
         return [(96, 25, name) for name in (*poses, "still", "short", "mid", "inward",
-                                            "unit", "ten", "twenty")]
+                                            "five", "ten", "twenty")]
+    if experiment == "peeldrop":
+        return ([(96, step, "unit") for step in (25, 12.5, 6.25)]
+                + [(96, step, "floor") for step in (12.5, 6.25)])
+    if experiment == "peelpad":
+        return [(96, 25, name) for name in ("nominal", "legacy", "soft", "medium", "hard",
+                                            "damped", "fastpad", "five", "ten", "twenty")]
     if experiment in ("handoff", "peelmesh"):
         mesh = [(n, 25, name) for name in poses for n in (96, 192)]
         mesh.extend((96, 25, name) for name in ("half", "limit_half", "edge_half"))

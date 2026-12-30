@@ -92,7 +92,7 @@ class ArtifactTests(unittest.TestCase):
                 for filename in artifacts._STATION_FILES:
                     (run / filename).write_bytes(b"test")
                 trace = run / "release.csv"
-                traced = name in ("capture", "handoff", "slipout")
+                traced = name in ("capture", "handoff", "slipout", "peeldrop")
                 if not traced:
                     trace.write_bytes(b"test")
                 with self.assertRaisesRegex(ValueError, "Unexpected or missing station files"):

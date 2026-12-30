@@ -92,6 +92,12 @@ class Pads {
     }
   }
 
+  double max_impedance() const {
+    double peak=0;
+    for (const auto& pad:patch) for (const auto* c:pad) peak=std::max(peak,c->solimp[0]);
+    return peak;
+  }
+
   Load measure(const mjModel* m, mjData* d,const Pads* other=nullptr) {
     Load load;
     double inward_x=1,inward_y=0;  // The single picker works at the -X meridian.
