@@ -30,6 +30,8 @@ The [command swaps](STATUS.md#clip-slide-isolation) traced the A1 stop to the le
 
 Compared with the [successful scripted paths](STATUS.md#arm-trajectories), the right tool drifted farther after continued training on all four starts. Over the first 10 ms its RMS distance rose from 28 to 38 µm. [Watch both arms against the script](https://github.com/xeroxandrew/o-ring/releases/tag/station-paths)
 
+We [swapped the first three arm targets](STATUS.md#arm-target-preview) one at a time and in combination. Only scripting the first two cleared the first 33 ms on all four starts with both adapters. The model could still drive both grippers. [Watch the eight combinations](https://github.com/xeroxandrew/o-ring/releases/tag/station-preview)
+
 ## Run the station
 
 Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5. See the [contact and camera checks](docs/cloud.md#contact-and-camera-checks) to reproduce the refinement. For [repeatable first predictions](STATUS.md#first-prediction-across-workers), use [the same compiler setting](docs/cloud.md#first-prediction-across-workers) on both runs.

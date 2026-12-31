@@ -433,13 +433,28 @@ The [C++ sampler](../src/simulation/paths.h) records the fixed tool site, orient
 
 For the initial comparison, use the 51 solves at steps 1, 513, 1025, …, 25601 of each trajectory. For each side subtract the corresponding script's `x_m`, `y_m` and `z_m` site coordinates at each step. Sum the three squared differences, average over the 51 samples and take the square root. Multiply by 10⁶ for µm. For the pooled result, average over all 204 samples before taking the square root. The joint comparison uses the first six angles per arm in the first target and excludes both clip openings.
 
+### Arm target preview
+
+Use phase `preview` with the same verified scripts, adapters and validation starts as [arm trajectories](#arm-trajectories). Each plate uses a single offline A100 80 GB, eight CPU cores and 64 GiB of host memory for up to 40 minutes. Use a new [GitHub draft](#run-an-experiment). Verify and commit the A recording before starting B.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run preview --plate A --tool hook --fixed-kernels --primed --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run preview --plate B --tool hook --fixed-kernels --primed --video-draft $tag
+```
+
+At reset the [tracker](../src/robotics/policy.h) uses a cubic through targets 0 and 1. It repeats target 0 for the previous point, giving zero starting slope. Target 2 can change the end slope. A reversal or hold sets that slope to zero. The [runner](../src/simulation/policy.cpp) stops after this interval or at an earlier guard. This keeps the preview targets from becoming new commands.
+
+The worker recovers the first prediction on the original observations and checks the noise draw, full prediction and first state history against the prior run. [C++](../src/simulation/preview.h) selects the source of each of the three arm targets independently. Each selection applies to all twelve arm angles. Both clip channels and every later target stay with the model. The worker verifies the source of every float. The separate reference uses all scripted commands and must match the first interval of a verified deposit.
+
+For each plate, the [comparison](../cloud/preview.py) uses the shared 200 µs grid through 10 ms or the last regular solve before the earliest stop, whichever comes first. Match each fixed midpoint to the script on the same solve. Take the square root of the mean squared 3D separation. Each script also records every exact stop solve, including those between samples. [Results and videos](../STATUS.md#arm-target-preview)
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, `paths` for scripted and learned arm trajectories, or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, `paths` for scripted and learned arm trajectories, `preview` for first-interval swaps, or `reference` for the sphere drop |
 | `allow_comparison` | Enable `approachcheck` only if the allocation covers validation after continued training |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |
