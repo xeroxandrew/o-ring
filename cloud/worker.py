@@ -456,10 +456,16 @@ def make_job(volume_name: str, experiment: str):
                 frames = build / "frames"
                 stage = "encode"
                 encode = ("ffmpeg", "-v", "error", "-nostdin")
+                # An offline worker cannot stage a large return value in blob
+                # storage. Budget the 24 s clip plus its burst and metadata
+                # below the 2 MiB inline limit, preserving all camera frames.
+                rate = ("-maxrate", "540k", "-bufsize", "900k") if experiment == "paths" else ()
                 execute(*encode, "-framerate", "30" if policy or collection else "20", "-i", frames / "%d.ppm", "-an", "-c:v",
-                        "libx264", "-threads", "2", "-crf", "17", "-pix_fmt", "yuv420p",
+                        "libx264", "-threads", "2", "-crf", "17", *rate, "-pix_fmt", "yuv420p",
                         *(["-vf", "tpad=stop_mode=clone:stop=19"] if capture or experiment in SHALLOW else []),
                         "-movflags", "+faststart", build / "views.mp4")
+                if rate and (build / "views.mp4").stat().st_size > 1_950_000:
+                    raise ValueError("Offline video exceeds the inline return budget")
                 preview = ("0.ppm" if policy or collection else "320.ppm" if deposit else "200.ppm" if tray else "115.ppm" if peel else
                            "29.ppm" if experiment == "station" else "17.ppm")
                 still = build / "calibration.ppm" if (build / "calibration.ppm").is_file() else frames / preview
