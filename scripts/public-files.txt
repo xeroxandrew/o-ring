@@ -22,6 +22,9 @@ cloud/control.py
 cloud/corpus.py
 cloud/outward.py
 cloud/paired.py
+cloud/path_reference.py
+cloud/path_video.py
+cloud/paths.py
 cloud/pilot.py
 cloud/teleop.py
 cloud/ten.py
@@ -91,6 +94,7 @@ src/simulation/capture.cpp
 src/simulation/collection.h
 src/simulation/contact.cpp
 src/simulation/extraction.cpp
+src/simulation/paths.h
 src/simulation/policy.cpp
 src/simulation/slides.h
 src/simulation/reference.cpp
@@ -115,6 +119,8 @@ tests/test_gate.py
 tests/test_launch.py
 tests/test_peel_report.py
 tests/test_paired.py
+tests/test_path_reference.py
+tests/test_paths.py
 tests/test_policy.py
 tests/test_slides.py
 tests/test_publication.py

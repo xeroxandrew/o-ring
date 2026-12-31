@@ -30,7 +30,7 @@ REQUIRES_BEND = ("tolerance", "margin", *SHALLOW, *DUAL_ARM)
 EXTRACTION = ("flank", "lift", "replay", "seat", "clasp", "bend", *REQUIRES_BEND)
 PHASE = {"reference": "reference", "station": "station", "contact": "station", "lora": "adaptation",
          "paired": "validation", "approach": "approach", "approachcheck": "approach",
-         "slides": "slides",
+         "slides": "slides", "paths": "paths",
          **dict.fromkeys(COLLECTION, "collection"),
          **dict.fromkeys(POLICY, "policy"),
          **dict.fromkeys(EXTRACTION, "extraction")}
@@ -62,8 +62,8 @@ def estimate(cfg, experiment=None):
         experiment = "paired"
     if experiment is None and cfg.get("phase") == "approach":
         experiment = "approach"
-    if experiment is None and cfg.get("phase") == "slides":
-        experiment = "slides"
+    if experiment is None and cfg.get("phase") in ("slides", "paths"):
+        experiment = cfg["phase"]
     # A phase-wide estimate covers the widest sweep. Each reservation uses
     # the actual experiment's worker limits.
     phase_wide = experiment is None and cfg.get("phase") == "extraction"
@@ -94,6 +94,8 @@ def check(cfg, rows, metered, billed, experiment=None):
         raise Blocked("Expected the approved approach phase.")
     if (phase == "slides") != (experiment == "slides"):
         raise Blocked("Expected the approved slide comparison.")
+    if (phase == "paths") != (experiment == "paths"):
+        raise Blocked("Expected the approved path comparison.")
     if experiment == "approachcheck" and cfg.get("allow_comparison") is not True:
         raise Blocked("The allocation excludes the approach comparison.")
     gpu = experiment in GPU
@@ -308,7 +310,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
     paired = experiment in PAIRED
     if primed and not paired:
         raise Blocked("Live preview requires paired validation.")
-    if experiment in ("approachcheck", "slides") and primed is not True:
+    if experiment in ("approachcheck", "slides", "paths") and primed is not True:
         raise Blocked("Approach validation requires --primed.")
     if (reload and not training) or (training and (fixed_kernels is not True or tool != "hook")):
         raise Blocked("LoRA requires fixed kernels and the original pilot.")
@@ -396,7 +398,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
             reload_from, previous = _adapter_source(rows, replay, raw_index, reload)
         elif experiment == "paired":
             replay = dict(_validation_source(rows), controller="primed" if primed else "hold")
-        elif experiment == "slides":
+        elif experiment in ("slides", "paths"):
             from cloud import slides
             source, _ = _approach_source(rows, "approachcheck")
             prior = _validation_source(rows)

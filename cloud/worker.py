@@ -33,14 +33,14 @@ STATION = (
     "src/physics/deposit.h", "cloud/deposit_report.py",
     "src/robotics/policy.h", "src/rendering/policy.h", "src/physics/policy.h",
     "src/physics/impact.h", "src/physics/variation.h", "src/physics/calibration.h", "src/rendering/calibration.h",
-    "src/simulation/policy.cpp", "src/simulation/slides.h",
+    "src/simulation/policy.cpp", "src/simulation/slides.h", "src/simulation/paths.h",
     "cloud/policy.py", "cloud/pi05.py", "cloud/recorded.py", "cloud/repeat.py",
 )
 
 INFERENCE = ("pi05block", "pi05ring", "yamcheck", "pi05refined", "pi05repeat")
 POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE)
 TRAINING = ("lora", "approach")
-PAIRED = ("paired", "approachcheck", "slides")
+PAIRED = ("paired", "approachcheck", "slides", "paths")
 GPU = (*INFERENCE, *TRAINING, *PAIRED)
 PILOT = ("pilot", "holdout", "recovery", "stress")
 COLLECTION = ("collect", "control", "outward", "readback", *PILOT)
@@ -220,8 +220,10 @@ def make_job(volume_name: str, experiment: str):
         extra = tuple(f"cloud/{name}.py" for name in
                       ("validation", "validation_video", "paired", "adapt", "approach", "ten", "pilot", "corpus",
                        "collection", "episodes"))
-        if experiment == "slides":
+        if experiment in ("slides", "paths"):
             extra += ("cloud/slides.py", "cloud/slide_video.py")
+        if experiment == "paths":
+            extra += ("cloud/paths.py", "cloud/path_reference.py", "cloud/path_video.py")
     if collection:
         if experiment in ("collect", "readback", *PILOT):
             from cloud.episodes import configure
@@ -285,7 +287,7 @@ def make_job(volume_name: str, experiment: str):
             if paired and (fixed_kernels is not True or not replay or plate not in ("A", "B") or tool != "hook"
                            or (experiment != "paired") != ("parent" in replay)):
                 raise ValueError
-            if experiment in ("approachcheck", "slides"):
+            if experiment in ("approachcheck", "slides", "paths"):
                 from cloud.approach import UPDATES
                 if (replay["controller"] != "primed" or replay["parent"]["updates"] != 1
                         or replay["summary"]["updates"] != UPDATES):
@@ -454,10 +456,16 @@ def make_job(volume_name: str, experiment: str):
                 frames = build / "frames"
                 stage = "encode"
                 encode = ("ffmpeg", "-v", "error", "-nostdin")
+                # An offline worker cannot stage a large return value in blob
+                # storage. Budget the 24 s clip plus its burst and metadata
+                # below the 2 MiB inline limit, preserving all camera frames.
+                rate = ("-maxrate", "540k", "-bufsize", "900k") if experiment == "paths" else ()
                 execute(*encode, "-framerate", "30" if policy or collection else "20", "-i", frames / "%d.ppm", "-an", "-c:v",
-                        "libx264", "-threads", "2", "-crf", "17", "-pix_fmt", "yuv420p",
+                        "libx264", "-threads", "2", "-crf", "17", *rate, "-pix_fmt", "yuv420p",
                         *(["-vf", "tpad=stop_mode=clone:stop=19"] if capture or experiment in SHALLOW else []),
                         "-movflags", "+faststart", build / "views.mp4")
+                if rate and (build / "views.mp4").stat().st_size > 1_950_000:
+                    raise ValueError("Offline video exceeds the inline return budget")
                 preview = ("0.ppm" if policy or collection else "320.ppm" if deposit else "200.ppm" if tray else "115.ppm" if peel else
                            "29.ppm" if experiment == "station" else "17.ppm")
                 still = build / "calibration.ppm" if (build / "calibration.ppm").is_file() else frames / preview
@@ -481,7 +489,10 @@ def make_job(volume_name: str, experiment: str):
                     nonlocal stage
                     stage = label
 
-                if experiment == "slides":
+                if experiment == "paths":
+                    from cloud.paths import evaluate, render_report
+                    evaluate(build, run, plate, replay, execute, mark)
+                elif experiment == "slides":
                     from cloud.slides import evaluate, render_report
                     evaluate(build, run, plate, replay, execute, mark)
                 elif paired:
@@ -630,7 +641,8 @@ def make_job(volume_name: str, experiment: str):
             if collection or paired:
                 import traceback
                 sites = [str(f.lineno) for f in traceback.extract_tb(exc.__traceback__)
-                         if Path(f.filename).name in ("slides.py", "slide_video.py",
+                         if Path(f.filename).name in ("paths.py", "path_reference.py", "path_video.py",
+                                                      "slides.py", "slide_video.py",
                                                       "validation.py", "validation_video.py", "paired.py",
                                                       "adapt.py", "approach.py", "collection.py",
                                                       "episodes.py", "control.py", "outward.py",

@@ -28,6 +28,8 @@ After [48 additional LoRA updates](STATUS.md#approach-training), mean joint erro
 
 The [command swaps](STATUS.md#clip-slide-isolation) traced the A1 stop to the left outer slide. It reached its limit with all four combinations of clip commands when the continued adapter drove the arms. On B, switching the right clip to its earlier commands replaced both rim strikes with plate-clearance stops. [Watch the four slides](https://github.com/xeroxandrew/o-ring/releases/tag/station-slides)
 
+Compared with the [successful scripted paths](STATUS.md#arm-trajectories), the right tool drifted farther after continued training on all four starts. Over the first 10 ms its RMS distance rose from 28 to 38 µm. [Watch both arms against the script](https://github.com/xeroxandrew/o-ring/releases/tag/station-paths)
+
 ## Run the station
 
 Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5. See the [contact and camera checks](docs/cloud.md#contact-and-camera-checks) to reproduce the refinement. For [repeatable first predictions](STATUS.md#first-prediction-across-workers), use [the same compiler setting](docs/cloud.md#first-prediction-across-workers) on both runs.
