@@ -23,13 +23,15 @@ HEADER = ("step time_s left_ref right_ref left_tip_n left_heel_n right_tip_n rig
           + [name+"_"+unit for name in SLIDES for unit in ("m", "m_s", "n")])
 
 
-def source(plate, continued, prior, lookup, volume):
+def source(plate, continued, prior, lookup, volume, *, frames=None):
     """Pin the original calls and exact C++ histories before reserving a worker."""
     from cloud.artifacts import read_remote
 
     if (continued["parent"] != prior["summary"] or continued["pins"] != prior["pins"]
             or continued["controller"] != "primed" or continued["key"] == prior["key"]):
         raise ValueError("Mismatched adapter history")
+    if frames is not None and (type(frames) is not int or not 1 <= frames <= 141):
+        raise ValueError("Invalid control horizon")
     refs = {}
     for label, key, experiment, model in zip(LABELS, RECORDINGS[plate], ("paired", "approachcheck"),
                                              (prior, continued), strict=True):
@@ -55,12 +57,20 @@ def source(plate, continued, prior, lookup, volume):
                 raise ValueError("Unexpected reference placement")
             if role == "adapted":
                 rows = [r[1:] for r in data if r[0] == str(i)]
-                if len(rows) != result["frames"] or not result["original_observation"]:
+                calls = result["calls"]
+                if (not rows or len(rows) != result["frames"] or not result["original_observation"]
+                        or len(calls) != math.ceil(len(rows)/p["window"])):
                     raise ValueError("Incomplete reference history")
-                refs[case["mode"]+"-"+label] = dict(
-                    first_call=adapt.digest(result["calls"][0]), first_state=adapt.digest(rows[0]),
-                    calls=adapt.digest(result["calls"]), states=adapt.digest(rows),
+                ref = dict(
+                    first_call=adapt.digest(calls[0]), first_state=adapt.digest(rows[0]),
+                    calls=adapt.digest(calls), states=adapt.digest(rows),
                     result={k: result[k] for k in (*policy.FIELDS, "guard_pair")})
+                if frames is not None:
+                    # A guard partway through a window still consumed its prediction.
+                    prefix = rows[:frames]
+                    ref.update(control_calls=adapt.digest(calls[:math.ceil(len(prefix)/p["window"])]),
+                               control_states=adapt.digest(prefix))
+                refs[case["mode"]+"-"+label] = ref
     return dict(continued, prior_key=prior["key"], refs=refs)
 
 

@@ -41,7 +41,8 @@ STATION = (
 INFERENCE = ("pi05block", "pi05ring", "yamcheck", "pi05refined", "pi05repeat")
 POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE)
 TRAINING = ("lora", "approach")
-PAIRED = ("paired", "approachcheck", "slides", "paths", "preview")
+DIAGNOSTICS = ("slides", "paths", "preview", "armhandoff")
+PAIRED = ("paired", "approachcheck", *DIAGNOSTICS)
 GPU = (*INFERENCE, *TRAINING, *PAIRED)
 PILOT = ("pilot", "holdout", "recovery", "stress")
 COLLECTION = ("collect", "control", "outward", "readback", *PILOT)
@@ -174,6 +175,7 @@ def make_job(volume_name: str, experiment: str):
     memory = worker_memory_gib(experiment)*1024
     collection = experiment in COLLECTION
     paired = experiment in PAIRED
+    trace_paths = experiment in ("paths", "preview", "armhandoff")
     policy = paired or experiment in POLICY
     gpu = experiment in GPU
     capture = experiment in DUAL_ARM
@@ -221,12 +223,14 @@ def make_job(volume_name: str, experiment: str):
         extra = tuple(f"cloud/{name}.py" for name in
                       ("validation", "validation_video", "paired", "adapt", "approach", "ten", "pilot", "corpus",
                        "collection", "episodes"))
-        if experiment in ("slides", "paths", "preview"):
+        if experiment in DIAGNOSTICS:
             extra += ("cloud/slides.py", "cloud/slide_video.py")
-        if experiment in ("paths", "preview"):
+        if trace_paths:
             extra += ("cloud/paths.py", "cloud/path_reference.py", "cloud/path_video.py")
-        if experiment == "preview":
+        if experiment in ("preview", "armhandoff"):
             extra += ("cloud/preview.py", "cloud/preview_video.py")
+        if experiment == "armhandoff":
+            extra += ("cloud/handoff.py", "cloud/handoff_video.py")
     if collection:
         if experiment in ("collect", "readback", *PILOT):
             from cloud.episodes import configure
@@ -284,13 +288,32 @@ def make_job(volume_name: str, experiment: str):
                 return {"counts": readback(replay)}
             if station and not VIDEO_TAG.fullmatch(video_draft or ""):
                 raise ValueError
+            combined = experiment == "armhandoff" and plate == "AB"
+            if plate == "AB" and not combined:
+                raise ValueError
             if collection and (fixed_kernels is not True or tool != "hook" or plate not in ("A", "B")
                                or (experiment in ("control", "outward")) != bool(replay)):
                 raise ValueError
-            if paired and (fixed_kernels is not True or not replay or plate not in ("A", "B") or tool != "hook"
+            if paired and (fixed_kernels is not True or not replay or tool != "hook"
+                           or not combined and plate not in ("A", "B") or combined != ("retry" in replay)
                            or (experiment != "paired") != ("parent" in replay)):
                 raise ValueError
-            if experiment in ("approachcheck", "slides", "paths", "preview"):
+            if combined:
+                retry = replay["retry"]
+                if retry.keys() != {"A", "B"} or replay["refs"] != retry["A"]["refs"]:
+                    raise ValueError
+                names = {f"valid{i}-{label}" for i in (1, 2) for label in ("one", "continued")}
+                keys = {f"{name}-{variant}" for name in names for variant in ("control", "handoff")}
+                for p, ref in retry.items():
+                    cases = [f"{mode}-{label}" for mode, label in ref["cases"]]
+                    if (not re.fullmatch(f"hook-{p.lower()}-[0-9a-f]{{12}}", ref["recording"])
+                            or ref["refs"].keys() != names or ref["prefixes"].keys() != keys
+                            or not all(re.fullmatch(r"[0-9a-f]{64}", v) for v in ref["prefixes"].values())
+                            or not set(cases) <= names or len(set(cases)) != len(cases)):
+                        raise ValueError
+                if not 1 <= sum(len(r["cases"]) for r in retry.values()) <= 4:
+                    raise ValueError
+            if experiment in ("approachcheck", *DIAGNOSTICS):
                 from cloud.approach import UPDATES
                 if (replay["controller"] != "primed" or replay["parent"]["updates"] != 1
                         or replay["summary"]["updates"] != UPDATES):
@@ -462,7 +485,7 @@ def make_job(volume_name: str, experiment: str):
                 # An offline worker cannot stage a large return value in blob
                 # storage. Budget the 24 s clip plus its burst and metadata
                 # below the 2 MiB inline limit, preserving all camera frames.
-                rate = ("-maxrate", "540k", "-bufsize", "900k") if experiment in ("paths", "preview") else ()
+                rate = ("-maxrate", "540k", "-bufsize", "900k") if trace_paths else ()
                 execute(*encode, "-framerate", "30" if policy or collection else "20", "-i", frames / "%d.ppm", "-an", "-c:v",
                         "libx264", "-threads", "2", "-crf", "17", *rate, "-pix_fmt", "yuv420p",
                         *(["-vf", "tpad=stop_mode=clone:stop=19"] if capture or experiment in SHALLOW else []),
@@ -492,17 +515,17 @@ def make_job(volume_name: str, experiment: str):
                     nonlocal stage
                     stage = label
 
-                if experiment == "preview":
-                    from cloud.preview import evaluate, render_report
-                    evaluate(build, run, plate, replay, execute, mark)
-                elif experiment == "paths":
-                    from cloud.paths import evaluate, render_report
-                    evaluate(build, run, plate, replay, execute, mark)
-                elif experiment == "slides":
-                    from cloud.slides import evaluate, render_report
-                    evaluate(build, run, plate, replay, execute, mark)
-                elif paired:
-                    from cloud.validation import evaluate, render_report
+                if paired:
+                    if experiment == "armhandoff":
+                        from cloud.handoff import evaluate, render_report
+                    elif experiment == "preview":
+                        from cloud.preview import evaluate, render_report
+                    elif experiment == "paths":
+                        from cloud.paths import evaluate, render_report
+                    elif experiment == "slides":
+                        from cloud.slides import evaluate, render_report
+                    else:
+                        from cloud.validation import evaluate, render_report
                     evaluate(build, run, plate, replay, execute, mark)
                 elif experiment == "outward":
                     from cloud.outward import evaluate, render_report
@@ -647,7 +670,8 @@ def make_job(volume_name: str, experiment: str):
             if collection or paired:
                 import traceback
                 sites = [str(f.lineno) for f in traceback.extract_tb(exc.__traceback__)
-                         if Path(f.filename).name in ("preview.py", "preview_video.py",
+                         if Path(f.filename).name in ("handoff.py", "handoff_video.py",
+                                                      "preview.py", "preview_video.py",
                                                       "paths.py", "path_reference.py", "path_video.py",
                                                       "slides.py", "slide_video.py",
                                                       "validation.py", "validation_video.py", "paired.py",

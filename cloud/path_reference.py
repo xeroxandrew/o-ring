@@ -9,6 +9,8 @@ from cloud import collection, episodes, pi05, pilot, policy, ten, validation
 
 
 class _Script:
+    refine_after_first = False
+
     def __init__(self, seed, rows):
         self.seed = seed
         self.states = [list(map(float, row[5:19])) for row in rows]
@@ -27,7 +29,7 @@ class _Script:
 
         frame = len(self.commands)
         if (frame >= len(self.targets) or prompt != policy.PROMPTS["ring"]
-                or list(state) != self.states[frame]):
+                or (not frame or not self.refine_after_first) and list(state) != self.states[frame]):
             raise ValueError("Script diverged from its recorded replay")
         if frame == 0:
             self.observation = pi05._digest(*images, state, prompt.encode("utf8"))

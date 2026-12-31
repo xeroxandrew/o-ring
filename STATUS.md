@@ -1,5 +1,46 @@
 # Results
 
+## Two-target arm handoff
+
+**The two scripted arm targets got all eight handoffs through the first interval. Only one finished 16 commands.** That run, A1 after one update, ended with the right tool 100.74 mm from the scripted path. Three of eight unmodified policy controls finished the interval. Neither adapter engaged the ring.
+
+We used the same four validation placements as the [preview swaps](#arm-target-preview). Each policy control used the adapter throughout. The handoff changed only the first two targets for both arms. The model supplied both gripper commands throughout. A separate script reproduced the start of the verified deposit on each placement.
+
+Target three can change the slope in the first interval. The tracker moves toward it from 33.33 ms and starts from it at 66.67 ms. If still running, the policy takes fresh images and joint states at 133.33, 266.67 and 400 ms. The reset prediction does not count as a replan.
+
+| Start | Updates | Policy control (ms) | Two scripted targets (ms) | Handoff replans |
+|---|---:|---|---|---:|
+| A1 | 1 | Complete 533.33 | Complete 533.33 | 3 |
+| A2 | 1 | Arms collide 143.62 | Arms collide 494.54 | 3 |
+| B1 | 1 | Left clearance 18.62 | Invalid overlap 44.71 | 0 |
+| B2 | 1 | Complete 533.33 | Left clearance 52.74 | 0 |
+| A1 | 49 | Left slide 31.50 | Invalid overlap 81.38 | 0 |
+| A2 | 49 | Complete 533.33 | Invalid overlap 42.73 | 0 |
+| B1 | 49 | Rim strike 12.64 | Right clearance 48.86 | 0 |
+| B2 | 49 | Rim strike 10.39 | Left blade hits island 41.64 | 0 |
+
+On A2 with one update, the handoff delayed the collision by 351 ms. At its third replan the left and right tool midpoints were already 49.64 and 62.68 mm from the script. On B, all four handoffs stopped during interpolation toward the first learned target.
+
+The six calls after reset in the original handoff runs took 182–217 ms each on the A100. The policy had 133 ms between calls in simulated time. Simulation pauses for inference. These timings exclude queueing and camera capture and do not establish real-time operation.
+
+### Overlap on the transition to learned motion
+
+The simulator stops when penetration reaches 5 µm. We repeated the three invalid handoffs and their matched controls on the same 96-node mesh. The first 85,328 solves stayed at 0.390625 µs. All three handoffs reproduced their first interval exactly. Only the subsequent steps changed, from 6.25 to 1.5625 µs. We kept all thresholds and camera times fixed.
+
+| Start | Updates | Original peak overlap (µm) | Finer peak (µm) | Finer handoff |
+|---|---:|---:|---:|---|
+| A1 | 49 | 5.036 | 5.001 | Groove floor and ring exceed the limit at 81.32 ms |
+| A2 | 49 | 5.019 | 2.219 | Three replans and 16 commands complete |
+| B1 | 1 | 5.077 | 2.654 | Left clearance runs out at 47.59 ms |
+
+The A2 handoff ended 27.93 mm from the script on the left and 52.02 mm on the right. Its unmodified control ended 30.61 and 60.39 mm away on the same grid. The B1 control lost left clearance at 18.62 ms on both grids. The A1 control reached the left outer slide limit at 31.50 ms on both grids.
+
+A1 remains numerically invalid. The other two outcomes changed with the timestep. Keep the retries separate from the eight original comparisons. Before further training, check convergence around the first learned motion with the same inputs. A completed interval does not establish a successful approach or extraction.
+
+All 29 traces, including seven script references, replayed exactly in C++. All three builds passed 19 native tests each. The original policy controls reproduced the prior validation states and calls through the cutoff. The retry preserved the original predictions at reset and every shared first-interval sample.
+
+[Plate A](https://github.com/xeroxandrew/o-ring/releases/download/station-armhandoff/hook-a-6be77e412da8.mp4) · [3b37ad1](https://github.com/xeroxandrew/o-ring/commit/3b37ad1367920826e3725d301950b574d86d50f4) · [Plate B](https://github.com/xeroxandrew/o-ring/releases/download/station-armhandoff/hook-b-ec04c026202a.mp4) · [4534a82](https://github.com/xeroxandrew/o-ring/commit/4534a827dcef2cee8d41591b119c4718d855534c) · [Finer A/B steps](https://github.com/xeroxandrew/o-ring/releases/download/station-armhandoff/hook-ab-c86b31df1a35.mp4) · [388d9e6](https://github.com/xeroxandrew/o-ring/commit/388d9e602b3b764f1f265d7e7b9f682a3615e17e) · [Protocol](docs/cloud.md#two-target-arm-handoff)
+
 ## Arm target preview
 
 **Only the two combinations with scripted first and second arm targets cleared the first 33.331 ms on all four validation starts with both adapters.** We could leave the third target and both grippers under model control. With the continued adapter that left at least 71.29 µm of swept clearance.
@@ -23,7 +64,7 @@ The counts show how many of four starts reached the next command. The last four 
 - **A2.** All combinations cleared the interval. This test ends too early to explain the [later collision](#where-the-continued-policy-stopped).
 - **B1 and B2.** With the continued adapter, the first target alone (`100`) and the previews alone (`011`) each caused stops on both starts. Replacing only the second target (`101`) cleared B1. Replacing only the third (`110`) tripped the right clearance guard on B2 just 5.47 µs before the original strike.
 
-The effects depend on the other two targets. Switching sources can also change the slope between them. These swaps use the successful script for each placement. They measure the first interval only. The next check is whether the model can take over after two scripted targets and stay clear through several replans.
+The effects depend on the other two targets. Switching sources can also change the slope between them. These swaps use the successful script for each placement. They measure the first interval only. The [handoff test](#two-target-arm-handoff) follows the model through three scheduled replans.
 
 All 64 swaps and four reference traces replayed exactly in C++. The eight model-only runs reproduced their original histories through the cutoff. Both fixed-kernel builds passed all 19 native tests.
 

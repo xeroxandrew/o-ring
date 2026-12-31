@@ -31,7 +31,7 @@ def _path(out, item):
     for r in rows:
         # step counts completed solves. Poses belong to the start of that solve.
         n = r["step"]-1
-        t = (n - min(n, 85328)*15/16)*item["dt_s"]
+        t = (n - min(n, 85328)*(1-item["first_dt_s"]/item["dt_s"]))*item["dt_s"]
         if r["t_s"] != t or t >= item["elapsed_s"]:
             raise ValueError("Unexpected solve time")
         for side in SIDES:

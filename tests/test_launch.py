@@ -52,7 +52,7 @@ class LaunchTests(unittest.TestCase):
     def mock_modal(self):
         sdk = Mock()
         image = sdk.Image.debian_slim.return_value
-        for method in ("apt_install", "run_commands", "add_local_file", "env"):
+        for method in ("apt_install", "pip_install", "run_commands", "add_local_file", "env"):
             getattr(image, method).return_value = image
         sdk.App.return_value.function.return_value = lambda func: func
         return sdk
@@ -72,6 +72,160 @@ class LaunchTests(unittest.TestCase):
                     self.assertEqual(limits["timeout"], 600 if name in DUAL_ARM else 300)
                     self.assertEqual(limits["startup_timeout"], 120)
                     self.assertEqual(limits["scaledown_window"], 2)
+
+    def test_arm_handoff_has_a_separate_gpu_budget_from_capture_and_preview(self):
+        cfg = dict(self.cfg, phase="armhandoff", gpu_second=2, gpu_overhead=7, gpu_reserve=190000,
+                   allocation=380000, lifetime_limit=800000, verified_credit=800000, workspace_limit=800000)
+        self.assertEqual(launch.PHASE["handoff"], "extraction")
+        self.assertEqual(launch.PHASE["armhandoff"], "armhandoff")
+        self.assertEqual(launch.estimate(cfg), (74*960, 74*2522+7))
+        self.assertEqual(launch.check(cfg, [], 0, 0, "armhandoff"), 190000)
+        for name in ("handoff", "preview", "approach", "lora"):
+            with self.subTest(name=name), self.assertRaises(launch.Blocked):
+                launch.check(cfg, [], 0, 0, name)
+            with self.subTest(name=name), self.assertRaises(launch.Blocked):
+                launch.check(dict(cfg, phase=launch.PHASE[name]), [], 0, 0, "armhandoff")
+
+    @patch("cloud.launch.command", side_effect=AssertionError)
+    def test_arm_handoff_requires_primed_fixed_kernels_and_a_release(self, command):
+        options = dict(plate="A", tool="hook", fixed_kernels=True, primed=True, video_draft="station-armhandoff")
+        a, b = "hook-a-"+"a"*12, "hook-b-"+"b"*12
+        for change in (dict(fixed_kernels=False), dict(primed=False), dict(reload=True), dict(plate="C"),
+                       dict(tool="probe"), dict(video_draft="local.mp4"), dict(video_draft=None),
+                       dict(replay_from=a), dict(replay_from=b), dict(replay_from=a+","+b),
+                       dict(plate="AB"), dict(plate="AB", replay_from=a), dict(plate="AB", replay_from=b+","+a)):
+            with self.subTest(change=change), self.assertRaises(launch.Blocked):
+                launch.launch(dict(phase="armhandoff"), "armhandoff", **dict(options, **change))
+        for name, phase in launch.PHASE.items():
+            if name != "armhandoff":
+                with self.subTest(name=name), self.assertRaises(launch.Blocked):
+                    launch.launch(dict(phase=phase), name, "AB", "hook", "station-example")
+        command.assert_not_called()
+
+    @patch("cloud.launch.volume_name", return_value="example")
+    @patch("cloud.artifacts.read_remote")
+    @patch("cloud.launch.lookup")
+    def test_arm_handoff_retry_pins_all_eight_chunks(self, lookup, read, volume):
+        from cloud import adapt, pi05, policy, slides, validation
+
+        owner = dict(artifacts._RECORDINGS["armhandoff"], artifact_id="example",
+                     video={"sha256": "a"*64}, git_commit="b"*40, created_at="2026-01-01T00:00:00Z")
+        lookup.return_value = owner
+        dt = 6.25e-6
+        for plate in ("A", "B"):
+            key = launch.recording_name("hook", plate, owner)
+            source = dict(pins={}, parent={"adapter": "one"}, summary={"adapter": "continued"}, refs={})
+            protocol = dict(compiler_flag=pi05.FIXED_KERNELS, weights=pi05.REVISION, openpi=pi05.OPENPI,
+                            split=adapt.digest({}), references=slides.RECORDINGS[plate], adapters=slides.LABELS,
+                            controller="primed", horizon=16, scripted_arm_indices=[0, 1], learned_grippers=True,
+                            fps=30, chunk=16, window=4, first_ratio=16, nodes=96, prompt=policy.PROMPTS["ring"])
+            results, prefixes = [], {}
+            for case, _ in validation.cases(plate)[::2]:
+                mode = case["mode"]
+                for label in slides.LABELS:
+                    calls = [dict(inputs=mode, targets=label)]
+                    source["refs"][mode+"-"+label] = dict(first_call=adapt.digest(calls[0]),
+                                                          control_calls=adapt.digest(calls))
+                    for variant in ("control", "handoff"):
+                        name = f"{mode}-{label}-{variant}"
+                        prefixes[name] = adapt.digest(name)
+                        results.append(dict(case=name, mode=mode, seed=case["seed"], variant=variant, label=label,
+                                            steps=85328., dt_s=dt, elapsed_s=5333*dt, calls=calls,
+                                            initial_sha256=prefixes[name], outcome="slide_limit"))
+                results.append(dict(case=mode+"-script", mode=mode, seed=case["seed"], variant="script",
+                                    steps=165328., dt_s=dt, outcome="prefix"))
+            results[1]["outcome"] = "invalid_overlap"
+            report = dict(plate=plate, tool="hook", experiment="armhandoff", replay_identical=True,
+                          timestep_s=dt, steps=sum(r["steps"] for r in results), results=results, protocol=protocol)
+            read.return_value = owner, json.dumps(report).encode()
+            self.assertEqual(launch._handoff_retry(plate, key, source), dict(
+                recording=key, prefixes=prefixes, cases=[["valid1", "one"]], refs=source["refs"]))
+            for data, change in ((report, dict(replay_identical=False)), (report, dict(experiment="handoff")),
+                                 (protocol, dict(controller="hold")), (protocol, dict(first_ratio=32)),
+                                 (protocol, dict(adapters=["other", "continued"])), (report, dict(steps=1)),
+                                 (results[0], dict(dt_s=dt/2)), (results[1], dict(seed=-1)),
+                                 (results[3], dict(calls=[{}])), (results[5], dict(initial_sha256="incomplete"))):
+                with self.subTest(plate=plate, change=change), patch.dict(data, change):
+                    read.return_value = owner, json.dumps(report).encode()
+                    with self.assertRaises(launch.Blocked):
+                        launch._handoff_retry(plate, key, source)
+
+    @patch("cloud.launch.volume_name")
+    @patch("cloud.slides.source")
+    @patch("cloud.launch._handoff_retry")
+    def test_arm_handoff_retry_bounds_both_plates_together(self, retry, source, volume):
+        keys = ["hook-a-"+"a"*12, "hook-b-"+"b"*12]
+        source.side_effect = lambda p, *a, **kw: dict(refs=p, pins={})
+        for a, b in ((0, 0), (1, 0), (2, 1), (2, 2), (2, 3)):
+            retry.side_effect = lambda p, key, original: dict(recording=key, refs=original["refs"],
+                                                             cases=[None]*(a if p == "A" else b))
+            args = (",".join(keys), {}, {})
+            if 1 <= a+b <= 4:
+                replay = launch._handoff_pair(*args)
+                self.assertEqual(replay["refs"], "A")
+                for plate, key in zip(("A", "B"), keys):
+                    self.assertEqual(replay["retry"][plate]["recording"], key)
+                    self.assertEqual(replay["retry"][plate]["refs"], plate)
+            else:
+                with self.assertRaises(launch.Blocked):
+                    launch._handoff_pair(*args)
+
+    def test_only_combined_arm_handoff_retry_reads_both_recordings(self):
+        keys = "hook-a-"+"a"*12+",hook-b-"+"b"*12
+        with (tempfile.TemporaryDirectory() as folder, patch.object(launch, "PRIVATE", Path(folder)),
+              patch.object(launch, "LEDGER", Path(folder)/"ledger"), patch.object(launch, "draft_id"),
+              patch.object(launch, "current_source"), patch.object(launch, "volume_name"),
+              patch.object(launch, "_approach_source", return_value=({}, None)),
+              patch.object(launch, "_validation_source", return_value={}), patch("cloud.slides.source") as source,
+              patch.object(launch, "_handoff_pair") as retry, patch.object(launch, "usage", side_effect=StopIteration)):
+            for plate, recording in (("A", None), ("B", None), ("AB", keys)):
+                with self.assertRaises(StopIteration):
+                    launch.launch(dict(phase="armhandoff"), "armhandoff", plate, "hook", "station-example",
+                                  replay_from=recording, fixed_kernels=True, primed=True)
+                if recording:
+                    retry.assert_called_once_with(keys, {}, {})
+                else:
+                    retry.assert_not_called()
+                    self.assertEqual(source.call_args.args[0], plate)
+                    self.assertEqual(source.call_args.kwargs["frames"], 16)
+
+    @patch("subprocess.run", side_effect=AssertionError)
+    def test_arm_handoff_worker_is_offline_and_checks_both_adapters(self, execute):
+        from cloud.worker import make_job
+        sdk = self.mock_modal()
+        with patch.dict("sys.modules", {"modal": sdk}):
+            app, job = make_job("example", "armhandoff")
+        sdk.Volume.from_name.assert_called_once_with("example", create_if_missing=False)
+        limits = app.function.call_args.kwargs
+        for key, value in dict(block_network=True, max_containers=1, retries=0, gpu="A100-80GB",
+                               cpu=(8, 8), memory=(65536, 65536), timeout=2400).items():
+            self.assertEqual(limits[key], value)
+        image = sdk.Image.debian_slim.return_value
+        sources = {call.args[1] for call in image.add_local_file.call_args_list}
+        for module in ("handoff", "handoff_video", "preview", "path_reference", "slide_video"):
+            self.assertIn(f"/root/cloud/{module}.py", sources)
+        replay = dict(controller="primed", parent={"updates": 1}, summary={"updates": 48})
+        names = {f"valid{i}-{label}" for i in (1, 2) for label in ("one", "continued")}
+        prefixes = {name+"-"+v: "b"*64 for name in names for v in ("control", "handoff")}
+        retry = {p: dict(refs=dict.fromkeys(names), prefixes=prefixes, cases=[["valid1", "continued"]],
+                         recording=f"hook-{p.lower()}-"+"a"*12) for p in ("A", "B")}
+        both = dict(replay, retry=retry, refs=retry["A"]["refs"])
+        options = dict(plate="B", tool="hook", fixed_kernels=True, video_draft="station-armhandoff", replay=replay)
+        for change in (dict(plate="C"), dict(tool="probe"), dict(fixed_kernels=False), dict(video_draft=None),
+                       dict(plate="AB"), dict(replay=both), dict(plate="AB", replay=dict(both, retry={})),
+                       dict(replay=dict(replay, controller="hold")), dict(replay=dict(replay, parent={"updates": 0})),
+                       dict(replay=dict(replay, summary={"updates": 1}))):
+            with self.subTest(change=change):
+                result = job("art_"+"1"*32, "a"*40, **dict(options, **change))
+                self.assertEqual(result["failure"], "inputs")
+        execute.assert_not_called()
+        execute.side_effect = None
+        execute.return_value.stdout = b"log"
+        with patch("cloud.handoff.evaluate", side_effect=StopIteration) as evaluate:
+            for plate, inputs in (("A", replay), ("B", replay), ("AB", both)):
+                result = job("art_"+"1"*32, "a"*40, **dict(options, plate=plate, replay=inputs))
+                self.assertEqual(result["failure"], "simulation")
+                self.assertEqual(evaluate.call_args.args[2:4], (plate, inputs))
 
     def test_fail_closed(self):
         for change in (dict(overage_checks_passed=False), dict(max_runs=0),

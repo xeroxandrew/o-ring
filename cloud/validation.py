@@ -69,16 +69,18 @@ def _starts(root, plate, pins):
     return starts
 
 
-def _check_trace(rows, commands, item, trace):
+def _check_trace(rows, commands, item, trace, *, after_first=1):
     n = int(item["frames"])
+    # Camera times always round to the original 6.25 microsecond grid.
+    grid = 6.25e-6
     if (not 1 <= n <= 141 or len(rows) != n or len(trace) != (n+WINDOW-1)//WINDOW
-            or len(commands) != len(trace)*WINDOW or item["dt_s"] != 6.25e-6
+            or len(commands) != len(trace)*WINDOW or after_first not in (1, 4) or item["dt_s"] != grid/after_first
             or item["outcome"] in ("horizon", "success") and n != 141
             or item["success"] and (item["hits"] or not item["deposited"])):
         raise ValueError("Incorrect paired rollout length or outcome")
     for j, row in enumerate(rows):
         if (len(row) != 61 or not all(map(math.isfinite, row)) or row[0] != j
-                or abs(row[1]-j/30) > item["dt_s"]/2+1e-10 or row[2] <= row[1]
+                or abs(row[1]-j/30) > grid/2+1e-10 or row[2] <= row[1]
                 or row[19:33] != list(commands[j]) or j and rows[j-1][47:61] != row[5:19]):
             raise ValueError("Mismatched native observation or target")
     if rows[-1][2] != item["elapsed_s"]:
