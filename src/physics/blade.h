@@ -101,7 +101,7 @@ struct Beam {
 };
 
 struct Deflection {
-  std::array<double,2> peak{},mean{};
+  std::array<double,2> peak{},mean{},current{};
   double stress=0,gap=0;
   int retained=0;
 
@@ -134,6 +134,7 @@ struct Blades {
       const double angle=std::abs(d->qpos[m->jnt_qposadr[j]]);
       if (!std::isfinite(angle)) throw std::runtime_error("Nonfinite blade motion");
       const double tip=Beam::arm*angle;
+      b.current[i]=tip;
       maximum=std::max(maximum,tip);
       b.peak[i]=std::max(b.peak[i],tip);
       if (preload) b.mean[i]+=tip;

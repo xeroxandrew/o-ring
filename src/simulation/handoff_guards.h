@@ -1,0 +1,151 @@
+#pragma once
+#include "../physics/policy.h"
+#include "../robotics/policy.h"
+#include <algorithm>
+#include <array>
+#include <iomanip>
+#include <map>
+#include <sstream>
+
+namespace oring::policy {
+
+struct GuardSample {
+  struct Slide {
+    double q=0,v=0,low=0,high=0,ctrl=0,force=0,bend=0;
+  };
+  int step=0;
+  double t=0,end=0,ref=0;
+  Slide inner,outer;
+  double tip=0,heel=0,peak=0;
+  Margin bound;
+  std::array<double,3> terminal{},heel_center{};
+  double inner_start=0,inner_speed=0;
+};
+
+// Retain the first solve attaining each extremum, including the separate
+// contributors to the clearance bound. These can precede the stop by many
+// solves, and a short contact may fall entirely between regular samples.
+struct GuardHistory {
+  GuardSample last,first_tip,first_heel,tip,heel,inner_low,inner_high,outer_low,outer_high,
+              inner_bend,outer_bend,tip_min,shaft_min,margin_min;
+  std::map<int,GuardSample> rows;
+
+  void remember(const GuardSample& s,bool regular,int matched) {
+    if(s.step!=last.step+1) throw std::runtime_error("Missing handoff solve");
+    if(regular || s.step==1 || s.step==matched) rows.emplace(s.step,s);
+    if(!first_tip.step && s.tip>0) first_tip=s;
+    if(!first_heel.step && s.heel>0) first_heel=s;
+    if(s.tip>tip.tip) tip=s;
+    if(s.heel>heel.heel) heel=s;
+    if(!last.step || s.inner.q<inner_low.inner.q) inner_low=s;
+    if(!last.step || s.inner.q>inner_high.inner.q) inner_high=s;
+    if(!last.step || s.outer.q<outer_low.outer.q) outer_low=s;
+    if(!last.step || s.outer.q>outer_high.outer.q) outer_high=s;
+    if(s.inner.bend>inner_bend.inner.bend) inner_bend=s;
+    if(s.outer.bend>outer_bend.outer.bend) outer_bend=s;
+    if(!last.step || s.bound.tip<tip_min.bound.tip) tip_min=s;
+    if(!last.step || s.bound.shaft<shaft_min.bound.shaft) shaft_min=s;
+    if(!last.step || s.bound.value<margin_min.bound.value) margin_min=s;
+    last=s;
+  }
+
+  std::string finish() {
+    if(!last.step) throw std::runtime_error("Missing handoff trace");
+    for(const auto* s:{&last,&first_tip,&first_heel,&tip,&heel,&inner_low,&inner_high,
+                       &outer_low,&outer_high,&inner_bend,&outer_bend,&tip_min,&shaft_min,&margin_min})
+      if(s->step) rows.emplace(s->step,*s);
+    std::ostringstream out;
+    out<<std::setprecision(17)
+       <<"step,t_s,end_s,left_ref,inner_m,inner_m_s,inner_low_m,inner_high_m,inner_ctrl_n,inner_n,"
+         "outer_m,outer_m_s,outer_low_m,outer_high_m,outer_ctrl_n,outer_n,tip_n,heel_n,"
+         "inner_bend_m,outer_bend_m,peak_bend_m,tip_m,shaft_m,allowance_m,margin_m,"
+         "tip_x_m,tip_y_m,tip_z_m,heel_x_m,heel_y_m,heel_z_m,inner_start_m,inner_start_m_s\n";
+    for(const auto& [step,s]:rows) {
+      out<<step<<','<<s.t<<','<<s.end<<','<<s.ref;
+      for(const auto* a:{&s.inner,&s.outer})
+        out<<','<<a->q<<','<<a->v<<','<<a->low<<','<<a->high<<','<<a->ctrl<<','<<a->force;
+      out<<','<<s.tip<<','<<s.heel<<','<<s.inner.bend<<','<<s.outer.bend<<','<<s.peak
+         <<','<<s.bound.tip<<','<<s.bound.shaft<<','<<s.bound.allowance<<','<<s.bound.value;
+      for(double x:s.terminal) out<<','<<x;
+      for(double x:s.heel_center) out<<','<<x;
+      out<<','<<s.inner_start<<','<<s.inner_speed<<'\n';
+    }
+    return out.str();
+  }
+};
+
+class GuardTrace {
+  struct Axis {
+    int joint,motor;
+    Axis(const mjModel* m,const std::string& name)
+        : joint(mj_name2id(m,mjOBJ_JOINT,name.c_str())),
+          motor(mj_name2id(m,mjOBJ_ACTUATOR,(name+"_open").c_str())) {
+      if(joint<0 || motor<0 || !m->jnt_limited[joint] || m->actuator_trnid[2*motor]!=joint ||
+         m->actuator_trntype[motor]!=mjTRN_JOINT || m->actuator_gear[6*motor]!=1)
+        throw std::runtime_error("Missing bounded handoff slide");
+    }
+    GuardSample::Slide read(const mjModel* m,const mjData* d,double bend) const {
+      return {d->qpos[m->jnt_qposadr[joint]],d->qvel[m->jnt_dofadr[joint]],
+              m->jnt_range[2*joint],m->jnt_range[2*joint+1],d->ctrl[motor],d->actuator_force[motor],bend};
+    }
+  };
+  const mjModel* m;
+  int matched,terminal,heel;
+  Axis inner,outer;
+  GuardHistory history;
+
+ public:
+  GuardTrace(const mjModel* model,int matched_step)
+      : m(model),matched(matched_step),terminal(mj_name2id(m,mjOBJ_GEOM,"left_terminal")),
+        heel(mj_name2id(m,mjOBJ_GEOM,"left_heel")),inner(m,"left_inner_slide"),outer(m,"left_outer_slide") {
+    if(terminal<0 || heel<0) throw std::runtime_error("Missing handoff pads");
+  }
+
+  // Step2 leaves the pad poses at t. Blade deflections were measured in
+  // prepare at that same pose. Only the slide q and v are at end_s.
+  void sample(const mjData* d,const Extraction& seal,const Joints& drive,int step,double t,bool regular) {
+    const auto& bend=seal.left_bend();
+    GuardSample s;
+    s.step=step;
+    s.t=t;
+    s.end=t+m->opt.timestep;
+    s.ref=drive.applied()[6];
+    s.inner=inner.read(m,d,bend.current[1]);
+    s.outer=outer.read(m,d,bend.current[0]);
+    // Unit-gear joint transmission lengths and speeds still refer to t.
+    s.inner_start=d->actuator_length[inner.motor];
+    s.inner_speed=d->actuator_velocity[inner.motor];
+    s.tip=seal.pad_loads[0];
+    s.heel=seal.pad_loads[1];
+    s.peak=bend.maximum();
+    s.bound=seal.left_margin();
+    std::copy_n(d->geom_xpos+3*terminal,3,s.terminal.begin());
+    std::copy_n(d->geom_xpos+3*heel,3,s.heel_center.begin());
+    history.remember(s,regular,matched);
+  }
+
+  std::string finish() { return history.finish(); }
+};
+
+inline void test_guard_trace() {
+  GuardHistory history;
+  GuardSample s;
+  for(int step=1;step<=9;++step) {
+    s.step=step;
+    s.heel=step==2?.1:0;
+    s.inner.bend=step==3?1e-5:0;
+    s.inner.q=step==4?.0004:.0003;
+    if(step==5) s.bound.value=-1e-6;
+    history.remember(s,step==7,6);
+  }
+  const auto csv=history.finish();
+  if(history.heel.step!=2 || history.inner_bend.step!=3 || history.inner_high.step!=4 ||
+     history.margin_min.step!=5 || history.rows.size()!=8 || !history.rows.contains(6) ||
+     !history.rows.contains(7) || !history.rows.contains(9) || std::count(csv.begin(),csv.end(),'\n')!=9)
+    throw std::runtime_error("Lost handoff guard sample");
+  std::istringstream in(csv);
+  for(std::string line;std::getline(in,line);)
+    if(std::count(line.begin(),line.end(),',')!=32) throw std::runtime_error("Bad handoff guard row");
+}
+
+}  // namespace oring::policy
