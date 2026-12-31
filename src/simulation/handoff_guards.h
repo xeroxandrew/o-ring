@@ -58,7 +58,11 @@ inline Chunk guard_targets(std::istream& in,std::string_view code) {
     return targets;
   }
   if(code=="stride" || code=="tangent") {
-    auto targets=slide_targets(in,"111");
+    // The recording already contains the two scripted arm targets.
+    // Reject a second tape so the limiter cannot see any later script.
+    auto targets=read_chunk(in);
+    if(in.peek()!=std::char_traits<char>::eof() || !in.eof() || in.bad())
+      throw std::runtime_error("Unexpected extra prediction");
     limit_strides(targets,code=="tangent");
     return targets;
   }
@@ -232,7 +236,7 @@ inline void test_guard_targets() {
   for(int j=2;j<6;++j) handoff[2][j]=0;
   for(std::string_view code:{"stride","tangent"}) {
     const bool tangent=code=="tangent";
-    std::istringstream in(bytes());
+    std::istringstream in(bytes().substr(sizeof script));
     const auto out=guard_targets(in,code);
     if(out[0]!=handoff[0] || out[1]!=handoff[1] ||
        out[2][0]!=(tangent?7.5f:6.f) || out[2][1]!=(tangent?10.f:8.f))
@@ -248,10 +252,12 @@ inline void test_guard_targets() {
       if(std::sqrt(sum)>(tangent?2.5:5.)+1e-5 ||
          out[i][6]!=handoff[i][6] || out[i][13]!=handoff[i][13])
         throw std::runtime_error("Exceeded stride bound or changed clips");
-      script[i].fill(tangent?1.f:0.f);
     }
-    std::istringstream changed(bytes());
-    if(guard_targets(changed,code)!=out) throw std::runtime_error("Used future script");
+    std::istringstream extra(bytes());
+    bool rejected=false;
+    try { guard_targets(extra,code); }
+    catch(const std::runtime_error&) { rejected=true; }
+    if(!rejected) throw std::runtime_error("Accepted extra script");
     // An in-bound request on the right must have no effect on the left.
     auto paired=handoff;
     paired[1][12]=2;

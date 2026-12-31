@@ -26,6 +26,12 @@ class SettlementTests(unittest.TestCase):
 
 
 class GuardTests(unittest.TestCase):
+    def test_refinements_apply_one_rule_to_the_original_24_grids(self):
+        trials = guards.GRIDS["refine"]+guards.GRIDS["mesh"]
+        self.assertEqual(len(trials), 24)
+        self.assertEqual(set(trials), {(case, level, "tangent")
+                                       for case in guards.contact.CASES for level in guards.LEVELS})
+
     def test_projection_audit_checks_direction_both_clips_and_each_arm(self):
         def knot(x, y):
             return guards.collection.JOINTS.pack(x, 0, 0, 0, 0, 0, .2, y, 0, 0, 0, 0, 0, .5)
@@ -34,14 +40,16 @@ class GuardTests(unittest.TestCase):
         handoff = prefix+knot(100, -100)*14
         for variant, step in (("stride", 1), ("tangent", 1.5)):
             tape = prefix+b"".join(knot(1+i*step, -2-2*i*step) for i in range(1, 15))
-            guards._check_targets(variant, tape, script, handoff)
+            guards._check_targets(variant, tape, None, handoff)
+            with self.assertRaises(ValueError):
+                guards._check_targets(variant, tape, script, handoff)
             for index in (0, 14, 28, 34, 35, 41, 223):
                 broken = bytearray(tape)
                 broken[index*4+3] ^= 128
                 if not index:
                     broken[3] = 63
                 with self.assertRaises(ValueError):
-                    guards._check_targets(variant, broken, script, handoff)
+                    guards._check_targets(variant, broken, None, handoff)
 
     def test_left_arm_controls_leave_clips_and_right_motion_intact(self):
         pack = guards.collection.JOINTS.pack

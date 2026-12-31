@@ -24,6 +24,8 @@ GRIDS = {
     "isolate": [(case, PRIMARY, variant) for case in contact.CASES for variant in MASKS],
     "correct": [(case, PRIMARY, variant) for case in contact.CASES for variant in (*DIVISORS, "left")],
     "check": [(case, PRIMARY, variant) for case in contact.CASES for variant in BOUNDS],
+    "refine": [(case, level, "tangent") for case in contact.CASES for level in DENSE],
+    "mesh": [(case, level, "tangent") for case in contact.CASES for level in LEVELS if level not in DENSE],
 }
 COMPARE = ("states", "steps", "elapsed_s", "outcome", "guard_pair", "slide_stop", "peak_n", "gap_m",
            "overlap_m", "initial_sha256")
@@ -82,15 +84,19 @@ def _check_bound(variant, tape, handoff):
 
 def _check_targets(variant, tape, script, handoff):
     """Audit every C++ selection, including the unused tail and both clips."""
-    if any(len(chunk) != 16*collection.JOINTS.size for chunk in (tape, script, handoff)):
+    if any(len(chunk) != 16*collection.JOINTS.size for chunk in (tape, handoff)):
         raise ValueError("Missing handoff targets")
+    if variant in BOUNDS:
+        if script is not None:
+            raise ValueError("Unexpected reference script")
+        return _check_bound(variant, tape, handoff)
+    if len(script) != len(handoff):
+        raise ValueError("Missing scripted control")
     for i in (0, 1):
         for j in (0, 7):
             base = (i*14+j)*4
             if script[base:base+24] != handoff[base:base+24]:
                 raise ValueError("Changed scripted arm prefix")
-    if variant in BOUNDS:
-        return _check_bound(variant, tape, handoff)
     for i in range(16):
         for j in range(14):
             slot = slice((14*i+j)*4, (14*i+j+1)*4)
@@ -143,9 +149,9 @@ def evaluate(build, run, plate, source, execute, mark):
     plan = GRIDS[grid]
     scripts, scenes = {}, {}
     mark("guard-fixtures")
-    for case, (nodes, _, phase), _ in plan:
+    for case, (nodes, _, phase), variant in plan:
         p, mode, _ = case
-        if case not in scripts:
+        if variant not in BOUNDS and case not in scripts:
             start, = [c for c, _ in validation.cases(p)[::2] if c["mode"] == mode]
             script, _, _ = path_reference.reference(Path("/artifacts"), p, source["pins"], start)
             scripts[case] = b"".join(collection.JOINTS.pack(*q) for q in script.targets[:16])
@@ -164,13 +170,14 @@ def evaluate(build, run, plate, source, execute, mark):
         handoff = source["inputs"][key]
         ref = source["references"][_key(case, level)]
         matched = int(ref["steps"])
+        script = scripts.get(case)
         item, tape, _ = contact._trial(build, scenes[case[0], level[0], level[2]], case, level,
-                                       scripts[case]+handoff, None, guards=(MASKS.get(variant, variant), matched))
-        _check_targets(variant, tape, scripts[case], handoff)
+                                       (script or b"")+handoff, None, guards=(MASKS.get(variant, variant), matched))
+        _check_targets(variant, tape, script, handoff)
         if (item["initial"] != source["initial"][key]
                 or variant == "handoff" and any(item[k] != ref[k] for k in COMPARE)):
             raise ValueError("Changed the original handoff")
-        item.update(variant=variant, reference=ref, script_sha256=contact._digest(scripts[case]))
+        item.update(variant=variant, reference=ref, script_sha256=contact._digest(script) if script else None)
         return item, _samples(item, build/item["case"]/"guards.csv", matched)
 
     mark("guard-replay")
