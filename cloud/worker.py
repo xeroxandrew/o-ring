@@ -34,13 +34,14 @@ STATION = (
     "src/robotics/policy.h", "src/rendering/policy.h", "src/physics/policy.h",
     "src/physics/impact.h", "src/physics/variation.h", "src/physics/calibration.h", "src/rendering/calibration.h",
     "src/simulation/policy.cpp", "src/simulation/slides.h", "src/simulation/paths.h",
+    "src/simulation/preview.h",
     "cloud/policy.py", "cloud/pi05.py", "cloud/recorded.py", "cloud/repeat.py",
 )
 
 INFERENCE = ("pi05block", "pi05ring", "yamcheck", "pi05refined", "pi05repeat")
 POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE)
 TRAINING = ("lora", "approach")
-PAIRED = ("paired", "approachcheck", "slides", "paths")
+PAIRED = ("paired", "approachcheck", "slides", "paths", "preview")
 GPU = (*INFERENCE, *TRAINING, *PAIRED)
 PILOT = ("pilot", "holdout", "recovery", "stress")
 COLLECTION = ("collect", "control", "outward", "readback", *PILOT)
@@ -220,10 +221,12 @@ def make_job(volume_name: str, experiment: str):
         extra = tuple(f"cloud/{name}.py" for name in
                       ("validation", "validation_video", "paired", "adapt", "approach", "ten", "pilot", "corpus",
                        "collection", "episodes"))
-        if experiment in ("slides", "paths"):
+        if experiment in ("slides", "paths", "preview"):
             extra += ("cloud/slides.py", "cloud/slide_video.py")
-        if experiment == "paths":
+        if experiment in ("paths", "preview"):
             extra += ("cloud/paths.py", "cloud/path_reference.py", "cloud/path_video.py")
+        if experiment == "preview":
+            extra += ("cloud/preview.py", "cloud/preview_video.py")
     if collection:
         if experiment in ("collect", "readback", *PILOT):
             from cloud.episodes import configure
@@ -287,7 +290,7 @@ def make_job(volume_name: str, experiment: str):
             if paired and (fixed_kernels is not True or not replay or plate not in ("A", "B") or tool != "hook"
                            or (experiment != "paired") != ("parent" in replay)):
                 raise ValueError
-            if experiment in ("approachcheck", "slides", "paths"):
+            if experiment in ("approachcheck", "slides", "paths", "preview"):
                 from cloud.approach import UPDATES
                 if (replay["controller"] != "primed" or replay["parent"]["updates"] != 1
                         or replay["summary"]["updates"] != UPDATES):
@@ -459,7 +462,7 @@ def make_job(volume_name: str, experiment: str):
                 # An offline worker cannot stage a large return value in blob
                 # storage. Budget the 24 s clip plus its burst and metadata
                 # below the 2 MiB inline limit, preserving all camera frames.
-                rate = ("-maxrate", "540k", "-bufsize", "900k") if experiment == "paths" else ()
+                rate = ("-maxrate", "540k", "-bufsize", "900k") if experiment in ("paths", "preview") else ()
                 execute(*encode, "-framerate", "30" if policy or collection else "20", "-i", frames / "%d.ppm", "-an", "-c:v",
                         "libx264", "-threads", "2", "-crf", "17", *rate, "-pix_fmt", "yuv420p",
                         *(["-vf", "tpad=stop_mode=clone:stop=19"] if capture or experiment in SHALLOW else []),
@@ -489,7 +492,10 @@ def make_job(volume_name: str, experiment: str):
                     nonlocal stage
                     stage = label
 
-                if experiment == "paths":
+                if experiment == "preview":
+                    from cloud.preview import evaluate, render_report
+                    evaluate(build, run, plate, replay, execute, mark)
+                elif experiment == "paths":
                     from cloud.paths import evaluate, render_report
                     evaluate(build, run, plate, replay, execute, mark)
                 elif experiment == "slides":
@@ -641,7 +647,8 @@ def make_job(volume_name: str, experiment: str):
             if collection or paired:
                 import traceback
                 sites = [str(f.lineno) for f in traceback.extract_tb(exc.__traceback__)
-                         if Path(f.filename).name in ("paths.py", "path_reference.py", "path_video.py",
+                         if Path(f.filename).name in ("preview.py", "preview_video.py",
+                                                      "paths.py", "path_reference.py", "path_video.py",
                                                       "slides.py", "slide_video.py",
                                                       "validation.py", "validation_video.py", "paired.py",
                                                       "adapt.py", "approach.py", "collection.py",

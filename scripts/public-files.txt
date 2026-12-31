@@ -37,6 +37,8 @@ cloud/launch.py
 cloud/peel_report.py
 cloud/pi05.py
 cloud/policy.py
+cloud/preview.py
+cloud/preview_video.py
 cloud/recorded.py
 cloud/repeat.py
 cloud/report.py
@@ -96,6 +98,7 @@ src/simulation/contact.cpp
 src/simulation/extraction.cpp
 src/simulation/paths.h
 src/simulation/policy.cpp
+src/simulation/preview.h
 src/simulation/slides.h
 src/simulation/reference.cpp
 src/simulation/station.cpp
@@ -122,6 +125,7 @@ tests/test_paired.py
 tests/test_path_reference.py
 tests/test_paths.py
 tests/test_policy.py
+tests/test_preview.py
 tests/test_slides.py
 tests/test_publication.py
 tests/test_recorded.py
