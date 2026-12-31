@@ -24,7 +24,7 @@ The [30 Hz controller](STATUS.md#guarded-command-replay) replayed all eight scri
 
 The [clearance check](STATUS.md#outward-clearance) passed all 30 replays. The narrowest margin at the finest step was 0.984 µm. We then recorded [12 scripted demonstrations and eight held-out runs](STATUS.md#demonstration-pilot) on A and B. [Reproduce the split](docs/cloud.md#demonstration-pilot) · [Watch the attempts](https://github.com/xeroxandrew/o-ring/releases/tag/station-pilot)
 
-One [LoRA update](STATUS.md#action-expert-lora) reduced training loss by 3.05%. On [four held-out starts](STATUS.md#paired-validation), pretrained π0.5 and the adapter both scored 0/4 with each controller. Neither engaged the ring. [Watch both models side by side](https://github.com/xeroxandrew/o-ring/releases/tag/station-validation)
+After [48 additional LoRA updates](STATUS.md#approach-training), mean joint error fell 26% over the first four predicted commands on the training demonstrations. On the four held-out starts, pretrained π0.5 and both adapters scored 0/4. The continued adapter hit the rim on both B starts before it could replan. [Watch A and B side by side with the pretrained policy](https://github.com/xeroxandrew/o-ring/releases/tag/station-approach)
 
 ## Run the station
 

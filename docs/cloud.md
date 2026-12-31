@@ -403,7 +403,7 @@ For an approved [paired comparison](#paired-validation), set `allow_comparison` 
 .\.venv\Scripts\python.exe -B -m cloud.launch run approachcheck --plate B --tool hook --fixed-kernels --primed --video-draft $tag
 ```
 
-Both commands require a verified independent reload. They use the same four validation starts and demonstration tracker as the earlier comparison. Keep every early stop in the denominator.
+Both commands require a verified independent reload. They use the same four validation starts and demonstration tracker as the earlier comparison. Keep every early stop in the denominator. [Results and videos](../STATUS.md#approach-training)
 
 ## Private limits
 
