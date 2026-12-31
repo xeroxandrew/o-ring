@@ -546,10 +546,16 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
                 except (IndexError, KeyError, OSError, TypeError, ValueError):
                     raise Blocked("Unable to verify both original handoffs.") from None
             else:
-                replay = slides.source(plate, source, prior, lookup, volume_name(),
-                                       frames=16 if experiment == "armhandoff" else None)
-        if experiment in HANDOFF_CONTACT and replay.get("controller") != "primed":
-            raise Blocked("Handoff contact checks require the original controller.")
+                try:
+                    replay = slides.source(plate, source, prior, lookup, volume_name(),
+                                           frames=16 if experiment in ("armhandoff", "bounded") else None)
+                    if experiment == "bounded":
+                        from cloud import bounded
+                        replay = bounded.source(plate, replay, lookup, volume_name())
+                except (IndexError, KeyError, OSError, TypeError, ValueError):
+                    raise Blocked("Unable to verify the recorded comparison.") from None
+        if experiment in ("bounded", *HANDOFF_CONTACT) and replay.get("controller") != "primed":
+            raise Blocked("Handoff checks require the original controller.")
         metered, billed, _, _ = usage()
         reserved = check(cfg, rows, metered, billed, experiment)
         key = artifacts.new_id()

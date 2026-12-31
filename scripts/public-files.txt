@@ -14,6 +14,8 @@ cloud/__init__.py
 cloud/adapt.py
 cloud/approach.py
 cloud/artifacts.py
+cloud/bounded.py
+cloud/bounded_video.py
 cloud/capture_report.py
 cloud/collection.py
 cloud/compare.py
@@ -120,6 +122,8 @@ tests/test_approach.py
 tests/test_approach_data.py
 tests/test_approach_launch.py
 tests/test_artifacts.py
+tests/test_bounded.py
+tests/test_bounded_video.py
 tests/test_capture_report.py
 tests/test_collection.py
 tests/test_pilot.py

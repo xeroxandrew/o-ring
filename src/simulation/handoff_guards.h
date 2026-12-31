@@ -11,9 +11,9 @@
 
 namespace oring::policy {
 
-// Use each arm's first two knots to bound successive joint targets.
-// The tangent variant centers the bound one original stride ahead.
-inline void limit_strides(Chunk& targets,bool tangent) {
+// The initial two knots set each arm's stride for the whole handoff.
+// Recomputing it on a later preview would compound earlier corrections.
+inline void limit_strides(Chunk& targets,bool tangent,const Chunk& initial) {
   using Vector=std::array<double,6>;
   auto norm=[](const Vector& x) {
     double sum=0;
@@ -22,7 +22,7 @@ inline void limit_strides(Chunk& targets,bool tangent) {
   };
   for(int arm:{0,7}) {
     Vector stride;
-    for(int j=0;j<6;++j) stride[j]=double(targets[1][arm+j])-targets[0][arm+j];
+    for(int j=0;j<6;++j) stride[j]=double(initial[1][arm+j])-initial[0][arm+j];
     const double radius=norm(stride)*(tangent?.5:1.);
     for(int i=2;i<16;++i) {
       const auto& prev=targets[i-1];
@@ -42,6 +42,10 @@ inline void limit_strides(Chunk& targets,bool tangent) {
       for(int j=0;j<6;++j) next[arm+j]=static_cast<float>(center[j]+delta[j]*scale);
     }
   }
+}
+
+inline void limit_strides(Chunk& targets,bool tangent) {
+  limit_strides(targets,tangent,targets);
 }
 
 // Apply the correction before the tracker sees any preview.

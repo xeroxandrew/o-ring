@@ -447,7 +447,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
         tape.push_back(request(frame,drive.read(observation.get()),*cam));
         // Store the applied chunk before deriving any preview knots.
         // Replay consumes this same tape without querying the model again.
-        isolation.apply(frame,tape.back());
+        isolation.apply(frame,tape.back(),tape.size()>1?&tape[tape.size()-2]:nullptr);
       }
       refresh(plan,frame,tape.at(frame/window));
     }
@@ -717,7 +717,8 @@ int main(int argc,char** argv) try {
   const bool script=argc==13 && std::string_view(argv[8])=="--paths-script";
   const bool isolate=(argc==11 || argc==12) && std::string_view(argv[8])=="--preview";
   const auto variant=(argc==11 || argc==12)?std::string_view(argv[8]):std::string_view{};
-  const int handoff=variant=="--handoff-fine"?4:variant=="--handoff"?1:0;
+  const bool bounded=variant=="--bounded";
+  const int handoff=bounded?16:variant=="--handoff-fine"?4:variant=="--handoff"?1:0;
   if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11 && !script && !isolate && !handoff && !grid)
     throw std::runtime_error("Invalid policy arguments");
   auto model=oring::variation::load(argv[1],replay?argv[6]:"");
@@ -821,9 +822,17 @@ int main(int argc,char** argv) try {
   // oring_policy scene output frames plate refined 4 seed --handoff mode 111
   // oring_policy scene output frames plate refined 4 seed --handoff mode script stop1,stop2,...
   // --handoff-fine accepts the same arguments and refines frames 1 through 15.
+  // oring_policy scene output frames plate refined 4 seed --bounded mode tangent|original prefix.bin
+  // oring_policy scene output frames plate refined 4 seed --bounded mode script
   const auto counts=argc==12?std::optional<std::string_view>(argv[11]):std::nullopt;
   PreviewPlan isolation;
-  if(handoff && argc==12 && std::string_view(argv[10])=="001") {
+  if(bounded) {
+    if(seed==2008) throw std::runtime_error("Unexpected handoff start");
+    std::ifstream input;
+    if(argc==12) input.open(argv[11],std::ios::binary);
+    isolation=PreviewPlan::bounded(argv[10],argc==12?&input:nullptr);
+    progressive_floor(m,6.25e-6/handoff);
+  } else if(handoff && argc==12 && std::string_view(argv[10])=="001") {
     std::ifstream input(argv[11],std::ios::binary);
     isolation=PreviewPlan::handoff(input);
   } else if(isolate || handoff) isolation=PreviewPlan::parse(argv[10],counts,handoff);

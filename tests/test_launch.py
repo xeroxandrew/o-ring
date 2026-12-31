@@ -86,6 +86,83 @@ class LaunchTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(launch.Blocked):
                 launch.check(dict(cfg, phase=launch.PHASE[name]), [], 0, 0, "armhandoff")
 
+    def test_bounded_replans_use_their_own_gpu_reservations(self):
+        cfg = dict(self.cfg, phase="bounded", gpu_second=2, gpu_overhead=7, gpu_reserve=280000,
+                   max_runs=2, allocation=560000, lifetime_limit=800000, verified_credit=800000, workspace_limit=800000)
+        self.assertEqual(launch.estimate(cfg), (74*1440, 74*3722+7))
+        slot = dict(event="reserve", phase="bounded", experiment="bounded", amount=280000)
+        self.assertEqual(launch.check(cfg, [slot], 0, 0, "bounded"), 280000)
+        with self.assertRaises(launch.Blocked):
+            launch.check(cfg, [slot, slot], 0, 0, "bounded")
+        for name in ("armhandoff", "handoffguards", "lora", "approachcheck"):
+            with self.subTest(name=name), self.assertRaises(launch.Blocked):
+                launch.check(cfg, [], 0, 0, name)
+            with self.subTest(name=name), self.assertRaises(launch.Blocked):
+                launch.check(dict(cfg, phase=launch.PHASE[name]), [], 0, 0, "bounded")
+
+    def test_bounded_pins_single_plate_inputs_before_reservation(self):
+        opts = dict(plate="A", tool="hook", fixed_kernels=True, primed=True, video_draft="station-bounded-replans")
+        cfg = dict(phase="bounded")
+        with (tempfile.TemporaryDirectory() as folder, patch.object(launch, "PRIVATE", Path(folder)),
+              patch.object(launch, "LEDGER", Path(folder)/"ledger"), patch.object(launch, "draft_id") as draft,
+              patch.object(launch, "current_source"), patch.object(launch, "volume_name", return_value="example"),
+              patch.object(launch, "_approach_source", return_value=({}, None)),
+              patch.object(launch, "_validation_source", return_value={}), patch("cloud.slides.source") as source,
+              patch("cloud.bounded.source", return_value=dict(controller="primed")) as bounded,
+              patch.object(launch, "usage", side_effect=StopIteration) as usage):
+            for change in (dict(fixed_kernels=False), dict(primed=False), dict(tool="probe"), dict(plate="AB"),
+                           dict(plate="C"), dict(reload=True),
+                           dict(replay_from="hook-a-"+"a"*12), dict(grid="mesh")):
+                with self.subTest(change=change), self.assertRaises(launch.Blocked):
+                    launch.launch(cfg, "bounded", **dict(opts, **change))
+            draft.assert_not_called()
+            for side_effect in (ValueError, None):
+                bounded.side_effect = side_effect
+                bounded.return_value = dict(controller="hold")
+                with self.assertRaises(launch.Blocked):
+                    launch.launch(cfg, "bounded", **opts)
+            usage.assert_not_called()
+            bounded.return_value = dict(controller="primed")
+            for plate in ("A", "B"):
+                source.reset_mock()
+                bounded.reset_mock()
+                with self.assertRaises(StopIteration):
+                    launch.launch(cfg, "bounded", **dict(opts, plate=plate))
+                source.assert_called_once_with(plate, {}, {}, launch.lookup, "example", frames=16)
+                bounded.assert_called_once_with(plate, source.return_value, launch.lookup, "example")
+
+    @patch("subprocess.run", side_effect=AssertionError)
+    def test_bounded_worker_checks_live_inputs_and_dispatches_offline(self, execute):
+        from cloud.worker import make_job
+        sdk = self.mock_modal()
+        with patch.dict("sys.modules", {"modal": sdk}):
+            app, job = make_job("example", "bounded")
+        sdk.Volume.from_name.assert_called_once_with("example", create_if_missing=False)
+        limits = app.function.call_args.kwargs
+        for key, value in dict(block_network=True, max_containers=1, retries=0, gpu="A100-80GB",
+                               cpu=(8, 8), memory=(65536, 65536), timeout=3600).items():
+            self.assertEqual(limits[key], value)
+        sources = {call.args[1] for call in sdk.Image.debian_slim.return_value.add_local_file.call_args_list}
+        for module in ("bounded", "bounded_video", "handoff", "handoff_video", "handoff_guards", "handoff_guards_video",
+                       "handoff_contact", "handoff_contact_video", "handoff_impulse", "preview", "path_reference", "slides"):
+            self.assertIn(f"/root/cloud/{module}.py", sources)
+        replay = dict(controller="primed", parent={"updates": 1}, summary={"updates": 48})
+        opts = dict(plate="A", tool="hook", fixed_kernels=True, video_draft="station-bounded-replans", replay=replay)
+        for change in (dict(plate="AB"), dict(plate="C"), dict(tool="probe"), dict(fixed_kernels=False),
+                       dict(video_draft="local.mp4"), dict(video_draft=None), dict(replay=dict(replay, retry={})),
+                       dict(replay=dict(replay, grid="mesh")), dict(replay=dict(replay, controller="hold")),
+                       dict(replay=dict(replay, parent={"updates": 2})), dict(replay=dict(replay, summary={"updates": 1}))):
+            with self.subTest(change=change):
+                self.assertEqual(job("art_"+"1"*32, "a"*40, **dict(opts, **change))["failure"], "inputs")
+        execute.assert_not_called()
+        execute.side_effect = None
+        execute.return_value.stdout = b"log"
+        with patch("cloud.bounded.evaluate", side_effect=StopIteration) as evaluate:
+            for plate in ("A", "B"):
+                result = job("art_"+"1"*32, "a"*40, **dict(opts, plate=plate))
+                self.assertEqual(result["failure"], "simulation")
+                self.assertEqual(evaluate.call_args.args[2:4], (plate, replay))
+
     @patch("cloud.launch.command", side_effect=AssertionError)
     def test_arm_handoff_requires_primed_fixed_kernels_and_a_release(self, command):
         options = dict(plate="A", tool="hook", fixed_kernels=True, primed=True, video_draft="station-armhandoff")

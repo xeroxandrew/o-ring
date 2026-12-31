@@ -1,4 +1,5 @@
 #pragma once
+#include "handoff_guards.h"
 #include "slides.h"
 #include <algorithm>
 #include <charconv>
@@ -64,7 +65,38 @@ struct PreviewPlan {
     return result;
   }
 
-  void apply(int frame,Chunk& prediction) const {
+  // The live controller gets just two rows of the verified handoff.
+  // The separate script client supplies all of its own requests.
+  static PreviewPlan bounded(std::string_view code,std::istream* in) {
+    PreviewPlan result{code,{},handoff_frames,{}};
+    if(code=="script" && !in) return result;
+    if((code!="original" && code!="tangent") || !in)
+      throw std::runtime_error("Invalid bounded handoff");
+    auto& prefix=result.start.emplace();
+    for(int i=0;i<2;++i) {
+      if(!in->read(reinterpret_cast<char*>(prefix[i].data()),sizeof(State)))
+        throw std::runtime_error("Missing handoff prefix");
+      for(float x:prefix[i]) if(!std::isfinite(x)) throw std::runtime_error("Invalid handoff prefix");
+    }
+    require_end(*in);
+    return result;
+  }
+
+  void apply(int frame,Chunk& prediction,const Chunk* previous=nullptr) const {
+    if(code=="original" || code=="tangent") {
+      if(!start || frame<0 || frame>=handoff_frames || frame%4 || (frame && !previous))
+        throw std::runtime_error("Missing handoff history");
+      if(frame && code=="original") return;
+      // The preceding segment ended at knot 4 with a tangent set by
+      // knots 3, 4 and 5. Keep that endpoint and its forward neighbour.
+      // Both clips take the new prediction immediately.
+      for(int i=0;i<2;++i) for(int arm:{0,7}) {
+        const auto& q=frame?(*previous)[4+i]:(*start)[i];
+        std::copy_n(q.begin()+arm,6,prediction[i].begin()+arm);
+      }
+      if(code=="tangent") limit_strides(prediction,true,*start);
+      return;
+    }
     if(frame==0 && start) replace_arms(*start,prediction);
   }
 
@@ -105,7 +137,57 @@ inline std::string preview_stop(const mjModel* m,const mjData* d,int joint) {
   throw std::runtime_error("Stopped slide inside travel bounds");
 }
 
+inline void test_bounded_handoff() {
+  Chunk prefix{};
+  prefix[1][0]=1;
+  prefix[1][7]=-2;
+  const std::string bytes(reinterpret_cast<const char*>(&prefix),2*sizeof(State));
+  std::istringstream a(bytes),b(bytes);
+  const auto tangent=PreviewPlan::bounded("tangent",&a);
+  const auto original=PreviewPlan::bounded("original",&b);
+  const auto script=PreviewPlan::bounded("script",nullptr);
+  Chunk previous{};
+  for(int frame:{0,4,8,12}) {
+    Chunk raw{};
+    for(int i=0;i<16;++i) {
+      raw[i][0]=100;
+      raw[i][7]=-100;
+      raw[i][6]=(frame+i)/32.f;
+      raw[i][13]=1-raw[i][6];
+    }
+    auto unchanged=raw,control=raw,applied=raw;
+    const auto* last=frame?&previous:nullptr;
+    script.apply(frame,unchanged,last);
+    original.apply(frame,control,last);
+    tangent.apply(frame,applied,last);
+    auto expected=raw;
+    if(!frame) for(int i=0;i<2;++i) for(int j=0;j<14;++j)
+      if(j%7!=6) expected[i][j]=prefix[i][j];
+    if(unchanged!=raw || control!=expected) throw std::runtime_error("Changed control");
+    if(!frame) {
+      limit_strides(expected,true);
+      if(applied!=expected) throw std::runtime_error("Changed first bounded chunk");
+    } else {
+      auto alternate=raw;
+      alternate[2][0]=-100;
+      tangent.apply(frame,alternate,last);
+      if(alternate[0]!=applied[0] || alternate[1]!=applied[1] ||
+         alternate[2][0]!=applied[1][0]+.5f)
+        throw std::runtime_error("Ignored fresh prediction or lost replan boundary");
+    }
+    for(int i=0;i<16;++i) {
+      // Always saturating, the correction adds half the ORIGINAL stride.
+      const float x=frame+i?1+1.5f*(frame+i-1):0;
+      if(applied[i][0]!=x || applied[i][7]!=-2*x ||
+         applied[i][6]!=raw[i][6] || applied[i][13]!=raw[i][13])
+        throw std::runtime_error("Changed stride or clip at replan");
+    }
+    previous=applied;
+  }
+}
+
 inline void test_preview() {
+  test_bounded_handoff();
   Chunk script{},learned{};
   for(int k=0;k<16;++k) for(int j=0;j<14;++j) {
     script[k][j]=1+14*k+j;
@@ -132,6 +214,13 @@ inline void test_preview() {
     catch(const std::runtime_error&) { return; }
     throw std::runtime_error("Accepted malformed preview");
   };
+  const auto rows=bytes.substr(0,2*sizeof(State));
+  for(const auto& bad:{rows.substr(1),rows+"x",bytes})
+    reject([&] { std::istringstream in(bad); PreviewPlan::bounded("tangent",&in); });
+  for(auto code:{"script","001","111"})
+    reject([&] { std::istringstream in(rows); PreviewPlan::bounded(code,&in); });
+  reject([] { PreviewPlan::bounded("original",nullptr); });
+  reject([&] { std::istringstream in(rows); PreviewPlan::bounded("tangent",&in).apply(4,learned); });
   for(auto code:{"","00","0001","0x1","script"})
     reject([&] { PreviewPlan::parse(code,std::nullopt); });
   reject([] { PreviewPlan::parse("111","1"); });
