@@ -35,6 +35,7 @@ STATION = (
     "src/physics/impact.h", "src/physics/variation.h", "src/physics/calibration.h", "src/rendering/calibration.h",
     "src/simulation/policy.cpp", "src/simulation/slides.h", "src/simulation/paths.h",
     "src/simulation/preview.h", "src/simulation/contact_grid.h",
+    "src/simulation/floor_response.h", "src/simulation/impulse.h",
     "cloud/policy.py", "cloud/pi05.py", "cloud/recorded.py", "cloud/repeat.py",
 )
 
@@ -42,9 +43,10 @@ INFERENCE = ("pi05block", "pi05ring", "yamcheck", "pi05refined", "pi05repeat")
 POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE)
 TRAINING = ("lora", "approach")
 DIAGNOSTICS = ("slides", "paths", "preview", "armhandoff")
-HANDOFF_CONTACT = ("handoffseed", "handoffcontact")
+HANDOFF_SWEEPS = ("handoffcontact", "handoffimpulse")
+HANDOFF_CONTACT = ("handoffseed", *HANDOFF_SWEEPS)
 PAIRED = ("paired", "approachcheck", *DIAGNOSTICS, *HANDOFF_CONTACT)
-GPU = (*INFERENCE, *TRAINING, *(name for name in PAIRED if name != "handoffcontact"))
+GPU = (*INFERENCE, *TRAINING, *(name for name in PAIRED if name not in HANDOFF_SWEEPS))
 PILOT = ("pilot", "holdout", "recovery", "stress")
 COLLECTION = ("collect", "control", "outward", "readback", *PILOT)
 
@@ -58,13 +60,13 @@ def worker_cores(experiment):
 
 
 def worker_memory_gib(experiment):
-    if experiment in COLLECTION or experiment == "handoffcontact":
+    if experiment in COLLECTION or experiment in HANDOFF_SWEEPS:
         return 16
     return 64 if experiment in GPU else 8
 
 
 def worker_timeout(experiment):
-    if experiment in ("outward", "handoffcontact"):
+    if experiment in ("outward", *HANDOFF_SWEEPS):
         return 3600
     if experiment == "lora" or experiment in PILOT:
         return 2100
@@ -218,7 +220,7 @@ def make_job(volume_name: str, experiment: str):
     if gpu:
         from cloud.pi05 import configure
         image = configure(image)
-    elif experiment == "handoffcontact":
+    elif experiment in HANDOFF_SWEEPS:
         # The CPU sweep reads the recorded targets. Only the charts need Pillow.
         image = image.pip_install("pillow==11.2.1")
     extra = ()
@@ -237,6 +239,8 @@ def make_job(volume_name: str, experiment: str):
             extra += ("cloud/handoff.py", "cloud/handoff_video.py")
         if experiment in HANDOFF_CONTACT:
             extra += ("cloud/handoff_contact.py", "cloud/handoff_contact_video.py")
+        if experiment == "handoffimpulse":
+            extra += ("cloud/handoff_impulse.py",)
     if collection:
         if experiment in ("collect", "readback", *PILOT):
             from cloud.episodes import configure
@@ -295,7 +299,7 @@ def make_job(volume_name: str, experiment: str):
             if station and not VIDEO_TAG.fullmatch(video_draft or ""):
                 raise ValueError
             combined = experiment in ("armhandoff", "handoffseed") and plate == "AB"
-            sweep = experiment == "handoffcontact"
+            sweep = experiment in HANDOFF_SWEEPS
             if experiment in HANDOFF_CONTACT and plate != "AB":
                 raise ValueError
             if plate == "AB" and not (combined or sweep):
@@ -305,10 +309,15 @@ def make_job(volume_name: str, experiment: str):
                 raise ValueError
             if paired and (fixed_kernels is not True or not replay or tool != "hook"
                            or plate not in ("A", "B", "AB") or combined != ("retry" in replay)
-                           or (experiment not in ("paired", "handoffcontact")) != ("parent" in replay)):
+                           or (experiment not in ("paired", *HANDOFF_SWEEPS)) != ("parent" in replay)):
                 raise ValueError
             if sweep:
-                from cloud.handoff_contact import GRIDS
+                if experiment == "handoffimpulse":
+                    from cloud.handoff_impulse import GRIDS, SEED
+                    if replay["recording"] != SEED:
+                        raise ValueError
+                else:
+                    from cloud.handoff_contact import GRIDS
                 if replay["grid"] not in GRIDS or replay["controller"] != "primed":
                     raise ValueError
             if combined:
@@ -496,9 +505,11 @@ def make_job(volume_name: str, experiment: str):
                 stage = "encode"
                 encode = ("ffmpeg", "-v", "error", "-nostdin")
                 # An offline worker cannot stage a large return value in blob
-                # storage. Budget the 24 s clip plus its burst and metadata
+                # storage. Budget the clip plus its burst and metadata
                 # below the 2 MiB inline limit, preserving all camera frames.
-                rate = ("-maxrate", "540k", "-bufsize", "900k") if trace_paths else ()
+                # The impulse baseline adds a fourth panel for 28 s total.
+                peak = "500k" if experiment == "handoffimpulse" else "540k"
+                rate = ("-maxrate", peak, "-bufsize", "900k") if trace_paths else ()
                 execute(*encode, "-framerate", "30" if policy or collection else "20", "-i", frames / "%d.ppm", "-an", "-c:v",
                         "libx264", "-threads", "2", "-crf", "17", *rate, "-pix_fmt", "yuv420p",
                         *(["-vf", "tpad=stop_mode=clone:stop=19"] if capture or experiment in SHALLOW else []),
@@ -529,7 +540,9 @@ def make_job(volume_name: str, experiment: str):
                     stage = label
 
                 if paired:
-                    if experiment in HANDOFF_CONTACT:
+                    if experiment == "handoffimpulse":
+                        from cloud.handoff_impulse import evaluate, render_report
+                    elif experiment in HANDOFF_CONTACT:
                         from cloud.handoff_contact import evaluate, render_report
                     elif experiment == "armhandoff":
                         from cloud.handoff import evaluate, render_report
@@ -687,7 +700,7 @@ def make_job(volume_name: str, experiment: str):
             if collection or paired:
                 import traceback
                 sites = [str(f.lineno) for f in traceback.extract_tb(exc.__traceback__)
-                         if Path(f.filename).name in ("handoff_contact.py", "handoff_contact_video.py",
+                         if Path(f.filename).name in ("handoff_impulse.py", "handoff_contact.py", "handoff_contact_video.py",
                                                       "handoff.py", "handoff_video.py",
                                                       "preview.py", "preview_video.py",
                                                       "paths.py", "path_reference.py", "path_video.py",

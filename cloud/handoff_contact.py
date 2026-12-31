@@ -212,15 +212,20 @@ def compare(items):
     return comparisons
 
 
-def _trial(build, scene, case, level, raw, checks):
+def _trial(build, scene, case, level, raw, checks, *, floor_us=None):
     p, mode, label = case
     nodes, factor, phase = level
     key = _key(*case)
     name = f"{key}-{nodes}-{factor}-{phase}"
+    if floor_us is not None:
+        name += f"-floor{floor_us}"
     seed, = [c["seed"] for c, _ in validation.cases(p)[::2] if c["mode"] == mode]
     out = build/name
     out.mkdir()
-    cmd = [build/"oring_policy", scene, out, p, "--contact-grid", mode, str(seed), str(nodes), str(factor), phase]
+    flag = "--impulse" if floor_us is not None else "--contact-grid"
+    cmd = [build/"oring_policy", scene, out, p, flag, mode, str(seed), str(nodes), str(factor), phase]
+    if floor_us is not None:
+        cmd.append(str(floor_us))
     if checks:
         cmd.append("001")
     subprocess.run(cmd, input=raw, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -243,6 +248,8 @@ def _trial(build, scene, case, level, raw, checks):
         raise ValueError("Invalid first prediction interval")
     if checks and any(item[k] != v for k, v in checks[key][str(factor)].items()):
         raise ValueError("Original handoff did not reproduce")
+    if floor_us is not None:
+        item.update(floor_us=floor_us, impulse=json.loads((out/"impulse.json").read_bytes()))
     return item, tape, _trace(out, item)
 
 

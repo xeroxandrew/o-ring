@@ -8,6 +8,8 @@
 #include "../rendering/calibration.h"
 #include "collection.h"
 #include "contact_grid.h"
+#include "floor_response.h"
+#include "impulse.h"
 #include "paths.h"
 #include "preview.h"
 #include "slides.h"
@@ -334,6 +336,7 @@ struct Result {
   int blend_start;
   std::string slides,extrema,paths,slide_stop;
   std::pair<std::string,std::string> contacts;
+  std::string impulse;
   bool operator==(const Result&) const = default;
 };
 
@@ -358,7 +361,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
            const std::string& controller="hold",const std::string& model_label="",
            std::ostream* diagnostics=nullptr,
            std::ostream* margins=nullptr,SlideMode slide_mode=SlideMode::off,PathPlan paths={},
-           const PreviewPlan& isolation={},bool grid=false) {
+           const PreviewPlan& isolation={},bool grid=false,int floor_us=0) {
   const bool replay=task=="replay";
   const bool handoff=grid || isolation.frames==PreviewPlan::handoff_frames;
   const bool mixed=slide_mode==SlideMode::mixed;
@@ -386,6 +389,15 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   if(impact) hit.emplace(m,factor);
   std::optional<ContactGrid> contacts;
   if(grid) contacts.emplace(m);
+  std::optional<ImpulseTrace> impulses;
+  if(floor_us) {
+    // Cutoffs are common original camera-grid ticks, strictly before
+    // the earliest guard on each of the three reference trajectories.
+    if(seed==1007) impulses.emplace(m,12800,12992);
+    else if(seed==1008) impulses.emplace(m,6720,21332);
+    else if(seed==2007) impulses.emplace(m,7040,7612);
+    else throw std::runtime_error("Unknown impulse window");
+  }
   const double dt=m->opt.timestep;
   const Clock clock=handoff?Clock::handoff(dt,factor):Clock{dt,refined?16:1,replay?factor:1};
   if(paths.frames && (paths.frames>length ||
@@ -529,6 +541,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
         const int period=frame==0?64:4*factor;
         contacts->sample(d,*seal,step+1,clock.time(step),(step-begin)%period==0 || step+1==last);
       }
+      if(impulses) impulses->sample(d,*seal,step+1,clock.time(step));
       if(paths.enabled && (paths.record(frame,step,begin,last,!stop.empty(),clock.subdivisions) ||
                            isolation.record(step+1))) {
         path<<step+1<<','<<clock.time(step);
@@ -603,7 +616,8 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   return {trace.str(),row.str(),pair,hit?hit->summary():"",views.str(),housing,blend_start,
           slides?slides->trace():"",slides?slides->extrema(d,seal->stopped_slide):"",path.str(),
           (grid || isolation.enabled())?preview_stop(m,d,seal->stopped_slide):"",
-          contacts?contacts->finish():std::pair<std::string,std::string>{}};
+          contacts?contacts->finish():std::pair<std::string,std::string>{},
+          impulses?impulses->finish():""};
 }
 
 void save(const fs::path& dir,const Result& sample) {
@@ -627,6 +641,10 @@ void save(const fs::path& dir,const Result& sample) {
     std::ofstream contacts(dir/"contacts.csv"),events(dir/"events.csv");
     if(!(contacts<<sample.contacts.first) || !(events<<sample.contacts.second))
       throw std::runtime_error("Contact grid output");
+  }
+  if(!sample.impulse.empty()) {
+    std::ofstream impulse(dir/"impulse.json");
+    if(!(impulse<<sample.impulse)) throw std::runtime_error("Impulse output");
   }
 }
 
@@ -669,6 +687,8 @@ int main(int argc,char** argv) try {
   if(argc==2 && std::string_view(argv[1])=="--test") {
     test_clock();
     test_contact_grid();
+    test_impulse();
+    test_floor_response();
     test_contact_targets();
     test_validation();
     test_paths();
@@ -677,7 +697,8 @@ int main(int argc,char** argv) try {
     test_targets(); test_policy(); test_score(); test_calibration(); return 0;
   }
   const bool outward=(argc==8 || argc==9) && std::string_view(argv[4])=="--outward";
-  const bool grid=(argc==10 || argc==11) && std::string_view(argv[4])=="--contact-grid";
+  const bool impulses=argc==11 && std::string_view(argv[4])=="--impulse";
+  const bool grid=impulses || ((argc==10 || argc==11) && std::string_view(argv[4])=="--contact-grid");
   const bool replay=argc>=7 && argc<=9 && std::string_view(argv[4])=="--replay";
   const bool script=argc==13 && std::string_view(argv[8])=="--paths-script";
   const bool isolate=(argc==11 || argc==12) && std::string_view(argv[8])=="--preview";
@@ -699,17 +720,22 @@ int main(int argc,char** argv) try {
     // oring_policy scene output plate --contact-grid placement seed nodes factor phase [001]
     const std::string plate=argv[3],placement=argv[5],phase=argv[9];
     if(!validation_case(plate,"refined","4",argv[6],placement,"adapted") ||
-       (phase!="aligned" && phase!="half") || (argc==11 && std::string_view(argv[10])!="001"))
+       (phase!="aligned" && phase!="half") || (!impulses && argc==11 && std::string_view(argv[10])!="001"))
       throw std::runtime_error("Invalid contact replay");
     auto choice=[](std::string_view arg,std::initializer_list<int> allowed) {
       for(int n:allowed) if(arg==std::to_string(n)) return n;
       throw std::runtime_error("Unexpected contact grid");
     };
     const int seed=std::stoi(argv[6]),nodes=choice(argv[7],{96,144,192}),factor=choice(argv[8],{1,2,4,8,16});
-    std::vector<Chunk> tape{contact_targets(std::cin,argc==11)};
+    const int floor_us=impulses?choice(argv[10],{300,75,26,13}):0;
+    if(impulses) {
+      if(factor<8 || seed==2008) throw std::runtime_error("Unexpected impulse case");
+      configure_floor(m,floor_us,6.25e-6/factor);
+    }
+    std::vector<Chunk> tape{contact_targets(std::cin,!impulses && argc==11)};
     auto execute=[&] {
       return run(m,d.get(),nullptr,{},plate,"refined",4,seed,tape,nodes,factor,phase=="half",
-                 false,placement,"primed","",nullptr,nullptr,SlideMode::off,{},{},true);
+                 false,placement,"primed","",nullptr,nullptr,SlideMode::off,{},{},true,floor_us);
     };
     const auto sample=execute();
     m->opt.timestep=6.25e-6;

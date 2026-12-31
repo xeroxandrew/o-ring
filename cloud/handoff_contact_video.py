@@ -93,8 +93,15 @@ def _plot(draw, left, right, top, bottom, rows, peak, span, depth):
 def _card(group, start, end):
     first = group[0]
     model = SOURCES[first["label"] == "continued"][0]
-    canvas, draw = _page(first["plate"], first["mode"][-1], f"π0.5   /   {model}", "Two scripted arm targets")
-    for x, title in ((40, "Ring mesh"), (237, "First tool contact"), (518, "Overlap (µm)"),
+    impulse = first.get("impulse")
+    response = len({c.get("floor_us") for c in group}) > 1
+    note = "Two scripted arm targets"
+    if impulse:
+        note = "Floor response sweep" if response else f'Floor response   {first["floor_us"]} µs'
+        note += f'     /     {1000*impulse["start_s"]:g} – {1000*impulse["cutoff_s"]:g} ms'
+    canvas, draw = _page(first["plate"], first["mode"][-1], f"π0.5   /   {model}", note)
+    for x, title in ((40, "Floor" if response else "Ring mesh"),
+                     (237, "Impulse (µN·s)" if impulse else "First tool contact"), (518, "Overlap (µm)"),
                      (1052, "Largest pad load (mN)"), (1530, "End of replay")):
         _text(draw, x, 130, title, 25, bold=True)
     depth = max(6, math.ceil(max(c["overlap_m"] for c in group)*1e6))
@@ -104,11 +111,20 @@ def _card(group, start, end):
         a, b = [168+round(708*j/len(group)) for j in (i, i+1)]
         draw.line((40, a, 1880, a), fill=LINE, width=2)
         y = (a+b)//2
-        _text(draw, 40, y-44, f'{c["nodes"]} nodes', 25, bold=True)
+        grid = f'{c["floor_us"]} µs' if response else f'{c["nodes"]} nodes'
+        _text(draw, 40, y-44, grid, 25, bold=True)
         _text(draw, 40, y, "Aligned" if c["phase"] == "aligned" else "Half shift", 24, MUTED)
         _text(draw, 40, y+44, f'{6.25/c["factor"]:g} µs', 24)
         touch = next((r for r in c["trace"] if r["step"] == c["events"]["first_tool"]), None)
-        if touch:
+        if impulse:
+            q = c["impulse"]
+            if q["complete"]:
+                _text(draw, 237, y-44, f'Pads   {1e6*sum(q["pad_ns"]):.3f}', 24, bold=True)
+                _text(draw, 237, y, f'Floor   {1e6*q["floor_ns"]:.3f}', 23, MUTED)
+                _text(draw, 237, y+44, f'{q["switches"]} switches', 23, MUTED)
+            else:
+                _text(draw, 237, y, "Window cut short", 23, INVALID)
+        elif touch:
             _text(draw, 237, y-44, f'{1000*touch["t_s"]:.4f} ms', 25, bold=True)
             pair = touch["tool_pair"].replace("_", " ").split(" / ")
             for j, name in enumerate(pair):
@@ -128,8 +144,12 @@ def _card(group, start, end):
         _text(draw, left, 893, f"{1000*start:.3f} ms", 22, MUTED)
         _text(draw, right, 893, f"{1000*end:.3f} ms", 22, MUTED, right=True)
     draw.line((40, 922, 1880, 922), fill=LINE, width=2)
-    _text(draw, 40, 962, "The dashed line marks the 5 µm overlap limit. Peaks cover all solves. The plots focus on contact.", 26)
-    _text(draw, 40, 1020, "Time runs from reset. The step shown applies after the first 33.33 ms. Each end time includes the final solve.", 24, MUTED)
+    if impulse:
+        _text(draw, 40, 962, "Normal impulse includes every solve in the stated window. The floor also supports the ring’s weight.", 26)
+        _text(draw, 40, 1020, "Switches count changes in loaded ring edges. The dashed line marks 5 µm. Peaks cover the full replay.", 24, MUTED)
+    else:
+        _text(draw, 40, 962, "The dashed line marks the 5 µm overlap limit. Peaks cover all solves. The plots focus on contact.", 26)
+        _text(draw, 40, 1020, "Time runs from reset. The step shown applies after the first 33.33 ms. Each end time includes the final solve.", 24, MUTED)
     return canvas, tracks
 
 
@@ -150,11 +170,13 @@ def _frame(card, tracks, fraction, t):
     return image
 
 
-def compose(build: Path, plate: str, cases: list[dict]) -> int:
+def compose(build: Path, plate: str, cases: list[dict], *, floor_sweep=None) -> int:
     """Each seven-second panel tracks measured samples and holds the endpoint for three seconds."""
     if plate != "AB":
         raise ValueError("Expected the A/B handoff comparison")
     groups = _groups(cases)
+    if floor_sweep:
+        groups.append(floor_sweep)
     frames = build/"frames"
     frames.mkdir()
     count = 0
