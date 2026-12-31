@@ -19,9 +19,11 @@ LEVELS = DENSE + [(n, 16, phase) for n in (96, 144) for phase in ("aligned", "ha
 PRIMARY = (192, 16, "aligned")
 MASKS = {"handoff": "111", "script": "000", "arms": "011", "clips": "100"}
 DIVISORS = {"half": 2, "quarter": 4, "eighth": 8, "sixteenth": 16}
+BOUNDS = {"stride": 1., "tangent": .5}
 GRIDS = {
     "isolate": [(case, PRIMARY, variant) for case in contact.CASES for variant in MASKS],
     "correct": [(case, PRIMARY, variant) for case in contact.CASES for variant in (*DIVISORS, "left")],
+    "check": [(case, PRIMARY, variant) for case in contact.CASES for variant in BOUNDS],
 }
 COMPARE = ("states", "steps", "elapsed_s", "outcome", "guard_pair", "slide_stop", "peak_n", "gap_m",
            "overlap_m", "initial_sha256")
@@ -55,16 +57,44 @@ def source(recording, lookup, volume, pins):
     return dict(replay, pins=pins, references=refs)
 
 
+def _check_bound(variant, tape, handoff):
+    """Audit the native projection along the requested direction, allowing float32 rounding."""
+    actual = list(collection.JOINTS.iter_unpack(tape))
+    raw = list(collection.JOINTS.iter_unpack(handoff))
+    if tape[:2*collection.JOINTS.size] != handoff[:2*collection.JOINTS.size]:
+        raise ValueError("Changed the handoff anchor")
+    for offset in (0, 7):
+        arm = slice(offset, offset+6)
+        delta = [b-a for a, b in zip(raw[0][arm], raw[1][arm])]
+        radius = math.hypot(*delta)*BOUNDS[variant]
+        for i in range(2, 16):
+            clip = (14*i+offset+6)*4
+            if tape[clip:clip+4] != handoff[clip:clip+4]:
+                raise ValueError("Changed a clip during arm correction")
+            center = [x+(v if variant == "tangent" else 0.) for x, v in zip(actual[i-1][arm], delta)]
+            length = math.dist(raw[i][arm], center)
+            for x, y, z in zip(center, raw[i][arm], actual[i][arm]):
+                # Compare each component with the nearest point on the segment.
+                expected = y if length <= radius else x+(y-x)*radius/length
+                if not math.isclose(z, expected, rel_tol=6e-8, abs_tol=1e-14):
+                    raise ValueError("Changed arm direction or step bound")
+
+
 def _check_targets(variant, tape, script, handoff):
     """Audit every C++ selection, including the unused tail and both clips."""
     if any(len(chunk) != 16*collection.JOINTS.size for chunk in (tape, script, handoff)):
         raise ValueError("Missing handoff targets")
+    for i in (0, 1):
+        for j in (0, 7):
+            base = (i*14+j)*4
+            if script[base:base+24] != handoff[base:base+24]:
+                raise ValueError("Changed scripted arm prefix")
+    if variant in BOUNDS:
+        return _check_bound(variant, tape, handoff)
     for i in range(16):
         for j in range(14):
             slot = slice((14*i+j)*4, (14*i+j+1)*4)
             channel = 1 if j == 6 else 2 if j == 13 else 0
-            if not channel and i < 2 and script[slot] != handoff[slot]:
-                raise ValueError("Changed scripted arm prefix")
             if variant in MASKS:
                 expected = (handoff if MASKS[variant][channel] == "1" else script)[slot]
             elif i < 2 or j >= 6:
@@ -165,7 +195,7 @@ def evaluate(build, run, plate, source, execute, mark):
                     recording=SEED, reference=REFERENCE, controller="primed", progressive=True,
                     grid=grid, fps=30, chunk=16, window=4, horizon=4, first_dt_s=contact.BASE/16,
                     nodes=sorted({r["nodes"] for r in results}),
-                    masks=MASKS, left_divisors=DIVISORS, anchor_index=1,
+                    masks=MASKS, left_divisors=DIVISORS, anchor_index=1, step_bounds=BOUNDS,
                     channels=["arms", "left_clip", "right_clip"])
     summary = dict(plate=plate, tool="hook", experiment="handoffguards", protocol=protocol, results=results,
                    frames=sum(r["frames"] for r in results), steps=sum(int(r["steps"]) for r in results),
@@ -191,8 +221,9 @@ def render_report(run, tag):
 <title>Handoff guards</title><style>body{{font:16px system-ui;margin:3em;color:#18384a}}
 table{{border-collapse:collapse}}td,th{{text-align:right;padding:6px;border-bottom:1px solid #ccc}}
 pre{{white-space:pre-wrap;overflow-wrap:anywhere}}</style><h1>Left tool at the original stopping solve</h1>
-<p>Arms, left and clips identify the scripted channels. Fractions scale the predicted left arm motion
-from the second target. Dashes mark an earlier stop. Slide position and velocity
+<p>Arms, left and clips identify the scripted channels. Fractions scale left arm motion from the second target.
+Stride limits each arm step to its initial length. Tangent allows half that length around continued motion.
+Dashes mark an earlier stop. Slide position and velocity
 use solve end. Loads, bend and swept distances use solve start. A zero margin alone cannot prove a strike.</p>
 {player(run.name, tag)}<table><tr><th>Start</th><th>Variant</th><th>Nodes</th><th>Phase</th><th>Step (µs)</th>
 <th>Solve</th><th>Open (%)</th><th>Slide (µm)</th><th>Speed (mm/s)</th><th>Heel (mN)</th><th>Bend (µm)</th>

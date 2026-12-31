@@ -11,6 +11,7 @@ from cloud.validation_video import INK, LINE, MUTED, _text
 VARIANTS = {"handoff": "Original handoff", "script": "Full script",
             "arms": "Scripted arms only", "clips": "Scripted clips only"}
 CONTROLS = {"half": "Left motion × 1/2", "quarter": "Left motion × 1/4",
+            "stride": "Both arms, step limit", "tangent": "Both arms, tangent",
             "eighth": "Left motion × 1/8", "sixteenth": "Left motion × 1/16", "left": "Scripted left arm only"}
 
 

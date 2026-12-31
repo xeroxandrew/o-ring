@@ -4,14 +4,47 @@
 #include "slides.h"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <iomanip>
 #include <map>
 #include <sstream>
 
 namespace oring::policy {
 
-// Scale left-arm displacement from the last scripted knot before the
-// tracker sees any preview. The recorded handoff already holds that knot.
+// Use each arm's first two knots to bound successive joint targets.
+// The tangent variant centers the bound one original stride ahead.
+inline void limit_strides(Chunk& targets,bool tangent) {
+  using Vector=std::array<double,6>;
+  auto norm=[](const Vector& x) {
+    double sum=0;
+    for(double v:x) sum+=v*v;
+    return std::sqrt(sum);
+  };
+  for(int arm:{0,7}) {
+    Vector stride;
+    for(int j=0;j<6;++j) stride[j]=double(targets[1][arm+j])-targets[0][arm+j];
+    const double radius=norm(stride)*(tangent?.5:1.);
+    for(int i=2;i<16;++i) {
+      const auto& prev=targets[i-1];
+      auto& next=targets[i];
+      if(radius==0) {
+        std::copy_n(prev.begin()+arm,6,next.begin()+arm);
+        continue;
+      }
+      Vector center,delta;
+      for(int j=0;j<6;++j) {
+        center[j]=prev[arm+j]+(tangent?stride[j]:0.);
+        delta[j]=next[arm+j]-center[j];
+      }
+      const double length=norm(delta);
+      if(length<=radius) continue;
+      const double scale=radius/length;
+      for(int j=0;j<6;++j) next[arm+j]=static_cast<float>(center[j]+delta[j]*scale);
+    }
+  }
+}
+
+// Apply the correction before the tracker sees any preview.
 inline Chunk guard_targets(std::istream& in,std::string_view code) {
   if(code=="111" || code=="011" || code=="100" || code=="000")
     return slide_targets(in,code);
@@ -22,6 +55,11 @@ inline Chunk guard_targets(std::istream& in,std::string_view code) {
     if(in.peek()!=std::char_traits<char>::eof() || !in.eof() || in.bad())
       throw std::runtime_error("Unexpected handoff data");
     for(int i=2;i<16;++i) std::copy_n(script[i].begin(),6,targets[i].begin());
+    return targets;
+  }
+  if(code=="stride" || code=="tangent") {
+    auto targets=slide_targets(in,"111");
+    limit_strides(targets,code=="tangent");
     return targets;
   }
   const int divisor=code=="half"?2:code=="quarter"?4:code=="eighth"?8:code=="sixteenth"?16:0;
@@ -185,6 +223,44 @@ inline void test_guard_targets() {
       if(guard_targets(in,code)!=expected)
         throw std::runtime_error("Incorrect left arm handoff displacement");
     }
+  }
+  // A 3-4-5 stride on the left. The right arm starts at rest.
+  script[0]=handoff[0]={};
+  script[1]=handoff[1]={3,4};
+  handoff[2][0]=30;
+  handoff[2][1]=40;
+  for(int j=2;j<6;++j) handoff[2][j]=0;
+  for(std::string_view code:{"stride","tangent"}) {
+    const bool tangent=code=="tangent";
+    std::istringstream in(bytes());
+    const auto out=guard_targets(in,code);
+    if(out[0]!=handoff[0] || out[1]!=handoff[1] ||
+       out[2][0]!=(tangent?7.5f:6.f) || out[2][1]!=(tangent?10.f:8.f))
+      throw std::runtime_error("Incorrect first limited stride");
+    for(int i=2;i<16;++i) {
+      double sum=0;
+      for(int j=0;j<6;++j) {
+        const double center=double(out[i-1][j])+(tangent?handoff[1][j]:0.);
+        const double delta=out[i][j]-center;
+        sum+=delta*delta;
+        if(out[i][7+j]!=0) throw std::runtime_error("Moved stationary arm");
+      }
+      if(std::sqrt(sum)>(tangent?2.5:5.)+1e-5 ||
+         out[i][6]!=handoff[i][6] || out[i][13]!=handoff[i][13])
+        throw std::runtime_error("Exceeded stride bound or changed clips");
+      script[i].fill(tangent?1.f:0.f);
+    }
+    std::istringstream changed(bytes());
+    if(guard_targets(changed,code)!=out) throw std::runtime_error("Used future script");
+    // An in-bound request on the right must have no effect on the left.
+    auto paired=handoff;
+    paired[1][12]=2;
+    std::fill_n(paired[2].begin()+7,6,0.f);
+    paired[2][12]=tangent?4.5f:2.5f;
+    const auto request=paired[2][12];
+    limit_strides(paired,tangent);
+    if(paired[2][12]!=request || !std::equal(out[2].begin(),out[2].begin()+6,paired[2].begin()))
+      throw std::runtime_error("Coupled arm stride limits");
   }
 }
 

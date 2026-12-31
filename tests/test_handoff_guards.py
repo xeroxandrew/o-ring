@@ -26,6 +26,23 @@ class SettlementTests(unittest.TestCase):
 
 
 class GuardTests(unittest.TestCase):
+    def test_projection_audit_checks_direction_both_clips_and_each_arm(self):
+        def knot(x, y):
+            return guards.collection.JOINTS.pack(x, 0, 0, 0, 0, 0, .2, y, 0, 0, 0, 0, 0, .5)
+        prefix = knot(0, 0)+knot(1, -2)
+        script = prefix+knot(0, 0)*14
+        handoff = prefix+knot(100, -100)*14
+        for variant, step in (("stride", 1), ("tangent", 1.5)):
+            tape = prefix+b"".join(knot(1+i*step, -2-2*i*step) for i in range(1, 15))
+            guards._check_targets(variant, tape, script, handoff)
+            for index in (0, 14, 28, 34, 35, 41, 223):
+                broken = bytearray(tape)
+                broken[index*4+3] ^= 128
+                if not index:
+                    broken[3] = 63
+                with self.assertRaises(ValueError):
+                    guards._check_targets(variant, broken, script, handoff)
+
     def test_left_arm_controls_leave_clips_and_right_motion_intact(self):
         pack = guards.collection.JOINTS.pack
         prefix = pack(*([0.0]*14))+pack(*([1.0]*14))
