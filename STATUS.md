@@ -1,5 +1,81 @@
 # Results
 
+## Demonstration pilot
+
+**Twelve scripted deposits passed on A and B and are available for a first π0.5 adapter test.** Eight more passed on separate placements. No policy ran during collection.
+
+| Split | Placement pairs | A deposits | B deposits | Complete 16-action windows |
+|---|---:|---:|---:|---:|
+| Train | 6 | 6/6 | 6/6 | 1,512 |
+| Validation | 2 | 2/2 | 2/2 | 504 |
+| Test | 2 | 2/2 | 2/2 | 504 |
+
+Each deposit passed twice, first under the native script and then with the recorded targets at 30 Hz. Across these 20 replays the minimum guard margin was 20.007 µm, peak pad load was 14.32 mN and maximum overlap was 3.246 µm. All 128 probes were clear at the end of each run.
+
+The pinned LeRobot loader checked 141 frames per episode, including the three camera images at each frame. After freezing the split we reopened all 2,520 complete windows on the mounted volume and compared their state and 16 targets with the native trace. We found 20 unique full command sequences and 20 distinct RGB streams.
+
+Adjacent windows share 15 actions. The left arm follows 20 distinct command sequences. The right arm repeats one sequence per plate across all splits. Both clips follow the same schedule in all 20 episodes. These data can check whether the training path works. They give little evidence about new tasks, materials or operator behavior. The [teleoperation check](docs/data.md#demonstration-pilot) used cube trajectories only. No human O-ring demonstrations entered the dataset.
+
+### Delayed release
+
+The first retry on A tried to withdraw in 100 ms. The script withdrew 7.839 mm and reached 6.498 mm of tracking error against a 0.15 mm limit. Its 30 Hz replay passed. We excluded this pair because the script failed.
+
+Both branches now use the original 160 ms withdrawal. The images and measured state agree through frame 133, with load on all four pads. The 12 arm targets agree throughout. At frame 134 the clip targets first differ. Opening one tick late deposited the ring on both plates. Leaving the clips closed carried it back up. Both controls failed to score a deposit. All four runs stay outside training.
+
+### Mixed physical variations
+
+All eight [mixed cases](docs/data.md#demonstration-pilot) passed the native and replay checks. Minimum replay margin was 32.051 µm. Peak overlap reached 3.162 µm. The script used the calibrated base positions. These cases test small known changes and stay outside the training and evaluation splits.
+
+### Pilot recordings
+
+Each video shows the first native attempt in the named run. The held-out videos show the first validation case on each plate. All runs used fixed kernels. The worker repeated the first attempt without making a second video and matched the RGB, state and evaluator files byte for byte.
+
+| Run | Plate | C++ source | Recording |
+|---|---|---|---|
+| Training | A | [4d474ad](https://github.com/xeroxandrew/o-ring/commit/4d474adb257f0ef06ce73ca82b88636359a9883a) | [hook-a-e9741182e6ab](https://github.com/xeroxandrew/o-ring/releases/download/station-pilot/hook-a-e9741182e6ab.mp4) |
+| Training | B | [73ce42b](https://github.com/xeroxandrew/o-ring/commit/73ce42bc2b051729020d4b4dfcecd406e75248bc) | [hook-b-545d5321b6c2](https://github.com/xeroxandrew/o-ring/releases/download/station-pilot/hook-b-545d5321b6c2.mp4) |
+| Held out | A | [ae4b45b](https://github.com/xeroxandrew/o-ring/commit/ae4b45bd6e1c8c2315731c462d792483b25d8170) | [hook-a-6b07d1bf8fc4](https://github.com/xeroxandrew/o-ring/releases/download/station-pilot/hook-a-6b07d1bf8fc4.mp4) |
+| Held out | B | [ae2ee07](https://github.com/xeroxandrew/o-ring/commit/ae2ee07e8ce8880dcf820151bff4b51cdb26de83) | [hook-b-99bc037a917a](https://github.com/xeroxandrew/o-ring/releases/download/station-pilot/hook-b-99bc037a917a.mp4) |
+| First retry, rejected | A | [bdb0d0c](https://github.com/xeroxandrew/o-ring/commit/bdb0d0cefb0a4443257c2be659910b2fea097fdb) | [hook-a-462e0ae92e7d](https://github.com/xeroxandrew/o-ring/releases/download/station-pilot/hook-a-462e0ae92e7d.mp4) |
+| Delayed release | A | [c7000c2](https://github.com/xeroxandrew/o-ring/commit/c7000c295b4b37b573ba60463d5cff3f9fbcb096) | [hook-a-31e9bc331ac4](https://github.com/xeroxandrew/o-ring/releases/download/station-pilot/hook-a-31e9bc331ac4.mp4) |
+| Delayed release | B | [546c6b6](https://github.com/xeroxandrew/o-ring/commit/546c6b6d28abcf4f76cc1ed25591979c8f7e1397) | [hook-b-5c149acdb9fd](https://github.com/xeroxandrew/o-ring/releases/download/station-pilot/hook-b-5c149acdb9fd.mp4) |
+| Mixed variations | A | [840dadf](https://github.com/xeroxandrew/o-ring/commit/840dadf9755b173c81b47f87c154e087341f6843) | [hook-a-7d3b2bee16bc](https://github.com/xeroxandrew/o-ring/releases/download/station-pilot/hook-a-7d3b2bee16bc.mp4) |
+| Mixed variations | B | [5c3f9b9](https://github.com/xeroxandrew/o-ring/commit/5c3f9b9941c5d514da4884fde3869dd82736d957) | [hook-b-57fc23440854](https://github.com/xeroxandrew/o-ring/releases/download/station-pilot/hook-b-57fc23440854.mp4) |
+
+[Reproduce the split and readback](docs/cloud.md#demonstration-pilot) · [All attempts](https://github.com/xeroxandrew/o-ring/releases/tag/station-pilot)
+
+## Outward clearance
+
+**All 30 replays completed the deposit and left the 128 groove probes clear.** Each row is one physical placement at three integration steps. The first row on each plate repeats the [previous outward limit](#guarded-command-replay). Four new placements per plate vary shallow error and radial error near the rim.
+
+Minimum guard margin in µm after the blade allowance
+
+| Plate | Shallow / radial (µm) | 6.25 µs | 3.125 µs | 1.5625 µs | Last change |
+|---|---|---:|---:|---:|---:|
+| A | 35 / 50 | 0.9985 | 1.0053 | 1.0185 | 1.30% |
+| A | 35 / 46 | 4.9906 | 5.0104 | 5.0149 | 0.09% |
+| A | 33 / 49 | 2.0010 | 2.0088 | 2.0239 | 0.75% |
+| A | 30 / 50 | 0.9846 | 0.9926 | 1.0042 | 1.16% |
+| A | 18 / 48 | 2.9935 | 3.0023 | 3.0072 | 0.16% |
+| B | 35 / 50 | 0.9685 | 0.9720 | 0.9841 | 1.24% |
+| B | 35 / 46 | 4.9716 | 4.9914 | 4.9957 | 0.09% |
+| B | 33 / 49 | 1.9859 | 1.9955 | 1.9987 | 0.16% |
+| B | 30 / 50 | 0.9790 | 0.9834 | 0.9960 | 1.27% |
+| B | 18 / 48 | 2.9984 | 3.0067 | 3.0101 | 0.11% |
+
+The left shaft limited clearance in every replay. Its smallest swept distance and largest bending allowance can occur at different times. Their difference is a conservative lower bound. At the finest step the smallest bound was 0.9841 µm on B. This leaves little room for additional position error.
+
+We required a complete guarded deposit at all three steps and less than 10% change in margin from the middle step to the finest, relative to the finest value. The largest change was 1.30%. Peak pad force changed by at most 0.67%. Contact overlap stayed below 3.307 µm against the 5 µm guard but changed by up to 38.79% in the last refinement. Treat penetration estimates as timestep sensitive.
+
+The native sampler reproduced the original edge commands and reset exactly. Each baseline trace matched all 61 fields in all 141 original rows. Only the integration step changed within a placement. The 96-node mesh, timing of the 30 Hz commands, camera guard and 100 ms settling check stayed fixed. Each first interval used one sixteenth of the listed step. The finest original edge run matched its camera-free repeat on both plates.
+
+[Run the comparison](docs/cloud.md#outward-clearance) · [Recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-outward)
+
+| Run | Plate | C++ source | Recording |
+|---|---|---|---|
+| Finest outward step | A | [f9ed0f7](https://github.com/xeroxandrew/o-ring/commit/f9ed0f7eacf60d3f4d513dd4c5d4fca717efe820) | [hook-a-d832f08c007d](https://github.com/xeroxandrew/o-ring/releases/download/station-outward/hook-a-d832f08c007d.mp4) |
+| Finest outward step | B | [a1ac8a3](https://github.com/xeroxandrew/o-ring/commit/a1ac8a301f40b5a127817c145f36775e654f37f9) | [hook-b-6a02b053dab9](https://github.com/xeroxandrew/o-ring/releases/download/station-outward/hook-b-6a02b053dab9.mp4) |
+
 ## Guarded command replay
 
 **The same 30 Hz commands now deposit the ring in all eight placements.** On each plate the nominal repeat without rendering matched the filmed states, drive measurements and verdict exactly. Keeping the clips closed left the ring held. Skipping withdrawal left the tools over the ring. Both controls reached the tray on both plates and all four were rejected.

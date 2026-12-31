@@ -317,6 +317,43 @@ Compare the four placements and two negative controls. Repeat nominal without re
 
 See [results](../STATUS.md#guarded-command-replay) and [the private trace format](../ARTIFACTS.md).
 
+### Outward clearance
+
+Use the original private [collection bundles](#scripted-collection) or replace the recording names with your own equivalents. Keep the phase set to `collection`. Review and commit each new recording entry before the next launch.
+
+```sh
+python -m cloud.launch run outward --plate A --tool hook --fixed-kernels --replay-from hook-a-c2b1cf789949 --video-draft station-example
+python -m cloud.launch run outward --plate B --tool hook --fixed-kernels --replay-from hook-b-7df1f699c01c --video-draft station-example
+```
+
+The C++ sampler must reproduce the recorded edge commands exactly before generating the four new tapes. Each plate gets five starts at three timesteps plus one unfilmed repeat. Compare the [last two steps](../STATUS.md#outward-clearance) at matched command times. Each worker has a 60-minute limit.
+
+### Demonstration pilot
+
+After both plates pass clearance, use a fresh draft and a clean checkout. Run each line separately, inspect the report and commit the recording entry before continuing. Use the active project environment for all commands.
+
+```sh
+python -m cloud.launch run pilot --plate A --tool hook --fixed-kernels --video-draft station-example
+python -m cloud.launch run pilot --plate B --tool hook --fixed-kernels --video-draft station-example
+python -m cloud.launch run holdout --plate A --tool hook --fixed-kernels --video-draft station-example
+python -m cloud.launch run holdout --plate B --tool hook --fixed-kernels --video-draft station-example
+python -m cloud.launch run recovery --plate A --tool hook --fixed-kernels --video-draft station-example
+python -m cloud.launch run recovery --plate B --tool hook --fixed-kernels --video-draft station-example
+python -m cloud.launch run stress --plate A --tool hook --fixed-kernels --video-draft station-example
+python -m cloud.launch run stress --plate B --tool hook --fixed-kernels --video-draft station-example
+```
+
+Each CPU worker has 35 minutes. It builds the station, runs the native tests, repeats the first capture without filming and checks each 30 Hz replay. The recovery image build fetches two pinned files for the [teleoperation check](data.md#demonstration-pilot). Use `recovery_pair.qualified` to verify the common prefix, held control and delayed release. Inspect all stress outcomes, including rejected cases.
+
+Freeze the eight reviewed sources in the order above. The example uses the public recording names for the [reported runs](../STATUS.md#demonstration-pilot). The matching private inventory and volume are required. Replace the names when reproducing.
+
+```sh
+python -m cloud.corpus hook-a-e9741182e6ab hook-b-545d5321b6c2 hook-a-6b07d1bf8fc4 hook-b-99bc037a917a hook-a-31e9bc331ac4 hook-b-5c149acdb9fd hook-a-7d3b2bee16bc hook-b-57fc23440854
+python -m cloud.launch run readback --fixed-kernels
+```
+
+The first command checks the manifests and writes `.private/pilot-index.json`. A conflicting index stops the command. The second verifies the index again, then reopens the data on a CPU worker and checks every complete window against native states and targets. Expect 1,512 training windows and 504 each for validation and test. Readback runs without a model, optimizer or recording.
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
