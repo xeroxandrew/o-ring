@@ -67,7 +67,7 @@ def _panel(canvas, draw, x, folder, step, item, model):
         _text(draw, x+456, 1012, f"{int(item['hits'])} / 128", 33, bold=True)
 
 
-def compose(build: Path, plate: str, results: list[dict]) -> int:
+def compose(build: Path, plate: str, results: list[dict], controller: str) -> int:
     """At 30 fps show each observation twice, then hold each paired verdict for two seconds."""
     from PIL import Image, ImageDraw
 
@@ -84,7 +84,8 @@ def compose(build: Path, plate: str, results: list[dict]) -> int:
         for step in range(last+1):
             canvas = Image.new("RGB", (1920, 1080), "#0d1b23")
             draw = ImageDraw.Draw(canvas)
-            _text(draw, 40, 46, f"Plate {plate}   /   Validation {pair+1} of 2", 39, bold=True)
+            _text(draw, 40, 46, f"Plate {plate}   /   Validation {pair+1} of 2   /   {controller.title()} controller",
+                  39, bold=True)
             _text(draw, 1880, 46, "30 Hz control    ·    0.5× speed", 26, MUTED, right=True)
             draw.line((40, 84, 1880, 84), fill=LINE, width=2)
             for side, item in enumerate(items):

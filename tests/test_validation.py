@@ -62,6 +62,8 @@ class ValidationTests(unittest.TestCase):
                 launch.launch(dict(cfg, phase=phase), "paired", plate, tool, fixed_kernels=fixed)
         with self.assertRaises(launch.Blocked):
             launch.launch(cfg, "lora", "A", "hook", fixed_kernels=True)
+        with self.assertRaisesRegex(launch.Blocked, "Live preview"):
+            launch.launch(dict(cfg, phase="policy"), "pi05refined", "A", "hook", fixed_kernels=True, primed=True)
 
     def test_worker_does_not_request_unrestricted_access(self):
         sdk = Mock()

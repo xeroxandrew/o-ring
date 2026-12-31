@@ -74,6 +74,13 @@ const State& knot(const std::vector<Chunk>& tape,int index) {
   return tape.at(i/16)[i%16];
 }
 
+// Keep the executed prefix. Only the current prediction can supply preview
+// knots, including on replay when later chunks are already in memory.
+void refresh(std::vector<Chunk>& plan,int frame,const Chunk& chunk) {
+  for(int j=0;j<4+3 && frame+j<replay_frames;++j)
+    plan.at((frame+j)/16)[(frame+j)%16]=chunk[j];
+}
+
 // Start smoothing only when the cubic and the new spline can meet at
 // rest. Clip apertures have a separate drive and can move during a hold.
 bool arm_hold(const std::vector<Chunk>& tape,int frame) {
@@ -102,6 +109,17 @@ void test_targets() {
     throw std::runtime_error("Incorrect replay hold");
   tape[1][1][12]=.01f;
   if(arm_hold(tape,15)) throw std::runtime_error("Moving joint at splice");
+  auto plan=tape;
+  Chunk chunk{};
+  for(int frame=0;frame<replay_frames;frame+=4) {
+    for(int j=0;j<16;++j) chunk[j].back()=frame*100+j;
+    refresh(plan,frame,chunk);
+    if(frame && knot(plan,frame-1).back()!=(frame-4)*100+3)
+      throw std::runtime_error("Rewrote an executed knot");
+    for(int j=0;j<7;++j)
+      if(knot(plan,frame+j).back()!=frame*100+std::min(j,replay_frames-1-frame))
+        throw std::runtime_error("Stale policy preview");
+  }
   auto reject=[](const std::string& bytes) {
     std::istringstream invalid(bytes);
     try { read_targets(invalid); }
@@ -272,7 +290,12 @@ void test_clock() {
   }
 }
 
-struct Result { std::string trace,metrics,pair,impact,views; double gap; bool operator==(const Result&) const = default; };
+struct Result {
+  std::string trace,metrics,pair,impact,views;
+  double gap;
+  int blend_start;
+  bool operator==(const Result&) const = default;
+};
 
 void observe_drive(std::ostream& out,const mjModel* m,const mjData* d,int frame,double t) {
   out<<frame<<','<<t;
@@ -298,7 +321,8 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   const bool replay=task=="replay";
   const bool validation=task=="refined" && placement!="nominal";
   const auto caption=plate+"   "+placement+"   "+model_label;
-  const bool smooth=replay && controller!="hold" && controller!="advance";
+  const bool preview=validation && controller=="primed";
+  const bool smooth=preview || (replay && controller!="hold" && controller!="advance");
   const bool impact=task=="impact";
   const bool probe=impact || task=="guard_base" || task=="guard_half" || task=="guard_quarter" ||
                    task=="fine_start";
@@ -331,24 +355,41 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   std::string stop;
   int step=0,frame=0,bounds=0,slew=0;
   int blend_start=controller=="blend"?0:length;
+  std::vector<Chunk> plan(preview?(length+15)/16:0);
+  const auto& knots=preview?plan:tape;
+  std::unique_ptr<mjData,decltype(&mj_deleteData)> observation(
+      preview && cam?mj_makeData(m):nullptr,mj_deleteData);
+  if(preview && cam && !observation) throw std::runtime_error("Missing observation buffer");
   double moved[2]{},finger[2]{};
   for(;frame<length && stop.empty();++frame) {
     const int begin=clock.boundary(frame);
     const int last=clock.boundary(frame+1);
     if(step!=begin) throw std::runtime_error("Policy timing drift");
     m->opt.timestep=frame?dt:dt/clock.ratio;
+    const bool refresh_now=preview && frame%window==0;
+    if(refresh_now) {
+      if(cam) {
+        // The controller needs the previous solve's friction constraints.
+        // Read the current pose on a copy so step1 cannot overwrite them.
+        mj_copyData(observation.get(),m,d);
+        mj_step1(m,observation.get());
+        cam->capture(observation.get());
+        tape.push_back(request(frame,drive.read(observation.get()),*cam));
+      }
+      refresh(plan,frame,tape.at(frame/window));
+    }
     std::vector<Blend> blends;
-    if(replay && controller=="primed" && blend_start==length && arm_hold(tape,frame))
+    if(smooth && controller=="primed" && blend_start==length && arm_hold(knots,frame))
       blend_start=frame;
-    if(replay && frame>=blend_start) {
+    if(smooth && frame>=blend_start) {
       for(int j=0;j<14;++j) {
         // Clamp history at the hold to avoid carrying descent into lift.
-        auto q=[&](int offset) {return knot(tape,std::max(blend_start,frame+offset))[j];};
+        auto q=[&](int offset) {return knot(knots,std::max(blend_start,frame+offset))[j];};
         blends.emplace_back(q(-2),q(-1),q(0),q(1),q(2),q(3));
       }
     }
     const auto track=[&] {
-      drive.track(d,knot(tape,frame-1),knot(tape,frame),knot(tape,frame+1),knot(tape,frame+2),
+      drive.track(d,knot(knots,frame-1),knot(knots,frame),knot(knots,frame+1),knot(knots,frame+2),
                   double(step-begin)/(last-begin),clock.time(last)-clock.time(begin),
                   controller!="cubic",controller=="soft",blends.empty()?nullptr:&blends);
     };
@@ -357,7 +398,12 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
     const auto state=drive.read(d);
     write_calibration(views,m,d,ring,frame);
     if(cam) {
-      cam->capture(d);
+      if(refresh_now) {
+        auto images=cam->images;
+        cam->capture(d);
+        if(state!=drive.read(observation.get()) || images!=cam->images)
+          throw std::runtime_error("Live tracker observation mismatch");
+      } else cam->capture(d);
       const std::string label=validation?caption:replay?plate+"   "+controller+"   "+placement+
           (margins?"   "+std::to_string(1e6*dt)+" us":""):
           impact?plate+"   "+std::to_string(nodes)+(shifted?" shifted":" nodes")+
@@ -365,7 +411,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
           task+"   "+plate+"   seed "+std::to_string(seed)+"   window "+std::to_string(window);
       cam->save(frames/(std::to_string(frame)+".ppm"),label+
                 "   "+std::to_string(frame)+" / "+std::to_string(length));
-      if(!replay && frame%window==0) {
+      if(!replay && !preview && frame%window==0) {
         auto chunk=request(frame,state,*cam);
         // Interface mode sends an echo through the same binary bridge.
         // The excitation is generated here, never by the model adapter.
@@ -477,7 +523,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
      <<(ring && seal->captured)<<','<<(ring && seal->cleared)<<','<<(ring && seal->arrived)<<','
      <<(ring && seal->released)<<','<<(ring && seal->deposited)<<','<<(ring?seal->hits:0)<<','
      <<(ring?seal->peak_n:0)<<','<<(ring?seal->overlap:0)<<','<<(ring?seal->gap:0);
-  return {trace.str(),row.str(),pair,hit?hit->summary():"",views.str(),housing};
+  return {trace.str(),row.str(),pair,hit?hit->summary():"",views.str(),housing,blend_start};
 }
 
 void save(const fs::path& dir,const Result& sample) {
@@ -555,7 +601,9 @@ int main(int argc,char** argv) try {
   const std::string plate=argv[4],task=argv[5];
   const int window=std::stoi(argv[6]),seed=std::stoi(argv[7]);
   // oring_policy scene output frames plate refined 4 seed --validation mode label
-  const bool validation=argc==11 && std::string_view(argv[8])=="--validation";
+  const bool preview=argc==11 && std::string_view(argv[8])=="--validation-primed";
+  const bool validation=preview || (argc==11 && std::string_view(argv[8])=="--validation");
+  const std::string control=preview?"primed":"hold";
   const bool impact=argc==11 && !validation;
   const std::string placement=validation?argv[9]:"nominal",label=validation?argv[10]:"";
   if(validation) {
@@ -582,12 +630,16 @@ int main(int argc,char** argv) try {
   Cameras cam(m);
   std::vector<Chunk> tape;
   auto sample=run(m,d.get(),&cam,argv[3],plate,task,window,seed,tape,nodes,factor,shifted,
-                  first_command,placement,"hold",label);
+                  first_command,placement,control,label);
   // Restore the nominal integration step before constructing the replay.
   if(task=="refined" || task=="fine_start") m->opt.timestep=6.25e-6;
   if(sample!=run(m,d.get(),nullptr,argv[3],plate,task,window,seed,tape,nodes,factor,shifted,
-                 first_command,placement,"hold",label))
+                 first_command,placement,control,label))
     throw std::runtime_error("Policy replay mismatch");
+  if(preview) {
+    std::ofstream blend(fs::path(argv[2])/"blend.txt");
+    if(!(blend<<sample.blend_start)) throw std::runtime_error("Missing blend time");
+  }
   save(argv[2],sample);
   return 0;
 } catch(const std::exception& e) {

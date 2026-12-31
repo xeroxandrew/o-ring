@@ -252,7 +252,8 @@ def _adapter_result(volume, key, commit, pins, report, previous):
     print("Verified LoRA", "reload" if previous else "update", "on ten demonstrations.")
 
 
-def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *, fixed_kernels=False, reload=False):
+def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
+           fixed_kernels=False, reload=False, primed=False):
     from cloud.worker import make_job
 
     phase = PHASE.get(experiment)
@@ -261,6 +262,8 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *, 
     if phase == "collection" and (fixed_kernels is not True or plate not in ("A", "B") or tool != "hook"):
         raise Blocked("Collection requires A or B, the hook and --fixed-kernels.")
     training = experiment == "lora"
+    if primed and experiment != "paired":
+        raise Blocked("Live preview requires paired validation.")
     if (reload and not training) or (training and (fixed_kernels is not True or tool != "hook")):
         raise Blocked("LoRA requires fixed kernels and the original pilot.")
     if experiment == "paired" and (fixed_kernels is not True or plate not in ("A", "B") or tool != "hook"):
@@ -340,7 +343,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *, 
         if training:
             reload_from, previous = _adapter_source(rows, replay, raw_index, reload)
         elif experiment == "paired":
-            replay = _validation_source(rows)
+            replay = dict(_validation_source(rows), controller="primed" if primed else "hold")
         metered, billed, _, _ = usage()
         reserved = check(cfg, rows, metered, billed, experiment)
         key = artifacts.new_id()
@@ -464,6 +467,7 @@ def main():
     run.add_argument("--replay-from", metavar="ID", help="Source ring recording, or collect recording for control")
     run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning.")
     run.add_argument("--reload", action="store_true", help="Recheck the private LoRA adapter without training.")
+    run.add_argument("--primed", action="store_true", help="Run both policies with the demonstration tracker.")
     cmds.add_parser("verify").add_argument("artifact_id")
     fetch = cmds.add_parser("fetch")
     fetch.add_argument("artifact_id")
@@ -478,7 +482,7 @@ def main():
     print(f"Worker estimate {expected:.6f}, conservative planning estimate {upper:.6f}.")
     if args.cmd == "run":
         launch(cfg, args.experiment, args.plate, args.tool, args.video_draft, args.replay_from,
-               fixed_kernels=args.fixed_kernels, reload=args.reload)
+               fixed_kernels=args.fixed_kernels, reload=args.reload, primed=args.primed)
 
 
 if __name__ == "__main__":

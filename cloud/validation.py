@@ -107,9 +107,11 @@ def compare(left, right, a, b):
 
 def evaluate(build, run, plate, source, execute, mark):
     root = Path("/artifacts")
+    controller = source["controller"]
+    flag = {"hold": "--validation", "primed": "--validation-primed"}[controller]
     mark("validation-starts")
     starts = _starts(root, plate, source["pins"])
-    models = paired.models(root, **source, mark=mark)
+    models = paired.models(root, source["pins"], source["key"], source["summary"], mark)
     mark("validation-scene")
     fixture, scene = build/"ring.xml", build/"station.xml"
     execute(build/"oring_fixture", plate, "96", "0.00000625", fixture)
@@ -124,7 +126,7 @@ def evaluate(build, run, plate, source, execute, mark):
         out.mkdir(parents=True)
         frames.mkdir()
         cmd = [build/"oring_policy", scene, out, frames, plate, "refined", str(WINDOW), str(seed),
-               "--validation", mode, label]
+               flag, mode, label]
         client = copy.copy(models[label])
         times = policy.episode(cmd, client, "refined", seed, WINDOW, lambda _: None)
         return times, client.trace, client.commands
@@ -150,8 +152,14 @@ def evaluate(build, run, plate, source, execute, mark):
             _check_trace(rows, commands, item, calls)
             settings = json.loads((out/"scene.json").read_bytes())
             ref = starts[mode]
-            if settings != ref["scene"] or rows[0][5:19] != ref["state"]:
+            if (settings != ref["scene"] or rows[0][5:19] != ref["state"]
+                    or calls[0]["observation"] != ref["observation"]):
                 raise ValueError("Validation reset differs from the pilot")
+            if controller == "primed":
+                start = int((out/"blend.txt").read_text())
+                if start != 141 and not 1 <= start < len(rows):
+                    raise ValueError("Invalid smoothing transition")
+                item["blend_frame"] = start if start < 141 else None
             item.update(mode=mode, label=label, seed=seed, scene=settings, window=WINDOW,
                         original_observation=calls[0]["observation"] == ref["observation"],
                         calls=calls, latency_ms=times, guard_pair=(out/"pair.txt").read_text(),
@@ -163,11 +171,11 @@ def evaluate(build, run, plate, source, execute, mark):
     mark("validation-matching")
     pairs = [compare(results[i], results[i+1], states[i], states[i+1]) for i in (0, 2)]
     mark("validation-video")
-    count = validation_video.compose(build, plate, results)
+    count = validation_video.compose(build, plate, results, controller)
     protocol = dict(compiler_flag=pi05.FIXED_KERNELS, weights=pi05.REVISION, openpi=pi05.OPENPI,
                     adapter=source["summary"]["adapter"], split=source["summary"]["protocol"]["split"],
                     cameras=collection.CAMERAS, prompt=policy.PROMPTS["ring"], fps=30, denoising_steps=10,
-                    chunk=16, window=WINDOW, controller="hold", horizon=141, first_ratio=16,
+                    chunk=16, window=WINDOW, controller=controller, horizon=141, first_ratio=16,
                     camera_stop_m=.001, nodes=96)
     collection._dump(run/"summary.json", dict(
         plate=plate, tool="hook", experiment="paired", protocol=protocol, pairs=pairs, results=results,
@@ -178,7 +186,7 @@ def evaluate(build, run, plate, source, execute, mark):
 
 def render_report(run, tag):
     data = json.loads((run/"summary.json").read_text())
-    title = "Validation on plate " + data["plate"]
+    title = f'Validation on plate {data["plate"]} with the {data["protocol"]["controller"]} controller'
     columns = "mode label outcome elapsed_s engaged captured cleared deposited hits peak_n limited slewed".split()
     table = "<tr>"+"".join(f"<th>{k}</th>" for k in columns)+"</tr>"
     for r in data["results"]:
@@ -189,10 +197,12 @@ def render_report(run, tag):
 table{{border-collapse:collapse}}td,th{{padding:6px;border-bottom:1px solid #ccc}}
 pre{{white-space:pre-wrap;overflow-wrap:anywhere}}</style><h1>{title}</h1>
 <p>Each pair starts from the same observations and noise. Both models execute four commands before
-replanning. Playback is half speed. A stopped arm pair freezes until its comparison finishes.</p>
+replanning. The primed controller can also preview three targets from the current prediction.
+Playback is half speed. A stopped arm pair freezes until its comparison finishes.</p>
 {player(run.name, tag)}<table>{table}</table>
 <p>Time is in simulated seconds. Hits count occupied groove probes out of 128. Peak load is in newtons.
-Limited and slewed count affected intervals. Latency includes compilation on the first call per model.</p>
+Limited counts intervals with a range clamp. Slewed counts intervals ending at the rate limit.
+Latency includes compilation on the first call per model.</p>
 <details><summary>Private checks and inference timings</summary>
 <pre>{escape(json.dumps(data, indent=2))}</pre></details></html>"""
     (run/"report.html").write_text(html, encoding="utf8")
