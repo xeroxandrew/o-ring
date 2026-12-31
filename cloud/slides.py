@@ -58,6 +58,7 @@ def source(plate, continued, prior, lookup, volume):
                 if len(rows) != result["frames"] or not result["original_observation"]:
                     raise ValueError("Incomplete reference history")
                 refs[case["mode"]+"-"+label] = dict(
+                    first_call=adapt.digest(result["calls"][0]), first_state=adapt.digest(rows[0]),
                     calls=adapt.digest(result["calls"]), states=adapt.digest(rows),
                     result={k: result[k] for k in (*policy.FIELDS, "guard_pair")})
     return dict(continued, prior_key=prior["key"], refs=refs)

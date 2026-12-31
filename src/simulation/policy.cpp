@@ -8,6 +8,7 @@
 #include "../rendering/calibration.h"
 #include "collection.h"
 #include "paths.h"
+#include "preview.h"
 #include "slides.h"
 #include <bit>
 #include <cstdint>
@@ -76,6 +77,14 @@ const State& knot(const std::vector<Chunk>& tape,int index) {
   return tape.at(i/16)[i%16];
 }
 
+struct Segment {
+  const State &previous,&start,&end,&next;
+};
+
+Segment segment(const std::vector<Chunk>& knots,int frame) {
+  return {knot(knots,frame-1),knot(knots,frame),knot(knots,frame+1),knot(knots,frame+2)};
+}
+
 // Keep the executed prefix. Only the current prediction can supply preview
 // knots, including on replay when later chunks are already in memory.
 void refresh(std::vector<Chunk>& plan,int frame,const Chunk& chunk) {
@@ -109,6 +118,12 @@ void test_targets() {
     if(tape.at(i/16)[i%16].back()!=i) throw std::runtime_error("Shifted replay target");
   if(arm_hold(tape,0) || !arm_hold(tape,15) || arm_hold(tape,replay_frames-2))
     throw std::runtime_error("Incorrect replay hold");
+  // No blend at frame zero. Its cubic must use exactly knots 0, 0, 1, 2
+  // even when the remainder of the action chunk is present in the plan.
+  const auto first=segment(tape,0);
+  if(&first.previous!=&tape[0][0] || &first.start!=&tape[0][0] ||
+     &first.end!=&tape[0][1] || &first.next!=&tape[0][2])
+    throw std::runtime_error("Wrong first interval preview");
   tape[1][1][12]=.01f;
   if(arm_hold(tape,15)) throw std::runtime_error("Moving joint at splice");
   auto plan=tape;
@@ -291,7 +306,7 @@ struct Result {
   std::string trace,metrics,pair,impact,views;
   double gap;
   int blend_start;
-  std::string slides,extrema,paths;
+  std::string slides,extrema,paths,slide_stop;
   bool operator==(const Result&) const = default;
 };
 
@@ -315,7 +330,8 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
            int nodes,int factor,bool shifted,bool first_command,const std::string& placement="nominal",
            const std::string& controller="hold",const std::string& model_label="",
            std::ostream* diagnostics=nullptr,
-           std::ostream* margins=nullptr,SlideMode slide_mode=SlideMode::off,PathPlan paths={}) {
+           std::ostream* margins=nullptr,SlideMode slide_mode=SlideMode::off,PathPlan paths={},
+           const PreviewPlan& isolation={}) {
   const bool replay=task=="replay";
   const bool mixed=slide_mode==SlideMode::mixed;
   const bool validation=task=="refined" && placement!="nominal";
@@ -331,7 +347,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   const bool ring=task=="ring" || refined || task=="hold" || probe || prefix;
   const int length=(replay || validation)?replay_frames:(first_command || probe)?1:prefix?19:
                    task=="hold"?15:task=="mock"?45:ring?150:90;
-  const int horizon=paths.frames?paths.frames:mixed?window:length;
+  const int horizon=isolation.enabled()?1:paths.frames?paths.frames:mixed?window:length;
   mj_resetData(m,d);
   std::optional<Extraction> seal;
   std::optional<Block> block;
@@ -366,7 +382,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   int blend_start=controller=="blend"?0:length;
   std::vector<Chunk> plan(preview?(length+15)/16:0);
   const auto& knots=preview?plan:tape;
-  const bool live=preview && cam && !mixed;
+  const bool live=preview && cam && !mixed && !isolation.mixed();
   std::unique_ptr<mjData,decltype(&mj_deleteData)> observation(live?mj_makeData(m):nullptr,mj_deleteData);
   if(live && !observation) throw std::runtime_error("Missing observation buffer");
   double moved[2]{},finger[2]{};
@@ -398,7 +414,8 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
       }
     }
     const auto track=[&] {
-      drive.track(d,knot(knots,frame-1),knot(knots,frame),knot(knots,frame+1),knot(knots,frame+2),
+      const auto s=segment(knots,frame);
+      drive.track(d,s.previous,s.start,s.end,s.next,
                   double(step-begin)/(last-begin),clock.time(last)-clock.time(begin),
                   controller!="cubic",controller=="soft",blends.empty()?nullptr:&blends);
     };
@@ -475,7 +492,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
       }
       for(const auto& w:d->warning) if(w.number) stop="invalid_warning";
       if(hit) hit->sample(m,d,step,!stop.empty() || step+1==last);
-      if(paths.enabled && paths.record(frame,step,begin,last,!stop.empty())) {
+      if(paths.enabled && (paths.record(frame,step,begin,last,!stop.empty()) || isolation.record(step+1))) {
         path<<step+1<<','<<clock.time(step);
         seal->write_path(path,d);
         path<<'\n';
@@ -502,7 +519,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
       for(float x:v) trace<<','<<x;
     trace<<'\n';
   }
-  if((mixed || paths.frames) && stop.empty()) stop="prefix";
+  if((mixed || paths.frames || isolation.enabled()) && stop.empty()) stop="prefix";
   const std::string pair=ring?seal->stop_pair(d):"none";
   if(ring) {
     mj_fwdPosition(m,d);
@@ -546,7 +563,8 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
      <<(ring && seal->released)<<','<<(ring && seal->deposited)<<','<<(ring?seal->hits:0)<<','
      <<(ring?seal->peak_n:0)<<','<<(ring?seal->overlap:0)<<','<<(ring?seal->gap:0);
   return {trace.str(),row.str(),pair,hit?hit->summary():"",views.str(),housing,blend_start,
-          slides?slides->trace():"",slides?slides->extrema(d,seal->stopped_slide):"",path.str()};
+          slides?slides->trace():"",slides?slides->extrema(d,seal->stopped_slide):"",path.str(),
+          isolation.enabled()?preview_stop(m,d,seal->stopped_slide):""};
 }
 
 void save(const fs::path& dir,const Result& sample) {
@@ -574,13 +592,15 @@ int main(int argc,char** argv) try {
     test_clock();
     test_validation();
     test_paths();
+    test_preview();
     test_slide_targets();
     test_targets(); test_policy(); test_score(); test_calibration(); return 0;
   }
   const bool outward=(argc==8 || argc==9) && std::string_view(argv[4])=="--outward";
   const bool replay=argc>=7 && argc<=9 && std::string_view(argv[4])=="--replay";
   const bool script=argc==13 && std::string_view(argv[8])=="--paths-script";
-  if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11 && !script)
+  const bool isolate=(argc==11 || argc==12) && std::string_view(argv[8])=="--preview";
+  if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11 && !script && !isolate)
     throw std::runtime_error("Invalid policy arguments");
   auto model=oring::variation::load(argv[1],replay?argv[6]:"");
   auto* m=model.get();
@@ -641,10 +661,14 @@ int main(int argc,char** argv) try {
   // oring_policy scene output frames plate refined 4 seed --slides mode mask
   // oring_policy scene output frames plate refined 4 seed --paths-live mode adapted
   // oring_policy scene output frames plate refined 4 seed --paths-script mode frames stop1 stop2
+  // oring_policy scene output frames plate refined 4 seed --preview mode mask
+  // oring_policy scene output frames plate refined 4 seed --preview mode script stop1,stop2,...
+  const auto counts=argc==12?std::optional<std::string_view>(argv[11]):std::nullopt;
+  const auto isolation=isolate?PreviewPlan::parse(argv[10],counts):PreviewPlan{};
   const bool mixed=argc==11 && std::string_view(argv[8])=="--slides";
   const bool live=argc==11 && std::string_view(argv[8])=="--slides-live";
   const bool learned=argc==11 && std::string_view(argv[8])=="--paths-live";
-  const auto paths=script?PathPlan::script(argv[10],argv[11],argv[12]):PathPlan{learned};
+  const auto paths=script?PathPlan::script(argv[10],argv[11],argv[12]):PathPlan{learned || isolate};
   const auto slides=mixed?SlideMode::mixed:live?SlideMode::live:SlideMode::off;
   const bool preview=paths.enabled || mixed || live || (argc==11 && std::string_view(argv[8])=="--validation-primed");
   const bool validation=preview || (argc==11 && std::string_view(argv[8])=="--validation");
@@ -653,11 +677,12 @@ int main(int argc,char** argv) try {
   const std::string placement=validation?argv[9]:"nominal",label=script?"script":validation?argv[10]:"";
   std::vector<Chunk> tape;
   if(validation) {
-    if(!validation_case(plate,task,argv[6],argv[7],placement,mixed || script?"adapted":label) ||
+    if(!validation_case(plate,task,argv[6],argv[7],placement,mixed || script || isolate?"adapted":label) ||
        ((live || learned) && label!="adapted") ||
        !fs::is_directory(argv[3]) || !fs::is_empty(argv[3]))
       throw std::runtime_error("Unexpected validation request");
     if(mixed) tape.push_back(slide_targets(std::cin,label));
+    if(isolation.mixed()) tape.push_back(isolation.targets(std::cin));
     const oring::capture::Trial trial{plate,"deposit",placement,96,oring::capture::report_step};
     oring::collection::scene(m,trial,argv[2],argv[7]);
   }
@@ -677,12 +702,21 @@ int main(int argc,char** argv) try {
   }
   Cameras cam(m);
   auto sample=run(m,d.get(),&cam,argv[3],plate,task,window,seed,tape,nodes,factor,shifted,
-                  first_command,placement,control,label,nullptr,nullptr,slides,paths);
+                  first_command,placement,control,label,nullptr,nullptr,slides,paths,isolation);
   // Restore the nominal integration step before constructing the replay.
   if(task=="refined" || task=="fine_start") m->opt.timestep=6.25e-6;
   if(sample!=run(m,d.get(),nullptr,argv[3],plate,task,window,seed,tape,nodes,factor,shifted,
-                 first_command,placement,control,label,nullptr,nullptr,slides,paths))
+                 first_command,placement,control,label,nullptr,nullptr,slides,paths,isolation))
     throw std::runtime_error("Policy replay mismatch");
+  if(isolate) {
+    if(tape.size()!=1 || sample.blend_start!=replay_frames)
+      throw std::runtime_error("Unexpected preview horizon or blend");
+    std::ofstream targets(fs::path(argv[2])/"targets.bin",std::ios::binary);
+    std::ofstream stopped(fs::path(argv[2])/"slide_stop.txt");
+    if(!targets.write(reinterpret_cast<const char*>(&tape.front()),sizeof(Chunk)) ||
+       !(stopped<<sample.slide_stop))
+      throw std::runtime_error("Preview diagnostic output");
+  }
   if(preview) {
     std::ofstream blend(fs::path(argv[2])/"blend.txt");
     if(!(blend<<sample.blend_start)) throw std::runtime_error("Missing blend time");

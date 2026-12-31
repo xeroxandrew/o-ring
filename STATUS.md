@@ -1,5 +1,34 @@
 # Results
 
+## Arm target preview
+
+**Only the two combinations with scripted first and second arm targets cleared the first 33.331 ms on all four validation starts with both adapters.** We could leave the third target and both grippers under model control. With the continued adapter that left at least 71.29 µm of swept clearance.
+
+The [tracker](src/robotics/policy.h) interpolates from the first target to the second. The third can change the slope at the second. Each digit selects both arms at one target, in order. `1` uses the model and `0` uses the script. Gripper commands stay fixed at each adapter's own predictions. The separate fully scripted control matched a verified deposit on each start.
+
+The counts show how many of four starts reached the next command. The last four columns use the 49-update adapter. Distances are RMS deviations of the fixed tool midpoints from the script over 51 common times per start through 10 ms. B entries show the first stop in ms. Left and right identify the side that lost clearance. Every rim strike involved the right outer blade.
+
+| Targets | 1 update | 49 updates | Left (µm) | Right (µm) | B1 | B2 |
+|---|---:|---:|---:|---:|---|---|
+| `000` | 4 | 4 | 0.00 | 0.00 | Clear | Clear |
+| `001` | 4 | 4 | 3.15 | 1.35 | Clear | Clear |
+| `010` | 2 | 2 | 23.97 | 35.42 | Right 15.442 | Left 13.025 |
+| `011` | 2 | 2 | 23.97 | 35.39 | Right 15.443 | Left 13.025 |
+| `100` | 3 | 2 | 10.57 | 31.68 | Left 20.729 | Rim 10.460 |
+| `101` | 3 | 3 | 11.02 | 31.93 | Clear | Rim 10.463 |
+| `110` | 3 | 2 | 20.09 | 38.64 | Right 12.634 | Right 10.384 |
+| `111` | 3 | 1 | 19.50 | 38.44 | Rim 12.644 | Rim 10.389 |
+
+- **A1.** Only `111` with the continued adapter reached the upper limit of the left outer slide at 31.502 ms. Replacing any one target prevented that stop within this interval.
+- **A2.** All combinations cleared the interval. This test ends too early to explain the [later collision](#where-the-continued-policy-stopped).
+- **B1 and B2.** With the continued adapter, the first target alone (`100`) and the previews alone (`011`) each caused stops on both starts. Replacing only the second target (`101`) cleared B1. Replacing only the third (`110`) tripped the right clearance guard on B2 just 5.47 µs before the original strike.
+
+The effects depend on the other two targets. Switching sources can also change the slope between them. These swaps use the successful script for each placement. They measure the first interval only. The next check is whether the model can take over after two scripted targets and stay clear through several replans.
+
+All 64 swaps and four reference traces replayed exactly in C++. The eight model-only runs reproduced their original histories through the cutoff. Both fixed-kernel builds passed all 19 native tests.
+
+[Plate A](https://github.com/xeroxandrew/o-ring/releases/download/station-preview/hook-a-cdb329a57088.mp4) · [420db43](https://github.com/xeroxandrew/o-ring/commit/420db4313ba1dde7e1391716a8ee5eb7ee5e149c) · [Plate B](https://github.com/xeroxandrew/o-ring/releases/download/station-preview/hook-b-c6e218ff3c9e.mp4) · [885fdcf](https://github.com/xeroxandrew/o-ring/commit/885fdcf9098a57a4ea0e74f2abe97b8aa4f57e44) · [Protocol](docs/cloud.md#arm-target-preview)
+
 ## Arm trajectories
 
 **Across the first 10 ms, the continued adapter placed the right tool farther from the scripted path on all four starts.** Right-arm RMS distance rose from 28.38 to 38.44 µm across the four starts. Left-arm distance fell from 21.01 to 19.50 µm overall but increased on A1.
