@@ -478,6 +478,8 @@ Keep the first 85,328 solves at 0.390625 µs. After frame zero change the step f
 
 [Issue #46](https://github.com/xeroxandrew/o-ring/issues/46) concerns the three overlap stops before the first replan. Use phase `handoffcontact` and a [draft release](#run-an-experiment). The launcher requires the two original recordings and the [finer retry](#retry-invalid-overlaps). The worker reads the same three held-out starts and the two existing adapters. It does no training.
 
+[Results and recordings](../STATUS.md#handoff-contact-refinement). To repeat just the CPU sweeps, use the verified seed recording `hook-ab-b4cc95342606` and skip the A100 command. Each sweep checks the recording against the original handoffs.
+
 ```powershell
 $ids = 'hook-a-6be77e412da8,hook-b-ec04c026202a'
 .\.venv\Scripts\python.exe -B -m cloud.launch run handoffseed --plate AB --tool hook --fixed-kernels --primed --replay-from $ids --video-draft $tag

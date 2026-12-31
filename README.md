@@ -34,6 +34,8 @@ We [swapped the first three arm targets](STATUS.md#arm-target-preview) one at a 
 
 When [π0.5 took over after two scripted arm targets](STATUS.md#two-target-arm-handoff), one of eight handoffs finished the 533 ms check. Its right tool ended 101 mm from the script. Three handoffs exceeded the simulator’s overlap limit. [Watch the controls, handoffs and finer retry](https://github.com/xeroxandrew/o-ring/releases/tag/station-armhandoff)
 
+[Replaying the same three predictions](STATUS.md#handoff-contact-refinement) with smaller steps left one floor overlap on A1. A2 reached the first replan. B1 lost left clearance. The outcomes held across three ring meshes. Peak forces still varied. [Watch the contact traces](https://github.com/xeroxandrew/o-ring/releases/tag/station-handoff-contact)
+
 ## Run the station
 
 Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5. See the [contact and camera checks](docs/cloud.md#contact-and-camera-checks) to reproduce the refinement. For [repeatable first predictions](STATUS.md#first-prediction-across-workers), use [the same compiler setting](docs/cloud.md#first-prediction-across-workers) on both runs.
