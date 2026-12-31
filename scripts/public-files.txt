@@ -39,6 +39,8 @@ cloud/repeat.py
 cloud/report.py
 cloud/requirements.txt
 cloud/scene.py
+cloud/slide_video.py
+cloud/slides.py
 cloud/station_report.py
 cloud/tray_report.py
 cloud/trials.py
@@ -90,6 +92,7 @@ src/simulation/collection.h
 src/simulation/contact.cpp
 src/simulation/extraction.cpp
 src/simulation/policy.cpp
+src/simulation/slides.h
 src/simulation/reference.cpp
 src/simulation/station.cpp
 tests/reference.cmake
@@ -113,6 +116,7 @@ tests/test_launch.py
 tests/test_peel_report.py
 tests/test_paired.py
 tests/test_policy.py
+tests/test_slides.py
 tests/test_publication.py
 tests/test_recorded.py
 tests/test_repeat.py
