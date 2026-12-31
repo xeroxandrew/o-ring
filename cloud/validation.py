@@ -26,7 +26,7 @@ def cases(plate):
     return [(case, label) for case in valid for label in LABELS]
 
 
-def _starts(root, plate, pins):
+def _starts(root, plate, pins, *, include_images=False):
     """Only read the validation initialization. The policy never receives a teacher action."""
     import numpy as np
     import pyarrow.parquet as pq
@@ -66,6 +66,8 @@ def _starts(root, plate, pins):
         state = np.asarray(first["observation.state"], dtype=np.float32)
         starts[name] = dict(scene=rec["scene"], state=state.tolist(),
                             observation=pi05._digest(*images, state, policy.PROMPTS["ring"].encode("utf8")))
+        if include_images:
+            starts[name]["images"] = images
     return starts
 
 
@@ -74,7 +76,8 @@ def _check_trace(rows, commands, item, trace, *, after_first=1):
     # Camera times always round to the original 6.25 microsecond grid.
     grid = 6.25e-6
     if (not 1 <= n <= 141 or len(rows) != n or len(trace) != (n+WINDOW-1)//WINDOW
-            or len(commands) != len(trace)*WINDOW or after_first not in (1, 4) or item["dt_s"] != grid/after_first
+            or len(commands) != len(trace)*WINDOW or after_first not in (1, 2, 4, 8, 16)
+            or item["dt_s"] != grid/after_first
             or item["outcome"] in ("horizon", "success") and n != 141
             or item["success"] and (item["hits"] or not item["deposited"])):
         raise ValueError("Incorrect paired rollout length or outcome")

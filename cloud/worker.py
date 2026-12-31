@@ -34,7 +34,7 @@ STATION = (
     "src/robotics/policy.h", "src/rendering/policy.h", "src/physics/policy.h",
     "src/physics/impact.h", "src/physics/variation.h", "src/physics/calibration.h", "src/rendering/calibration.h",
     "src/simulation/policy.cpp", "src/simulation/slides.h", "src/simulation/paths.h",
-    "src/simulation/preview.h",
+    "src/simulation/preview.h", "src/simulation/contact_grid.h",
     "cloud/policy.py", "cloud/pi05.py", "cloud/recorded.py", "cloud/repeat.py",
 )
 
@@ -42,8 +42,9 @@ INFERENCE = ("pi05block", "pi05ring", "yamcheck", "pi05refined", "pi05repeat")
 POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE)
 TRAINING = ("lora", "approach")
 DIAGNOSTICS = ("slides", "paths", "preview", "armhandoff")
-PAIRED = ("paired", "approachcheck", *DIAGNOSTICS)
-GPU = (*INFERENCE, *TRAINING, *PAIRED)
+HANDOFF_CONTACT = ("handoffseed", "handoffcontact")
+PAIRED = ("paired", "approachcheck", *DIAGNOSTICS, *HANDOFF_CONTACT)
+GPU = (*INFERENCE, *TRAINING, *(name for name in PAIRED if name != "handoffcontact"))
 PILOT = ("pilot", "holdout", "recovery", "stress")
 COLLECTION = ("collect", "control", "outward", "readback", *PILOT)
 
@@ -57,13 +58,13 @@ def worker_cores(experiment):
 
 
 def worker_memory_gib(experiment):
-    if experiment in COLLECTION:
+    if experiment in COLLECTION or experiment == "handoffcontact":
         return 16
     return 64 if experiment in GPU else 8
 
 
 def worker_timeout(experiment):
-    if experiment == "outward":
+    if experiment in ("outward", "handoffcontact"):
         return 3600
     if experiment == "lora" or experiment in PILOT:
         return 2100
@@ -175,7 +176,7 @@ def make_job(volume_name: str, experiment: str):
     memory = worker_memory_gib(experiment)*1024
     collection = experiment in COLLECTION
     paired = experiment in PAIRED
-    trace_paths = experiment in ("paths", "preview", "armhandoff")
+    trace_paths = experiment in ("paths", "preview", "armhandoff", *HANDOFF_CONTACT)
     policy = paired or experiment in POLICY
     gpu = experiment in GPU
     capture = experiment in DUAL_ARM
@@ -217,20 +218,25 @@ def make_job(volume_name: str, experiment: str):
     if gpu:
         from cloud.pi05 import configure
         image = configure(image)
+    elif experiment == "handoffcontact":
+        # The CPU sweep reads the recorded targets. Only the charts need Pillow.
+        image = image.pip_install("pillow==11.2.1")
     extra = ()
     if paired:
         image = image.apt_install("fonts-dejavu-core").env({"HF_HUB_OFFLINE": "1"})
         extra = tuple(f"cloud/{name}.py" for name in
                       ("validation", "validation_video", "paired", "adapt", "approach", "ten", "pilot", "corpus",
                        "collection", "episodes"))
-        if experiment in DIAGNOSTICS:
+        if experiment in (*DIAGNOSTICS, *HANDOFF_CONTACT):
             extra += ("cloud/slides.py", "cloud/slide_video.py")
         if trace_paths:
             extra += ("cloud/paths.py", "cloud/path_reference.py", "cloud/path_video.py")
-        if experiment in ("preview", "armhandoff"):
+        if experiment in ("preview", "armhandoff", *HANDOFF_CONTACT):
             extra += ("cloud/preview.py", "cloud/preview_video.py")
-        if experiment == "armhandoff":
+        if experiment in ("armhandoff", *HANDOFF_CONTACT):
             extra += ("cloud/handoff.py", "cloud/handoff_video.py")
+        if experiment in HANDOFF_CONTACT:
+            extra += ("cloud/handoff_contact.py", "cloud/handoff_contact_video.py")
     if collection:
         if experiment in ("collect", "readback", *PILOT):
             from cloud.episodes import configure
@@ -288,16 +294,23 @@ def make_job(volume_name: str, experiment: str):
                 return {"counts": readback(replay)}
             if station and not VIDEO_TAG.fullmatch(video_draft or ""):
                 raise ValueError
-            combined = experiment == "armhandoff" and plate == "AB"
-            if plate == "AB" and not combined:
+            combined = experiment in ("armhandoff", "handoffseed") and plate == "AB"
+            sweep = experiment == "handoffcontact"
+            if experiment in HANDOFF_CONTACT and plate != "AB":
+                raise ValueError
+            if plate == "AB" and not (combined or sweep):
                 raise ValueError
             if collection and (fixed_kernels is not True or tool != "hook" or plate not in ("A", "B")
                                or (experiment in ("control", "outward")) != bool(replay)):
                 raise ValueError
             if paired and (fixed_kernels is not True or not replay or tool != "hook"
-                           or not combined and plate not in ("A", "B") or combined != ("retry" in replay)
-                           or (experiment != "paired") != ("parent" in replay)):
+                           or plate not in ("A", "B", "AB") or combined != ("retry" in replay)
+                           or (experiment not in ("paired", "handoffcontact")) != ("parent" in replay)):
                 raise ValueError
+            if sweep:
+                from cloud.handoff_contact import GRIDS
+                if replay["grid"] not in GRIDS or replay["controller"] != "primed":
+                    raise ValueError
             if combined:
                 retry = replay["retry"]
                 if retry.keys() != {"A", "B"} or replay["refs"] != retry["A"]["refs"]:
@@ -313,7 +326,7 @@ def make_job(volume_name: str, experiment: str):
                         raise ValueError
                 if not 1 <= sum(len(r["cases"]) for r in retry.values()) <= 4:
                     raise ValueError
-            if experiment in ("approachcheck", *DIAGNOSTICS):
+            if experiment in ("approachcheck", "handoffseed", *DIAGNOSTICS):
                 from cloud.approach import UPDATES
                 if (replay["controller"] != "primed" or replay["parent"]["updates"] != 1
                         or replay["summary"]["updates"] != UPDATES):
@@ -516,7 +529,9 @@ def make_job(volume_name: str, experiment: str):
                     stage = label
 
                 if paired:
-                    if experiment == "armhandoff":
+                    if experiment in HANDOFF_CONTACT:
+                        from cloud.handoff_contact import evaluate, render_report
+                    elif experiment == "armhandoff":
                         from cloud.handoff import evaluate, render_report
                     elif experiment == "preview":
                         from cloud.preview import evaluate, render_report
@@ -626,6 +641,8 @@ def make_job(volume_name: str, experiment: str):
                         stock = experiment in ("stockcheck", "pi05block", "yamcheck")
                         config.update(protocol=summary["protocol"],
                                       nodes=[96,192] if experiment=="impact" else 0 if stock else 96)
+                        if experiment in HANDOFF_CONTACT:
+                            config["nodes"] = summary["protocol"]["nodes"]
                     if extraction:
                         model = "blade" if blades else "clip" if passive else "pads" if tool == "hook" else "probe"
                         config["tool_model"] = f"models/tools/{model}.xml"
@@ -670,7 +687,8 @@ def make_job(volume_name: str, experiment: str):
             if collection or paired:
                 import traceback
                 sites = [str(f.lineno) for f in traceback.extract_tb(exc.__traceback__)
-                         if Path(f.filename).name in ("handoff.py", "handoff_video.py",
+                         if Path(f.filename).name in ("handoff_contact.py", "handoff_contact_video.py",
+                                                      "handoff.py", "handoff_video.py",
                                                       "preview.py", "preview_video.py",
                                                       "paths.py", "path_reference.py", "path_video.py",
                                                       "slides.py", "slide_video.py",

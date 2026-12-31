@@ -182,6 +182,28 @@ class ArtifactTests(unittest.TestCase):
             with self.assertRaises(launch.Blocked):
                 launch.lookup(key)
 
+    def test_handoff_contact_recordings_require_both_plates(self):
+        from cloud import launch
+
+        for experiment in ("handoffseed", "handoffcontact"):
+            key = artifacts.new_id()
+            run = self.root / key
+            run.mkdir()
+            for name in artifacts._STATION_FILES:
+                (run / name).write_bytes(b"test")
+            video = dict(tag="station-"+experiment, sha256="a"*64, size_bytes=321)
+            bundle = artifacts.register(self.root, key, "b"*40, dict(experiment=experiment, plate="AB", video=video))
+            alias = launch.recording_name("hook", "AB", bundle)
+            public = artifacts.recording(bundle, alias)
+            self.assertNotIn(key, json.dumps(public))
+            with patch.object(artifacts, "read_manifest", side_effect=[{alias: public}, {key: bundle}]):
+                self.assertEqual(launch.lookup(alias), bundle)
+            with self.assertRaises(ValueError):
+                artifacts.recording(bundle, launch.recording_name("hook", "A", bundle))
+            (run / "views.mp4").write_bytes(b"test")
+            with self.assertRaises(ValueError):
+                artifacts.verify(self.root, key)
+
     def test_extraction_uses_linked_private_measurements(self):
         video = dict(tag="station-extraction", sha256="a"*64, size_bytes=100)
         for experiment, kind in (("flank", artifacts._FLANK), ("lift", artifacts._LIFT)):

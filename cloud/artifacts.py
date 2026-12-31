@@ -181,7 +181,11 @@ _TRAYTIME = {
     "name": "YAM tray transfer timestep refinement",
     "description": "Check the tray approach at smaller timesteps.",
 }
-_RECORDINGS = {"armhandoff": {**_LINKED, "name": "YAM arm control handoff",
+_RECORDINGS = {"handoffseed": {**_LINKED, "name": "YAM handoff command replay",
+                                "description": "Verify recorded arm and gripper targets on both plates."},
+               "handoffcontact": {**_LINKED, "name": "YAM handoff contact refinement",
+                                   "description": "Check handoff contact across timesteps and mesh densities."},
+               "armhandoff": {**_LINKED, "name": "YAM arm control handoff",
                                "description": "Return arm control to the policy after two scripted targets."},
                "preview": {**_LINKED, "name": "YAM first arm target and preview",
                             "description": "Isolate three arm targets during the first control interval."},
@@ -277,8 +281,10 @@ def recording(bundle, alias):
     validate_public(bundle)
     if "video" not in bundle:
         raise ValueError("No recording")
-    if isinstance(alias, str) and alias.startswith("hook-ab-") and bundle["name"] != _RECORDINGS["armhandoff"]["name"]:
-        raise ValueError("Only arm handoff retries combine both plates")
+    combined = isinstance(alias, str) and alias.startswith("hook-ab-")
+    contact = bundle["name"] in {_RECORDINGS[k]["name"] for k in ("handoffseed", "handoffcontact")}
+    if bundle["name"] != _RECORDINGS["armhandoff"]["name"] and combined != contact:
+        raise ValueError("Recording plate does not match the experiment")
     return _index_row({
         "type": "recording", "access": "public", "measurements": "private",
         "artifact_id": alias, "video": bundle["video"], "created_at": bundle["created_at"],

@@ -113,7 +113,7 @@ def episode(command, model, task, seed, window, mark, tape=None):
 def check(row, timings, task, window, *, refinement=1, after_first=1):
     if refinement not in (1, 2, 4) or refinement != 1 and task != "replay":
         raise ValueError("Unexpected command grid refinement")
-    if after_first != 1 and (task != "refined" or after_first != 4):
+    if after_first != 1 and (task != "refined" or after_first not in (2, 4, 8, 16)):
         raise ValueError("Unexpected refinement after the first interval")
     if len(row) != len(FIELDS) or row[0] != task or not re.fullmatch("[a-z_]+", row[5]):
         raise ValueError("Unexpected policy report")

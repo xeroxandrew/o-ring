@@ -9,6 +9,16 @@
 
 namespace oring::policy {
 
+inline std::string contact_pair(const mjModel* m,int a,int b) {
+  auto surface=[&](int g)->std::string {
+    if (g<0) return "ring";
+    if (const auto* name=mj_id2name(m,mjOBJ_GEOM,g)) return name;
+    const auto* body=mj_id2name(m,mjOBJ_BODY,m->geom_bodyid[g]);
+    return std::string(body?body:"body")+"_geom_"+std::to_string(g);
+  };
+  return surface(a)+" / "+surface(b);
+}
+
 // All quantities here are evaluator-only. The policy receives RGB and joints.
 struct Evidence {
   bool picker=false, both=false, separate=false, empty=false;
@@ -171,10 +181,11 @@ class Extraction : public Sequence {
 
   Extraction(mjModel* model,mjData* d,const std::string& plate,int factor,int n=96,bool shifted=false,
              const std::string& placement="nominal",bool matched=false)
-      : Sequence(factor),m(model),nodes(n),trial{plate,"deposit",shifted?"half":placement,nodes,capture::report_step},
+      : Sequence(factor),m(model),nodes(n),
+        trial{plate,"deposit",shifted && placement=="nominal"?"half":placement,nodes,capture::report_step},
         left(m,"left_",trial.response()),right(m,"right_",trial.response()) {
     center=left.clearance.plate.floor+capture::section;
-    if ((plate!="A" && plate!="B") || (nodes!=96 && nodes!=192) ||
+    if ((plate!="A" && plate!="B") || (nodes!=96 && nodes!=144 && nodes!=192) ||
         m->nflex!=1 || m->flex_vertnum[0]!=nodes ||
         m->flex_edgenum[0]!=nodes || m->nu!=18 || m->opt.cone!=mjCONE_ELLIPTIC ||
         std::abs(m->flex_radius[0]-capture::section)>1e-10 ||
@@ -211,6 +222,8 @@ class Extraction : public Sequence {
     }
     gap=std::min(left.margin.value,right.margin.value);
   }
+
+  std::array<double,2> margins() const { return {left.margin.value,right.margin.value}; }
 
   void write_margins(std::ostream& out) const {
     out<<"side,tip_m,shaft_m,allowance_m,margin_m,time_s\n"<<std::setprecision(17);
@@ -326,17 +339,11 @@ class Extraction : public Sequence {
   // Read the active constraint before forward kinematics refreshes contacts.
   std::string stop_pair(const mjData* d) const {
     if (stop!="invalid_overlap" && stop!="rigid_contact") return "none";
-    auto surface=[&](int g)->std::string {
-      if (g<0) return "ring";
-      if (const auto* name=mj_id2name(m,mjOBJ_GEOM,g)) return name;
-      const auto* body=mj_id2name(m,mjOBJ_BODY,m->geom_bodyid[g]);
-      return std::string(body?body:"body")+"_geom_"+std::to_string(g);
-    };
     for (int i=0;i<d->ncon;++i) {
       const auto& c=d->contact[i];
       if (c.efc_address<0) continue;
       if (stop=="invalid_overlap" ? -c.dist==overlap : c.geom[0]>=0 && c.geom[1]>=0)
-        return surface(c.geom[0])+" / "+surface(c.geom[1]);
+        return contact_pair(m,c.geom[0],c.geom[1]);
     }
     throw std::runtime_error("Missing guard contact");
   }

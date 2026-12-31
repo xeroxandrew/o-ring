@@ -17,8 +17,8 @@ import warnings
 
 from cloud import artifacts
 from cloud.trials import DUAL_ARM, SHALLOW
-from cloud.worker import (COLLECTION, DIAGNOSTICS, GPU, INFERENCE, PAIRED, POLICY, TRAINING, worker_cores,
-                          worker_memory_gib, worker_timeout)
+from cloud.worker import (COLLECTION, DIAGNOSTICS, GPU, HANDOFF_CONTACT, INFERENCE, PAIRED, POLICY,
+                          TRAINING, worker_cores, worker_memory_gib, worker_timeout)
 
 PRIVATE = Path(".private")
 LEDGER = PRIVATE / "ledger.jsonl"
@@ -31,6 +31,7 @@ EXTRACTION = ("flank", "lift", "replay", "seat", "clasp", "bend", *REQUIRES_BEND
 PHASE = {"reference": "reference", "station": "station", "contact": "station", "lora": "adaptation",
          "paired": "validation", "approach": "approach", "approachcheck": "approach",
          **{name: name for name in DIAGNOSTICS},
+         **dict.fromkeys(HANDOFF_CONTACT, "handoffcontact"),
          **dict.fromkeys(COLLECTION, "collection"),
          **dict.fromkeys(POLICY, "policy"),
          **dict.fromkeys(EXTRACTION, "extraction")}
@@ -62,6 +63,8 @@ def estimate(cfg, experiment=None):
         experiment = "paired"
     if experiment is None and cfg.get("phase") == "approach":
         experiment = "approach"
+    if experiment is None and cfg.get("phase") == "handoffcontact":
+        experiment = "handoffseed"
     if experiment is None and cfg.get("phase") in DIAGNOSTICS:
         experiment = cfg["phase"]
     # A phase-wide estimate covers the widest sweep. Each reservation uses
@@ -94,6 +97,8 @@ def check(cfg, rows, metered, billed, experiment=None):
         raise Blocked("Expected the approved approach phase.")
     if (phase in DIAGNOSTICS or experiment in DIAGNOSTICS) and phase != experiment:
         raise Blocked("Expected the approved controller comparison.")
+    if (phase == "handoffcontact") != (experiment in HANDOFF_CONTACT):
+        raise Blocked("Expected the approved handoff contact checks.")
     if experiment == "approachcheck" and cfg.get("allow_comparison") is not True:
         raise Blocked("The allocation excludes the approach comparison.")
     gpu = experiment in GPU
@@ -106,10 +111,10 @@ def check(cfg, rows, metered, billed, experiment=None):
         raise Blocked("Expected the approved training phase.")
     if (phase == "validation") != (experiment == "paired"):
         raise Blocked("Expected the approved evaluation phase.")
-    if phase == "policy":
-        if experiment not in POLICY:
+    if phase in ("policy", "handoffcontact"):
+        if phase == "policy" and experiment not in POLICY:
             raise Blocked("Expected a policy run.")
-        same = sum((r["experiment"] in INFERENCE) == gpu for r in runs)
+        same = sum((r["experiment"] in GPU) == gpu for r in runs)
         if same >= cfg["gpu_runs" if gpu else "cpu_runs"]:
             raise Blocked("Phase run limit reached for this worker type.")
     if len(runs) >= cfg["max_runs"]:
@@ -357,16 +362,27 @@ def _adapter_result(volume, key, commit, source, report, previous, *, experiment
 
 
 def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
-           fixed_kernels=False, reload=False, primed=False):
+           fixed_kernels=False, reload=False, primed=False, grid=None):
     from cloud.worker import make_job
 
     phase = PHASE.get(experiment)
     if not phase or cfg.get("phase", "reference") != phase:
         raise Blocked("Experiment differs from the approved allocation.")
-    combined = experiment == "armhandoff" and plate == "AB"
+    combined = experiment in ("armhandoff", "handoffseed") and plate == "AB"
+    sweep = experiment == "handoffcontact"
+    if experiment in HANDOFF_CONTACT and plate != "AB":
+        raise Blocked("Handoff contact checks use both plates.")
+    if not sweep and grid is not None:
+        raise Blocked("Only handoffcontact accepts --grid.")
     if combined:
         if not re.fullmatch(r"hook-a-[0-9a-f]{12},hook-b-[0-9a-f]{12}", replay_from or ""):
             raise Blocked("The combined retry requires both baseline recordings in A,B order.")
+    elif sweep:
+        if not re.fullmatch(r"hook-ab-[0-9a-f]{12}", replay_from or ""):
+            raise Blocked("Expected the combined handoff seed recording.")
+        from cloud.handoff_contact import GRIDS
+        if grid not in GRIDS:
+            raise Blocked("Expected a handoff contact grid.")
     elif plate not in ("A", "B"):
         raise Blocked("Use a single development plate.")
     if phase == "collection" and (fixed_kernels is not True or plate not in ("A", "B") or tool != "hook"):
@@ -375,7 +391,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
     paired = experiment in PAIRED
     if primed and not paired:
         raise Blocked("Live preview requires paired validation.")
-    if experiment in ("approachcheck", *DIAGNOSTICS) and primed is not True:
+    if experiment in ("approachcheck", *DIAGNOSTICS, *HANDOFF_CONTACT) and primed is not True:
         raise Blocked("Approach validation requires --primed.")
     if (reload and not training) or (training and (fixed_kernels is not True or tool != "hook")):
         raise Blocked("LoRA requires fixed kernels and the original pilot.")
@@ -383,8 +399,8 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
         raise Blocked("Paired rollouts require the hook and fixed kernels.")
     if fixed_kernels and experiment not in ("pi05ring", "pi05refined", *TRAINING, *PAIRED, *COLLECTION):
         raise Blocked("This experiment does not accept --fixed-kernels.")
-    if (combined or experiment in ("guardcheck", "impact", "focus", "control", "outward")) != (replay_from is not None):
-        raise Blocked("Expected --replay-from only for guardcheck, impact, focus, control, outward or the AB retry.")
+    if (combined or sweep or experiment in ("guardcheck", "impact", "focus", "control", "outward")) != (replay_from is not None):
+        raise Blocked("Expected --replay-from only for guardcheck, impact, focus, control, outward or A/B replays.")
     replay = None
     if training or experiment == "readback":
         from cloud.corpus import index
@@ -408,7 +424,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
         if owner != replay:
             raise Blocked("Collection inventory changed.")
         replay = dict(replay, summary_sha256=hashlib.sha256(summary).hexdigest())
-    elif replay_from is not None and not combined:
+    elif replay_from is not None and not (combined or sweep):
         from cloud.policy import guard_inputs
 
         replay = lookup(replay_from)
@@ -463,18 +479,29 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
             reload_from, previous = _adapter_source(rows, replay, raw_index, reload)
         elif experiment == "paired":
             replay = dict(_validation_source(rows), controller="primed" if primed else "hold")
-        elif experiment in DIAGNOSTICS:
+        elif sweep:
+            from cloud.handoff_contact import sweep_source
+            try:
+                replay = dict(sweep_source(replay_from, lookup, volume_name()), grid=grid)
+            except (IndexError, KeyError, OSError, TypeError, ValueError):
+                raise Blocked("Unable to verify the handoff seed.") from None
+        elif experiment in (*DIAGNOSTICS, "handoffseed"):
             from cloud import slides
             source, _ = _approach_source(rows, "approachcheck")
             prior = _validation_source(rows)
             if combined:
                 try:
                     replay = _handoff_pair(replay_from, source, prior)
+                    if experiment == "handoffseed":
+                        from cloud.handoff_contact import seed_source
+                        replay = seed_source(replay, lookup, volume_name())
                 except (IndexError, KeyError, OSError, TypeError, ValueError):
                     raise Blocked("Unable to verify both original handoffs.") from None
             else:
                 replay = slides.source(plate, source, prior, lookup, volume_name(),
                                        frames=16 if experiment == "armhandoff" else None)
+        if experiment in HANDOFF_CONTACT and replay.get("controller") != "primed":
+            raise Blocked("Handoff contact checks require the original controller.")
         metered, billed, _, _ = usage()
         reserved = check(cfg, rows, metered, billed, experiment)
         key = artifacts.new_id()
@@ -486,7 +513,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
             app, job = make_job(volume, experiment)
         record("reserve", phase=phase, experiment=experiment, plate=plate, tool=tool, artifact_id=key,
                commit=commit, amount=str(reserved),
-               workspace_metered=str(metered), workspace_billed=str(billed))
+               workspace_metered=str(metered), workspace_billed=str(billed), **({"grid": grid} if sweep else {}))
         print(f"Run reserved for {key}", flush=True)
         try:
             with app.run():
@@ -600,10 +627,11 @@ def main():
     run = cmds.add_parser("run")
     run.add_argument("experiment", choices=tuple(PHASE), nargs="?", default="reference")
     run.add_argument("--plate", choices=("A", "B", "AB"), default="A",
-                     help="AB is reserved for the combined arm handoff retry.")
+                     help="AB selects combined handoff and contact checks.")
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")
     run.add_argument("--replay-from", metavar="ID", help="Source recording or comma-separated A,B handoff recordings")
+    run.add_argument("--grid", help="Named timestep or mesh sweep for handoffcontact.")
     run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning.")
     run.add_argument("--reload", action="store_true", help="Recheck the private LoRA adapter without training.")
     run.add_argument("--primed", action="store_true", help="Run both policies with the demonstration tracker.")
@@ -621,7 +649,7 @@ def main():
     print(f"Worker estimate {expected:.6f}, conservative planning estimate {upper:.6f}.")
     if args.cmd == "run":
         launch(cfg, args.experiment, args.plate, args.tool, args.video_draft, args.replay_from,
-               fixed_kernels=args.fixed_kernels, reload=args.reload, primed=args.primed)
+               fixed_kernels=args.fixed_kernels, reload=args.reload, primed=args.primed, grid=args.grid)
 
 
 if __name__ == "__main__":
