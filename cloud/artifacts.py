@@ -181,7 +181,9 @@ _TRAYTIME = {
     "name": "YAM tray transfer timestep refinement",
     "description": "Check the tray approach at smaller timesteps.",
 }
-_RECORDINGS = {"preview": {**_LINKED, "name": "YAM first arm target and preview",
+_RECORDINGS = {"armhandoff": {**_LINKED, "name": "YAM arm control handoff",
+                               "description": "Return arm control to the policy after two scripted targets."},
+               "preview": {**_LINKED, "name": "YAM first arm target and preview",
                             "description": "Isolate three arm targets during the first control interval."},
                "paths": {**_LINKED, "name": "YAM approach trajectories",
                           "description": "Compare both tool paths with successful scripted replays."},

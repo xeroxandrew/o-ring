@@ -347,7 +347,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   const bool ring=task=="ring" || refined || task=="hold" || probe || prefix;
   const int length=(replay || validation)?replay_frames:(first_command || probe)?1:prefix?19:
                    task=="hold"?15:task=="mock"?45:ring?150:90;
-  const int horizon=isolation.enabled()?1:paths.frames?paths.frames:mixed?window:length;
+  const int horizon=isolation.enabled()?isolation.frames:paths.frames?paths.frames:mixed?window:length;
   mj_resetData(m,d);
   std::optional<Extraction> seal;
   std::optional<Block> block;
@@ -382,7 +382,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   int blend_start=controller=="blend"?0:length;
   std::vector<Chunk> plan(preview?(length+15)/16:0);
   const auto& knots=preview?plan:tape;
-  const bool live=preview && cam && !mixed && !isolation.mixed();
+  const bool live=preview && cam && !mixed && !isolation.cached();
   std::unique_ptr<mjData,decltype(&mj_deleteData)> observation(live?mj_makeData(m):nullptr,mj_deleteData);
   if(live && !observation) throw std::runtime_error("Missing observation buffer");
   double moved[2]{},finger[2]{};
@@ -400,6 +400,9 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
         mj_step1(m,observation.get());
         cam->capture(observation.get());
         tape.push_back(request(frame,drive.read(observation.get()),*cam));
+        // Store the applied chunk before deriving any preview knots.
+        // Replay consumes this same tape without querying the model again.
+        isolation.apply(frame,tape.back());
       }
       refresh(plan,frame,tape.at(frame/window));
     }
@@ -600,7 +603,8 @@ int main(int argc,char** argv) try {
   const bool replay=argc>=7 && argc<=9 && std::string_view(argv[4])=="--replay";
   const bool script=argc==13 && std::string_view(argv[8])=="--paths-script";
   const bool isolate=(argc==11 || argc==12) && std::string_view(argv[8])=="--preview";
-  if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11 && !script && !isolate)
+  const bool handoff=(argc==11 || argc==12) && std::string_view(argv[8])=="--handoff";
+  if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11 && !script && !isolate && !handoff)
     throw std::runtime_error("Invalid policy arguments");
   auto model=oring::variation::load(argv[1],replay?argv[6]:"");
   auto* m=model.get();
@@ -663,12 +667,19 @@ int main(int argc,char** argv) try {
   // oring_policy scene output frames plate refined 4 seed --paths-script mode frames stop1 stop2
   // oring_policy scene output frames plate refined 4 seed --preview mode mask
   // oring_policy scene output frames plate refined 4 seed --preview mode script stop1,stop2,...
+  // oring_policy scene output frames plate refined 4 seed --handoff mode 001 script.bin
+  // oring_policy scene output frames plate refined 4 seed --handoff mode 111
+  // oring_policy scene output frames plate refined 4 seed --handoff mode script stop1,stop2,...
   const auto counts=argc==12?std::optional<std::string_view>(argv[11]):std::nullopt;
-  const auto isolation=isolate?PreviewPlan::parse(argv[10],counts):PreviewPlan{};
+  PreviewPlan isolation;
+  if(handoff && argc==12 && std::string_view(argv[10])=="001") {
+    std::ifstream input(argv[11],std::ios::binary);
+    isolation=PreviewPlan::handoff(input);
+  } else if(isolate || handoff) isolation=PreviewPlan::parse(argv[10],counts,handoff);
   const bool mixed=argc==11 && std::string_view(argv[8])=="--slides";
   const bool live=argc==11 && std::string_view(argv[8])=="--slides-live";
   const bool learned=argc==11 && std::string_view(argv[8])=="--paths-live";
-  const auto paths=script?PathPlan::script(argv[10],argv[11],argv[12]):PathPlan{learned || isolate};
+  const auto paths=script?PathPlan::script(argv[10],argv[11],argv[12]):PathPlan{learned || isolation.enabled()};
   const auto slides=mixed?SlideMode::mixed:live?SlideMode::live:SlideMode::off;
   const bool preview=paths.enabled || mixed || live || (argc==11 && std::string_view(argv[8])=="--validation-primed");
   const bool validation=preview || (argc==11 && std::string_view(argv[8])=="--validation");
@@ -677,12 +688,12 @@ int main(int argc,char** argv) try {
   const std::string placement=validation?argv[9]:"nominal",label=script?"script":validation?argv[10]:"";
   std::vector<Chunk> tape;
   if(validation) {
-    if(!validation_case(plate,task,argv[6],argv[7],placement,mixed || script || isolate?"adapted":label) ||
+    if(!validation_case(plate,task,argv[6],argv[7],placement,mixed || script || isolation.enabled()?"adapted":label) ||
        ((live || learned) && label!="adapted") ||
        !fs::is_directory(argv[3]) || !fs::is_empty(argv[3]))
       throw std::runtime_error("Unexpected validation request");
     if(mixed) tape.push_back(slide_targets(std::cin,label));
-    if(isolation.mixed()) tape.push_back(isolation.targets(std::cin));
+    if(isolation.cached()) tape.push_back(isolation.targets(std::cin));
     const oring::capture::Trial trial{plate,"deposit",placement,96,oring::capture::report_step};
     oring::collection::scene(m,trial,argv[2],argv[7]);
   }
@@ -708,12 +719,13 @@ int main(int argc,char** argv) try {
   if(sample!=run(m,d.get(),nullptr,argv[3],plate,task,window,seed,tape,nodes,factor,shifted,
                  first_command,placement,control,label,nullptr,nullptr,slides,paths,isolation))
     throw std::runtime_error("Policy replay mismatch");
-  if(isolate) {
-    if(tape.size()!=1 || sample.blend_start!=replay_frames)
+  if(isolation.enabled()) {
+    const auto chunks=std::size_t((isolation.frames+window-1)/window);
+    if(tape.empty() || tape.size()>chunks || (isolate && sample.blend_start!=replay_frames))
       throw std::runtime_error("Unexpected preview horizon or blend");
     std::ofstream targets(fs::path(argv[2])/"targets.bin",std::ios::binary);
     std::ofstream stopped(fs::path(argv[2])/"slide_stop.txt");
-    if(!targets.write(reinterpret_cast<const char*>(&tape.front()),sizeof(Chunk)) ||
+    if(!targets.write(reinterpret_cast<const char*>(tape.data()),sizeof(Chunk)*tape.size()) ||
        !(stopped<<sample.slide_stop))
       throw std::runtime_error("Preview diagnostic output");
   }

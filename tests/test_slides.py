@@ -1,12 +1,13 @@
 import csv
 from datetime import UTC, datetime, timedelta
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from cloud import episodes, launch, paired, policy, slides, worker
+from cloud import adapt, episodes, launch, paired, pi05, policy, slides, validation, worker
 
 
 class SlideTraceTests(unittest.TestCase):
@@ -52,6 +53,45 @@ class SlideTraceTests(unittest.TestCase):
 
 
 class SlideLaunchTests(unittest.TestCase):
+    @patch("cloud.artifacts.read_remote")
+    def test_control_prefix_keeps_the_last_partial_prediction(self, remote):
+        prior = dict(key="a", pins={}, summary={"adapter": "one"})
+        continued = dict(key="b", pins={}, summary={"adapter": "continued"}, parent=prior["summary"],
+                         controller="primed")
+        owners = {key: {"artifact_id": key} for key in slides.RECORDINGS["A"]}
+        results, trajectory = [], ["case,frame,state"]
+        for i, (case, role) in enumerate(validation.cases("A")):
+            frames = 5 if case["mode"] == "valid1" else 17
+            item = dict.fromkeys(policy.FIELDS, 0)
+            item.update(mode=case["mode"], label=role, seed=case["seed"], frames=frames, guard_pair="none",
+                        calls=list(range((frames+3)//4)), original_observation=True)
+            results.append(item)
+            trajectory.extend(f"{i},{f},state-{f}" for f in range(frames))
+
+        def read(volume, key, name):
+            if name == "trajectory.csv":
+                return owners[key], "\n".join(trajectory).encode()
+            index = slides.RECORDINGS["A"].index(key)
+            protocol = dict(controller="primed", adapter=slides.LABELS[index], split=adapt.digest({}),
+                            compiler_flag=pi05.FIXED_KERNELS, openpi=pi05.OPENPI, weights=pi05.REVISION,
+                            window=4, chunk=16, prompt=policy.PROMPTS["ring"])
+            report = dict(plate="A", experiment=("paired", "approachcheck")[index], replay_identical=True,
+                          results=results, protocol=protocol)
+            return owners[key], json.dumps(report).encode()
+
+        remote.side_effect = read
+        args = ("A", continued, prior, owners.__getitem__, "example")
+        refs = slides.source(*args, frames=16)["refs"]
+        for mode, n, calls in (("valid1", 5, 2), ("valid2", 16, 4)):
+            for label in slides.LABELS:
+                ref = refs[mode+"-"+label]
+                self.assertEqual(ref["control_calls"], adapt.digest(list(range(calls))))
+                self.assertEqual(ref["control_states"], adapt.digest([[str(f), f"state-{f}"] for f in range(n)]))
+        self.assertNotIn("control_calls", slides.source(*args)["refs"]["valid1-one"])
+        results[1]["calls"].pop()
+        with self.assertRaisesRegex(ValueError, "Incomplete reference history"):
+            slides.source(*args, frames=16)
+
     def test_separate_gpu_allocation_excludes_training(self):
         cfg = dict(phase="slides", gpu_second=2, cpu_second=1, gib_second=1, gpu_overhead=7,
                    gpu_reserve=190000, max_runs=2, allocation=380000, lifetime_limit=400000,

@@ -52,7 +52,7 @@ class LaunchTests(unittest.TestCase):
     def mock_modal(self):
         sdk = Mock()
         image = sdk.Image.debian_slim.return_value
-        for method in ("apt_install", "run_commands", "add_local_file", "env"):
+        for method in ("apt_install", "pip_install", "run_commands", "add_local_file", "env"):
             getattr(image, method).return_value = image
         sdk.App.return_value.function.return_value = lambda func: func
         return sdk
@@ -72,6 +72,60 @@ class LaunchTests(unittest.TestCase):
                     self.assertEqual(limits["timeout"], 600 if name in DUAL_ARM else 300)
                     self.assertEqual(limits["startup_timeout"], 120)
                     self.assertEqual(limits["scaledown_window"], 2)
+
+    def test_arm_handoff_has_a_separate_gpu_budget_from_capture_and_preview(self):
+        cfg = dict(self.cfg, phase="armhandoff", gpu_second=2, gpu_overhead=7, gpu_reserve=190000,
+                   allocation=380000, lifetime_limit=800000, verified_credit=800000, workspace_limit=800000)
+        self.assertEqual(launch.PHASE["handoff"], "extraction")
+        self.assertEqual(launch.PHASE["armhandoff"], "armhandoff")
+        self.assertEqual(launch.estimate(cfg), (74*960, 74*2522+7))
+        self.assertEqual(launch.check(cfg, [], 0, 0, "armhandoff"), 190000)
+        for name in ("handoff", "preview", "approach", "lora"):
+            with self.subTest(name=name), self.assertRaises(launch.Blocked):
+                launch.check(cfg, [], 0, 0, name)
+            with self.subTest(name=name), self.assertRaises(launch.Blocked):
+                launch.check(dict(cfg, phase=launch.PHASE[name]), [], 0, 0, "armhandoff")
+
+    @patch("cloud.launch.command", side_effect=AssertionError)
+    def test_arm_handoff_requires_primed_fixed_kernels_and_a_release(self, command):
+        options = dict(plate="A", tool="hook", fixed_kernels=True, primed=True, video_draft="station-armhandoff")
+        for change in (dict(fixed_kernels=False), dict(primed=False), dict(reload=True), dict(plate="C"),
+                       dict(tool="probe"), dict(video_draft="local.mp4"), dict(video_draft=None)):
+            with self.subTest(change=change), self.assertRaises(launch.Blocked):
+                launch.launch(dict(phase="armhandoff"), "armhandoff", **dict(options, **change))
+        command.assert_not_called()
+
+    @patch("subprocess.run", side_effect=AssertionError)
+    def test_arm_handoff_worker_is_offline_and_checks_both_adapters(self, execute):
+        from cloud.worker import make_job
+        sdk = self.mock_modal()
+        with patch.dict("sys.modules", {"modal": sdk}):
+            app, job = make_job("example", "armhandoff")
+        sdk.Volume.from_name.assert_called_once_with("example", create_if_missing=False)
+        limits = app.function.call_args.kwargs
+        for key, value in dict(block_network=True, max_containers=1, retries=0, gpu="A100-80GB",
+                               cpu=(8, 8), memory=(65536, 65536), timeout=2400).items():
+            self.assertEqual(limits[key], value)
+        image = sdk.Image.debian_slim.return_value
+        sources = {call.args[1] for call in image.add_local_file.call_args_list}
+        for module in ("handoff", "handoff_video", "preview", "path_reference", "slide_video"):
+            self.assertIn(f"/root/cloud/{module}.py", sources)
+        replay = dict(controller="primed", parent={"updates": 1}, summary={"updates": 48})
+        options = dict(plate="B", tool="hook", fixed_kernels=True, video_draft="station-armhandoff", replay=replay)
+        for change in (dict(plate="C"), dict(tool="probe"), dict(fixed_kernels=False), dict(video_draft=None),
+                       dict(replay=dict(replay, controller="hold")), dict(replay=dict(replay, parent={"updates": 0})),
+                       dict(replay=dict(replay, summary={"updates": 1}))):
+            with self.subTest(change=change):
+                result = job("art_"+"1"*32, "a"*40, **dict(options, **change))
+                self.assertEqual(result["failure"], "inputs")
+        execute.assert_not_called()
+        execute.side_effect = None
+        execute.return_value.stdout = b"log"
+        with patch("cloud.handoff.evaluate", side_effect=StopIteration) as evaluate:
+            for plate in ("A", "B"):
+                result = job("art_"+"1"*32, "a"*40, **dict(options, plate=plate))
+                self.assertEqual(result["failure"], "simulation")
+                self.assertEqual(evaluate.call_args.args[2:4], (plate, replay))
 
     def test_fail_closed(self):
         for change in (dict(overage_checks_passed=False), dict(max_runs=0),

@@ -17,7 +17,7 @@ import warnings
 
 from cloud import artifacts
 from cloud.trials import DUAL_ARM, SHALLOW
-from cloud.worker import (COLLECTION, GPU, INFERENCE, PAIRED, POLICY, TRAINING, worker_cores,
+from cloud.worker import (COLLECTION, DIAGNOSTICS, GPU, INFERENCE, PAIRED, POLICY, TRAINING, worker_cores,
                           worker_memory_gib, worker_timeout)
 
 PRIVATE = Path(".private")
@@ -30,7 +30,7 @@ REQUIRES_BEND = ("tolerance", "margin", *SHALLOW, *DUAL_ARM)
 EXTRACTION = ("flank", "lift", "replay", "seat", "clasp", "bend", *REQUIRES_BEND)
 PHASE = {"reference": "reference", "station": "station", "contact": "station", "lora": "adaptation",
          "paired": "validation", "approach": "approach", "approachcheck": "approach",
-         "slides": "slides", "paths": "paths", "preview": "preview",
+         **{name: name for name in DIAGNOSTICS},
          **dict.fromkeys(COLLECTION, "collection"),
          **dict.fromkeys(POLICY, "policy"),
          **dict.fromkeys(EXTRACTION, "extraction")}
@@ -62,7 +62,7 @@ def estimate(cfg, experiment=None):
         experiment = "paired"
     if experiment is None and cfg.get("phase") == "approach":
         experiment = "approach"
-    if experiment is None and cfg.get("phase") in ("slides", "paths", "preview"):
+    if experiment is None and cfg.get("phase") in DIAGNOSTICS:
         experiment = cfg["phase"]
     # A phase-wide estimate covers the widest sweep. Each reservation uses
     # the actual experiment's worker limits.
@@ -92,12 +92,8 @@ def check(cfg, rows, metered, billed, experiment=None):
     phase = cfg.get("phase", "reference")
     if (phase == "approach") != (PHASE.get(experiment) == "approach"):
         raise Blocked("Expected the approved approach phase.")
-    if (phase == "slides") != (experiment == "slides"):
-        raise Blocked("Expected the approved slide comparison.")
-    if (phase == "paths") != (experiment == "paths"):
-        raise Blocked("Expected the approved path comparison.")
-    if (phase == "preview") != (experiment == "preview"):
-        raise Blocked("Expected the approved target preview comparison.")
+    if (phase in DIAGNOSTICS or experiment in DIAGNOSTICS) and phase != experiment:
+        raise Blocked("Expected the approved controller comparison.")
     if experiment == "approachcheck" and cfg.get("allow_comparison") is not True:
         raise Blocked("The allocation excludes the approach comparison.")
     gpu = experiment in GPU
@@ -312,7 +308,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
     paired = experiment in PAIRED
     if primed and not paired:
         raise Blocked("Live preview requires paired validation.")
-    if experiment in ("approachcheck", "slides", "paths", "preview") and primed is not True:
+    if experiment in ("approachcheck", *DIAGNOSTICS) and primed is not True:
         raise Blocked("Approach validation requires --primed.")
     if (reload and not training) or (training and (fixed_kernels is not True or tool != "hook")):
         raise Blocked("LoRA requires fixed kernels and the original pilot.")
@@ -400,11 +396,12 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
             reload_from, previous = _adapter_source(rows, replay, raw_index, reload)
         elif experiment == "paired":
             replay = dict(_validation_source(rows), controller="primed" if primed else "hold")
-        elif experiment in ("slides", "paths", "preview"):
+        elif experiment in DIAGNOSTICS:
             from cloud import slides
             source, _ = _approach_source(rows, "approachcheck")
             prior = _validation_source(rows)
-            replay = slides.source(plate, source, prior, lookup, volume_name())
+            replay = slides.source(plate, source, prior, lookup, volume_name(),
+                                   frames=16 if experiment == "armhandoff" else None)
         metered, billed, _, _ = usage()
         reserved = check(cfg, rows, metered, billed, experiment)
         key = artifacts.new_id()

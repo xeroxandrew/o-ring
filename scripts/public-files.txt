@@ -33,6 +33,8 @@ cloud/episodes.py
 cloud/extraction_report.py
 cloud/fixture.py
 cloud/gate.py
+cloud/handoff.py
+cloud/handoff_video.py
 cloud/launch.py
 cloud/peel_report.py
 cloud/pi05.py
@@ -119,6 +121,8 @@ tests/test_episodes.py
 tests/test_extraction_report.py
 tests/test_fixture.py
 tests/test_gate.py
+tests/test_handoff.py
+tests/test_handoff_video.py
 tests/test_launch.py
 tests/test_peel_report.py
 tests/test_paired.py
