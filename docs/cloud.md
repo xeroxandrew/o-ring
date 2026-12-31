@@ -448,13 +448,39 @@ The worker recovers the first prediction on the original observations and checks
 
 For each plate, the [comparison](../cloud/preview.py) uses the shared 200 µs grid through 10 ms or the last regular solve before the earliest stop, whichever comes first. Match each fixed midpoint to the script on the same solve. Take the square root of the mean squared 3D separation. Each script also records every exact stop solve, including those between samples. [Results and videos](../STATUS.md#arm-target-preview)
 
+### Two-target arm handoff
+
+Use phase `armhandoff` and a new [draft release](#run-an-experiment). Use the same two adapters and four validation placements as the [preview swaps](#arm-target-preview). Each plate uses one offline A100 80 GB worker with eight CPU cores and 64 GiB of host memory for up to 40 minutes. Verify and commit the A recording before launching B.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run armhandoff --plate A --tool hook --fixed-kernels --primed --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run armhandoff --plate B --tool hook --fixed-kernels --primed --video-draft $tag
+```
+
+[The C++ runner](../src/simulation/policy.cpp) requests a 16-target chunk at reset. In the handoff only, [replace the twelve arm angles](../src/simulation/preview.h) at indices 0 and 1 with the matched script. Leave the two grippers and the rest of the prediction unchanged. The tracker can use target 2 for the slope in the first interval. It interpolates toward that target from 33.33 ms and starts from it at 66.67 ms if still running.
+
+The first prediction supplies four commands. At frames 4, 8 and 12 each surviving trial requests a new prediction on its own current images and joints. All subsequent targets come from the model. Count only calls after reset as replans. Stop at the first guard or after 16 commands (533.33 ms). The native replay uses the same applied predictions from reset.
+
+The [comparison](../cloud/handoff.py) checks the unmodified control against the prior validation calls and state history through the cutoff. It verifies identical initial predictions, matched noise for shared calls and every applied chunk. On the original grid the fully scripted control must reproduce the first 16 commands and states of its verified deposit. For each placement, compare poses at the same native solve, including any terminal guard between samples. [Results and recordings](../STATUS.md#two-target-arm-handoff)
+
+#### Retry invalid overlaps
+
+Use `--plate AB` only with both verified handoff recordings in A,B order. The launcher checks the original controller, model inputs, outcomes and solve times. It selects up to four handoffs stopped by the 5 µm overlap limit. Each gets the same unmodified policy control and a scripted reference on the finer grid. A retry is a sensitivity check. Keep it separate from the original counts.
+
+```powershell
+$ids = 'hook-a-6be77e412da8,hook-b-ec04c026202a'
+.\.venv\Scripts\python.exe -B -m cloud.launch run armhandoff --plate AB --tool hook --fixed-kernels --primed --replay-from $ids --video-draft $tag
+```
+
+Keep the first 85,328 solves at 0.390625 µs. After frame zero change the step from 6.25 to 1.5625 µs. Preserve every command boundary, camera time, initial prediction and guard threshold. The retry checks the same first applied chunks and all scripted commands. Later states and policy predictions can differ. A complete retry takes 405,328 solves.
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, `paths` for scripted and learned arm trajectories, `preview` for first-interval swaps, or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, `paths` for scripted and learned arm trajectories, `preview` for first-interval swaps, `armhandoff` for three replans, or `reference` for the sphere drop |
 | `allow_comparison` | Enable `approachcheck` only if the allocation covers validation after continued training |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |
