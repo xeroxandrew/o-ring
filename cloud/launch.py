@@ -17,7 +17,7 @@ import warnings
 
 from cloud import artifacts
 from cloud.trials import DUAL_ARM, SHALLOW
-from cloud.worker import (COLLECTION, DIAGNOSTICS, GPU, HANDOFF_CONTACT, INFERENCE, PAIRED, POLICY,
+from cloud.worker import (COLLECTION, DIAGNOSTICS, GPU, HANDOFF_CONTACT, HANDOFF_SWEEPS, INFERENCE, PAIRED, POLICY,
                           TRAINING, worker_cores, worker_memory_gib, worker_timeout)
 
 PRIVATE = Path(".private")
@@ -30,8 +30,8 @@ REQUIRES_BEND = ("tolerance", "margin", *SHALLOW, *DUAL_ARM)
 EXTRACTION = ("flank", "lift", "replay", "seat", "clasp", "bend", *REQUIRES_BEND)
 PHASE = {"reference": "reference", "station": "station", "contact": "station", "lora": "adaptation",
          "paired": "validation", "approach": "approach", "approachcheck": "approach",
-         **{name: name for name in DIAGNOSTICS},
-         **dict.fromkeys(HANDOFF_CONTACT, "handoffcontact"),
+         "handoffseed": "handoffcontact",
+         **{name: name for name in (*DIAGNOSTICS, *HANDOFF_SWEEPS)},
          **dict.fromkeys(COLLECTION, "collection"),
          **dict.fromkeys(POLICY, "policy"),
          **dict.fromkeys(EXTRACTION, "extraction")}
@@ -65,7 +65,7 @@ def estimate(cfg, experiment=None):
         experiment = "approach"
     if experiment is None and cfg.get("phase") == "handoffcontact":
         experiment = "handoffseed"
-    if experiment is None and cfg.get("phase") in DIAGNOSTICS:
+    if experiment is None and cfg.get("phase") in (*DIAGNOSTICS, "handoffimpulse"):
         experiment = cfg["phase"]
     # A phase-wide estimate covers the widest sweep. Each reservation uses
     # the actual experiment's worker limits.
@@ -97,7 +97,7 @@ def check(cfg, rows, metered, billed, experiment=None):
         raise Blocked("Expected the approved approach phase.")
     if (phase in DIAGNOSTICS or experiment in DIAGNOSTICS) and phase != experiment:
         raise Blocked("Expected the approved controller comparison.")
-    if (phase == "handoffcontact") != (experiment in HANDOFF_CONTACT):
+    if (phase in HANDOFF_SWEEPS or experiment in HANDOFF_CONTACT) and PHASE.get(experiment) != phase:
         raise Blocked("Expected the approved handoff contact checks.")
     if experiment == "approachcheck" and cfg.get("allow_comparison") is not True:
         raise Blocked("The allocation excludes the approach comparison.")
@@ -369,18 +369,23 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
     if not phase or cfg.get("phase", "reference") != phase:
         raise Blocked("Experiment differs from the approved allocation.")
     combined = experiment in ("armhandoff", "handoffseed") and plate == "AB"
-    sweep = experiment == "handoffcontact"
+    sweep = experiment in HANDOFF_SWEEPS
     if experiment in HANDOFF_CONTACT and plate != "AB":
         raise Blocked("Handoff contact checks use both plates.")
     if not sweep and grid is not None:
-        raise Blocked("Only handoffcontact accepts --grid.")
+        raise Blocked("Only handoff sweeps accept --grid.")
     if combined:
         if not re.fullmatch(r"hook-a-[0-9a-f]{12},hook-b-[0-9a-f]{12}", replay_from or ""):
             raise Blocked("The combined retry requires both baseline recordings in A,B order.")
     elif sweep:
         if not re.fullmatch(r"hook-ab-[0-9a-f]{12}", replay_from or ""):
             raise Blocked("Expected the combined handoff seed recording.")
-        from cloud.handoff_contact import GRIDS
+        if experiment == "handoffimpulse":
+            from cloud.handoff_impulse import GRIDS, SEED
+            if replay_from != SEED:
+                raise Blocked("Expected the original handoff seed for impulse checks.")
+        else:
+            from cloud.handoff_contact import GRIDS
         if grid not in GRIDS:
             raise Blocked("Expected a handoff contact grid.")
     elif plate not in ("A", "B"):
@@ -631,7 +636,7 @@ def main():
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")
     run.add_argument("--replay-from", metavar="ID", help="Source recording or comma-separated A,B handoff recordings")
-    run.add_argument("--grid", help="Named timestep or mesh sweep for handoffcontact.")
+    run.add_argument("--grid", help="Named grid for handoffcontact or handoffimpulse.")
     run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning.")
     run.add_argument("--reload", action="store_true", help="Recheck the private LoRA adapter without training.")
     run.add_argument("--primed", action="store_true", help="Run both policies with the demonstration tracker.")

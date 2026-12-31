@@ -506,13 +506,39 @@ Every replay starts with 85,328 solves at 0.390625 µs. Keep the original 30 Hz 
 
 [Compare](../cloud/handoff_contact.py) the common 25 µs samples from the earliest tool contact to the first stop. Sampling restarts at each camera tick. Keep event solves between samples for the onset, peak and guard measurements. Do not extend a stopped trace or infer convergence from two depths clipped by the same 5 µm limit.
 
+### Handoff impulse
+
+Use phase `handoffimpulse`, the [verified prediction recording](#handoff-contact-refinement) and a new [draft release](#run-an-experiment). Each job uses 8 CPU cores and 16 GiB for up to one hour. No inference runs here. The worker verifies the three applied predictions from the fixed-kernel run, including both grippers, and runs each C++ trial twice. The cutoff is the first guard or the first replan.
+
+```powershell
+$seed = 'hook-ab-b4cc95342606'
+$grid = 'verify'
+.\.venv\Scripts\python.exe -B -m cloud.launch run handoffimpulse --plate AB --tool hook --fixed-kernels --primed --replay-from $seed --grid $grid --video-draft $tag
+```
+
+Select one row per launch. Verify and commit the recording before moving to the next. The [results](../STATUS.md#handoff-impulse-and-floor-response) link each worker revision.
+
+| Grid | Floor response | Replays |
+|---|---|---|
+| `baseline` | Original 300 µs | 12 dense runs plus A1 on the aligned fine mesh at 75, 26 and 13 µs |
+| `floor` | Constant 26 µs from the [peel check](../src/simulation/capture.cpp) | 12 dense runs |
+| `verify` | Depth-dependent impedance | 12 dense runs plus both alignments at 96 and 144 nodes at the finer step |
+
+The dense runs cross 192 nodes, aligned or shifted by half an edge, with 0.78125 and 0.390625 µs steps after frame zero. All runs start with 85,328 solves at 0.390625 µs. Only the groove floor takes priority over the ring in the corrected cases. The walls, tools, ring, friction and 5 µm overlap guard stay fixed.
+
+The [floor model](../src/simulation/floor_response.h) varies impedance from 0.95 to 0.9995 across 2 µm, with midpoint 0.5 and power 4. Following [MuJoCo’s positive solref equations](https://mujoco.readthedocs.io/en/stable/modeling.html#reference-acceleration), keep the product of the upper impedance and time constant equal to 0.95 × 300 µs. That preserves the zero-depth coefficients at damping ratio 1. These parameters describe the numerical contact model. They are independent of the start, plate and predicted motion.
+
+The [integrator](../src/simulation/impulse.h) sums each active row once. A solve contributes force times its actual step. Use the same half-open windows on every grid, 80–81.2 ms for A1, 42–133.325 ms for A2 and 44–47.575 ms for B1. Exclude partial windows. Use the preceding millisecond to check floor support. The reset integral ends at the same cutoff. Positive vertical impulse points up on the ring and includes friction.
+
+For each pad, sum duplicate constraints per material edge before applying the 0.1 µN threshold for loaded membership. This threshold only affects switch labels. Edge i joins vertices i and (i + 1) modulo the mesh size. A vertex-only contact uses −(i + 1). Compare the ordered sets before and after the largest jumps, including jumps without a switch. The report distinguishes window peaks from full-replay peaks.
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, `paths` for scripted and learned arm trajectories, `preview` for first-interval swaps, `armhandoff` for three replans, `handoffcontact` for the transition to learned targets, or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, `paths` for scripted and learned arm trajectories, `preview` for first-interval swaps, `armhandoff` for three replans, `handoffcontact` for the transition to learned targets, `handoffimpulse` for CPU impulse checks, or `reference` for the sphere drop |
 | `allow_comparison` | Enable `approachcheck` only if the allocation covers validation after continued training |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |
