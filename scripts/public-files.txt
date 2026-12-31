@@ -12,6 +12,7 @@ STATUS.md
 artifacts/manifest.jsonl
 cloud/__init__.py
 cloud/adapt.py
+cloud/approach.py
 cloud/artifacts.py
 cloud/capture_report.py
 cloud/collection.py
@@ -94,6 +95,9 @@ src/simulation/station.cpp
 tests/reference.cmake
 tests/test_adapt.py
 tests/test_adaptation_worker.py
+tests/test_approach.py
+tests/test_approach_data.py
+tests/test_approach_launch.py
 tests/test_artifacts.py
 tests/test_capture_report.py
 tests/test_collection.py

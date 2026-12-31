@@ -67,7 +67,7 @@ def _panel(canvas, draw, x, folder, step, item, model):
         _text(draw, x+456, 1012, f"{int(item['hits'])} / 128", 33, bold=True)
 
 
-def compose(build: Path, plate: str, results: list[dict], controller: str) -> int:
+def compose(build: Path, plate: str, results: list[dict], controller: str, *, continued=False) -> int:
     """At 30 fps show each observation twice, then hold each paired verdict for two seconds."""
     from PIL import Image, ImageDraw
 
@@ -90,7 +90,10 @@ def compose(build: Path, plate: str, results: list[dict], controller: str) -> in
             draw.line((40, 84, 1880, 84), fill=LINE, width=2)
             for side, item in enumerate(items):
                 source = build / f"rollout-{2*pair+side}" / "frames"
-                _panel(canvas, draw, 40+932*side, source, step, item, MODELS[side])
+                model = MODELS[side]
+                if continued and side == 1:
+                    model = (model[0], "π0.5 + LoRA   /   48 more updates", model[2])
+                _panel(canvas, draw, 40+932*side, source, step, item, model)
             path = frames / f"{count}.ppm"
             canvas.save(path)
             count += 1

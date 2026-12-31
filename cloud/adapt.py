@@ -77,7 +77,7 @@ def _frozen_hash(state):
     return result.hexdigest()
 
 
-def _batch(rows, root, config):
+def _batch(rows, root, config, *, count=COUNT, seed=SEED):
     import jax
     import jax.numpy as jnp
     import numpy as np
@@ -100,7 +100,7 @@ def _batch(rows, root, config):
         data = jax.tree.map(lambda x: jnp.asarray(x)[None, ...], inputs)
         actions = data.pop("actions")
         obs = model.Observation.from_dict(data)
-        rng = jax.random.fold_in(jax.random.key(SEED), i)
+        rng = jax.random.fold_in(jax.random.key(seed), i)
         flow, sampler, draw = jax.random.split(rng, 3)
         noise = jax.random.normal(draw, (1, 16, 32))
         if (actions.shape != (1, 16, 32) or obs.state.shape != (1, 32)
@@ -110,7 +110,7 @@ def _batch(rows, root, config):
         checks.append(pi05._digest(*[obs.images[c] for c in pi05.CAMERAS],
                                    obs.state, obs.tokenized_prompt, obs.tokenized_prompt_mask, actions))
         batch.append((obs, actions, flow, sampler, noise))
-    if len(batch) != COUNT or len(set(checks)) != COUNT:
+    if len(batch) != count or len(set(checks)) != count:
         raise ValueError("Missing or repeated example")
     return batch, decode, digest(checks)
 

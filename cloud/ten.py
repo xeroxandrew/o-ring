@@ -63,3 +63,36 @@ def samples(pins):
             _check(sample)
             batch.append(sample)
     return batch
+
+
+APPROACH_FRAMES = tuple(range(12))
+PASSES = 4
+
+
+def approach_samples(pins):
+    """Read starts 0–11, each in the same A1, B1, ..., A5, B5 order as samples."""
+    validate(pins)
+    data = corpus.from_index(pins, "train")
+    if data.ids != list(map(tuple, pins["splits"]["train"])) or len(data) != 12*corpus.WINDOWS:
+        raise ValueError("Training dataset differs from the verified roster")
+    sessions = {s["plate"]: s["session"] for s in pins["sources"] if s["experiment"] == "pilot"}
+    starts = [data.ids.index((sessions[plate], f"train{i}"))*corpus.WINDOWS
+              for i in range(1, len(FRAMES)+1) for plate in PLATES]
+    windows = []
+    for frame in APPROACH_FRAMES:
+        for start in starts:
+            sample = data[start + frame]
+            _check(sample)
+            windows.append(sample)
+    return windows
+
+
+def schedule():
+    """Index approach_samples with one window per demonstration at each step."""
+    demos = len(FRAMES)*len(PLATES)
+    frames = len(APPROACH_FRAMES)
+    # Each stride is coprime to 12. Changing it mixes the demonstrations
+    # differently each pass while every demo visits each start exactly once.
+    strides = (1, 5, 7, 11)
+    return [[((step + strides[p]*demo) % frames)*demos + demo for demo in range(demos)]
+            for p in range(PASSES) for step in range(frames)]
