@@ -1,8 +1,28 @@
 # Results
 
+## Action expert LoRA
+
+**One π0.5 update changed all ten predicted action chunks. A fresh worker reproduced every decoded target from the saved adapter.**
+
+We drew one 16-action window from each of [ten scripted demonstrations](docs/data.md#ten-demonstrations). Both plates used the same five placements and frame offsets. We measured flow-matching loss on those same windows before and after the single Adam step, with identical noise and time draws.
+
+| Plate | Windows | Mean loss before | Mean loss after | Decrease |
+|---|---:|---:|---:|---:|
+| A | 5 | 0.195055 | 0.192174 | 1.48% |
+| B | 5 | 0.161660 | 0.153651 | 4.95% |
+| Both | 10 | 0.178357 | 0.172913 | 3.05% |
+
+Every example contributed a nonzero gradient and its measured loss fell. The gradient norm after averaging was 0.05336. The update norm was 0.32972. These losses describe the training batch. We have no closed-loop result for this adapter yet.
+
+The rank-32 adapter started with its second factors at zero. Its initial predictions matched the [pretrained YAM checkpoint](https://huggingface.co/robocurve/pi0.5-yam/tree/ee17bb361e95eeba57853a2840480f5a1fc81a84) byte for byte. All five second-factor tensors changed. The first factors stayed fixed on this step, as expected with zero second factors. The hash of the frozen weights stayed unchanged.
+
+The private checkpoint contains 22,118,400 adapter parameters. After saving it, the training process reloaded it and repeated inference. A second A100 worker started from the original weights, loaded the adapter and repeated inference without an update. Both reloads matched all 2,240 decoded values across ten windows, 16 actions and 14 channels, with GPU autotuning disabled.
+
+[Source](https://github.com/xeroxandrew/o-ring/commit/620c604987e8dfe997e7a7d11083d53407e4b9bb) · [Run the check](docs/cloud.md#action-expert-lora) · [Scripted demonstration videos](https://github.com/xeroxandrew/o-ring/releases/tag/station-pilot)
+
 ## Demonstration pilot
 
-**Twelve scripted deposits passed on A and B and are available for a first π0.5 adapter test.** Eight more passed on separate placements. No policy ran during collection.
+**Twelve scripted deposits passed on A and B and qualified for training.** Eight more passed on separate placements. No policy ran during collection.
 
 | Split | Placement pairs | A deposits | B deposits | Complete 16-action windows |
 |---|---:|---:|---:|---:|

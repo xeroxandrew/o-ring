@@ -24,6 +24,8 @@ The [30 Hz controller](STATUS.md#guarded-command-replay) replayed all eight scri
 
 The [clearance check](STATUS.md#outward-clearance) passed all 30 replays. The narrowest margin at the finest step was 0.984 µm. We then recorded [12 scripted demonstrations and eight held-out runs](STATUS.md#demonstration-pilot) on A and B. [Reproduce the split](docs/cloud.md#demonstration-pilot) · [Watch the attempts](https://github.com/xeroxandrew/o-ring/releases/tag/station-pilot)
 
+One [π0.5 LoRA update](STATUS.md#action-expert-lora) changed predictions on ten training windows. A fresh worker reproduced all ten after reload. Extraction with the adapter remains untested. [Run the check](docs/cloud.md#action-expert-lora)
+
 ## Run the station
 
 Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5. See the [contact and camera checks](docs/cloud.md#contact-and-camera-checks) to reproduce the refinement. For [repeatable first predictions](STATUS.md#first-prediction-across-workers), use [the same compiler setting](docs/cloud.md#first-prediction-across-workers) on both runs.

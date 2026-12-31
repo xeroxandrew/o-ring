@@ -4,6 +4,8 @@
 
 Recordings live on GitHub Releases. Append `.mp4` to the recording name in `artifact_id`. The `video` field records the release tag, SHA-256 and byte count. The contact runs use descriptive names. Older station videos use opaque names.
 
+The [LoRA update](STATUS.md#action-expert-lora) produces a private SafeTensors file and a JSON report. The adapter requires the pinned base model and normalization. It contains only low-rank factors and has no optimizer state. The independent reload writes a second report and reuses the original adapter. Neither job renders a video. [Verify the reload](docs/cloud.md#action-expert-lora).
+
 The [index](artifacts/manifest.jsonl) points to each recording's source. For the first five contact recordings, we checked that the published simulation, models, build files, tests and worker match the originals byte for byte. The private inventory retains each original run revision.
 
 ```powershell
