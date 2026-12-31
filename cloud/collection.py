@@ -128,14 +128,14 @@ def frames(rgb, rows):
             raise ValueError("Unexpected trailing image")
 
 
-def check_replay(path, rows):
+def check_replay(path, rows, *, refinement=1):
     with (path/"result.csv").open() as fh:
         result, = csv.reader(fh)
     with (path/"states.csv").open() as fh:
         trace = [list(map(float, row)) for row in csv.reader(fh)]
-    item = policy.check(result, [0]*len(trace), "replay", 1)
+    item = policy.check(result, [0]*len(trace), "replay", 1, refinement=refinement)
     gap = float((path/"camera_gap.txt").read_text())
-    if (not math.isfinite(gap) or item["dt_s"] != 6.25e-6 or not 1 <= len(trace) <= len(rows)
+    if (not math.isfinite(gap) or item["dt_s"] != 6.25e-6/refinement or not 1 <= len(trace) <= len(rows)
             or item["frames"] != len(trace) or item["elapsed_s"] != trace[-1][2]):
         raise ValueError("Wrong replay duration")
     state, start = _vector(rows[0], "state"), 0.
@@ -147,7 +147,7 @@ def check_replay(path, rows):
             raise ValueError("Replay differs from source")
         state, start = line[47:], line[2]
     if item["outcome"] in ("success", "horizon") and (
-            len(trace) != STEPS or item["steps"] != 831995 or gap <= .001
+            len(trace) != STEPS or item["steps"] != 831995*refinement or gap <= .001
             or item["success"] != item["deposited"] or item["success"] and item["hits"]):
         raise ValueError("Invalid terminal classification")
     return dict(item, min_camera_gap_m=gap, pair=(path/"pair.txt").read_text())

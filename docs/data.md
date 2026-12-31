@@ -7,6 +7,7 @@
 | Source | Available signal | Decision |
 |---|---|---|
 | [AllenAI block session 13](https://huggingface.co/datasets/allenai/19012026-block-13) | Three 360 × 640 views, 14 state and action channels at 30 Hz, LeRobot v3 | **Phase 4 calibration only.** Compare the initial observation and moving windows with a hold baseline. Robocurve used this session for model selection. Keep the entire session out of training and independent evaluation. |
+| [TeleArms YAM cube v4](https://huggingface.co/datasets/mliu48/telearms-yam-cube-v4/tree/fa8f65ed59132b1ceb1ce9320ac9db1d38bb45e2) | Recorded bimanual control of a simulated cube | **Interface check only.** [Check](../cloud/teleop.py) the first Parquet shard for 30 Hz alignment, arm order and finite 14-channel states and actions. Exclude boundary episodes and all video. |
 | [MolmoAct2 Bimanual YAM](https://huggingface.co/datasets/allenai/MolmoAct2-BimanualYAM-Dataset) | Bimanual demonstrations with top and wrist cameras | Check data conventions against the [checkpoint card](https://huggingface.co/robocurve/pi0.5-yam). Its original training sessions cannot establish independent generalization. Resolve overlap at the original session level before considering any reuse. |
 | [XDOF ABC-130k](https://huggingface.co/datasets/XDOF/ABC-130k) | YAM teleoperation in MCAP with calibration, joint commands and optional subtask annotations | **First external training candidate.** Select a small set of coordinated grasps, handoffs and precise placements. Verify time alignment, base frames and hand calibration before mapping actions. |
 | [NVIDIA YAM FailureGen](https://huggingface.co/datasets/nvidia/yam-bimanual-failuregen-unannotated) | 80 real reel transfers with three views and 14-channel telemetry at 30 Hz | **First recovery candidate.** Review and label handoff, loss, recovery and bin placement. The source does not supply outcomes. Keep failed actions out of positive imitation targets. |
@@ -73,6 +74,26 @@ The [C++ tracker](../src/robotics/policy.h) follows the approach with cubic inte
 The drive compensates joint inertia and friction with bounded feedback. It sees joint motion and the command sequence. It gets no placement label, script phase, contact score or future measured state. [The replay check](cloud.md#guarded-command-replay) uses the original placement at reset and keeps the refined first interval and camera guard. Only a complete, guarded deposit counts as executable. A closed clip or a tool left over the tray always counts as a negative control.
 
 Seed zero keeps the reference optics. The other five seeds vary overhead position by at most 10 mm per axis and scale the two lights independently by up to 10%. Placement cases use a shallow error of 0 or 35 µm and radial offsets of 0 or ±50 µm. These paired changes exercise the recorder. They cannot isolate the effect of a single parameter. Both plates and all variants belong to one development group. The manifest marks this group ineligible for training across reruns.
+
+### Demonstration pilot
+
+The [placement plan](../cloud/pilot.py) assigns a pair of shallow and radial errors to a split before either plate runs. A and B have different groove depths. They stay together for each placement, with independent seeds for the overhead camera and lighting. The retry and its missed opening share a seed within each plate.
+
+| Set | A/B pairs | Selection |
+|---|---:|---|
+| Train | 6 | Successful native deposit and 30 Hz replay |
+| Validation | 2 | Same checks, reserved for model selection |
+| Test | 2 | Same checks, reserved for the final comparison |
+| Recovery | 1 | Paired open and held branches per plate, diagnostic only |
+| Stress | 4 | Mixed physical changes, diagnostic only |
+
+Keep every held-out placement in the closed-loop score, even if an attempt fails. Never build the evaluation list from successful windows. The [selector](../cloud/corpus.py) checks the protocol, group assignment and hashes of full RGB and command sequences. It rejects repeated eligible trajectories. The right arm repeats one sequence per plate across splits. Clip timing is identical. This tests new placements of the same task.
+
+Use `cloud.corpus.from_index(pins, split)` on the mounted volume. Each item supplies three HWC RGB arrays in bytes, a camera mask, 14 measured joint and aperture values, a prompt and a 16 × 14 absolute target array. The last 15 padded windows stay out. Adjacent chunks share 15 actions. Report episodes and placement families alongside window counts. Keep evaluator measurements, seeds and split labels out of the model.
+
+The [four stress cases](../src/physics/variation.h) vary ring centerline radius by ±4 µm, Young’s modulus by ±3% and sliding friction by ±0.02 around 0.45. The [compiled model](../src/physics/calibration.h) also moves each base by ±4 µm and each jaw by ±2 µm. Base motion tracks friction and jaw spacing tracks radius. These combinations cannot isolate a single cause or establish a manufacturing tolerance.
+
+The [teleoperation check](../cloud/teleop.py) covered 98 cube episodes and 50,747 rows, counted once across both plates. Those commands never enter the O-ring splits. The two release corrections came from the script. Human demonstrations of seal extraction remain a separate collection task.
 
 ## Which architecture to test
 

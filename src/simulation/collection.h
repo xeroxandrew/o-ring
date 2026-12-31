@@ -1,10 +1,12 @@
 #pragma once
 
 #include "../physics/deposit.h"
+#include "../physics/variation.h"
 #include "../rendering/calibration.h"
 #include "../rendering/policy.h"
 #include "../robotics/policy.h"
 #include <charconv>
+#include <iterator>
 #include <random>
 #include <string_view>
 
@@ -13,6 +15,7 @@ namespace fs=std::filesystem;
 using policy::State;
 constexpr int count=int(30*capture::finish+.5);
 constexpr int opening=int(30*capture::open_at+.5);
+constexpr double slide=.000380,drive=51*slide;
 
 // The script refines the step at 4.4 s, exactly on a camera boundary.
 inline int boundary(int frame,const capture::Trial& c) {
@@ -20,14 +23,30 @@ inline int boundary(int frame,const capture::Trial& c) {
          policy::tick(std::max(0,frame-opening),deposit::landing_step(c));
 }
 
-inline void scene(mjModel* m,const capture::Trial& c,const fs::path& dir,std::string_view text) {
-  unsigned seed;
+inline State target(const std::array<std::array<double,6>,2>& angles,
+                    const capture::Script& script,double t) {
+  State q{};
+  for (int i:{0,1}) {
+    for (int j=0;j<6;++j) q[7*i+j]=angles[i][j];
+    q[7*i+6]=script.opening(t,i)/drive;
+  }
+  return q;
+}
+
+inline unsigned parse_seed(std::string_view text) {
+  unsigned seed=0;
   const auto [end,ec]=std::from_chars(text.data(),text.data()+text.size(),seed);
+  if (ec!=std::errc{} || end!=text.data()+text.size())
+    throw std::runtime_error("Expected unsigned camera seed");
+  return seed;
+}
+
+inline void scene(mjModel* m,const capture::Trial& c,const fs::path& dir,std::string_view text) {
+  const unsigned seed=parse_seed(text);
   const int camera=mj_name2id(m,mjOBJ_CAMERA,"overhead");
-  if (ec!=std::errc{} || end!=text.data()+text.size() || c.experiment!="deposit" ||
-      camera<0 || m->cam_bodyid[camera]!=0 || m->nlight<2 ||
+  if (c.experiment!="deposit" || camera<0 || m->cam_bodyid[camera]!=0 || m->nlight<2 ||
       !fs::is_directory(dir) || !fs::is_empty(dir))
-    throw std::runtime_error("Expected deposit scene, empty episode directory and unsigned seed");
+    throw std::runtime_error("Expected deposit scene and empty episode directory");
 
   // Seed zero retains the reference optics. Only move the fixed camera in
   // its horizontal plane, leaving the wrist calibration and physics intact.
@@ -44,7 +63,13 @@ inline void scene(mjModel* m,const capture::Trial& c,const fs::path& dir,std::st
   out.exceptions(std::ios::failbit|std::ios::badbit);
   out<<std::setprecision(17)<<"{\"seed\":"<<seed<<",\"overhead_xy_m\":["<<xy[0]<<','<<xy[1]
      <<"],\"light_scale\":["<<scale[0]<<','<<scale[1]<<"],\"shallow_um\":"<<c.shallow()
-     <<",\"radial_um\":"<<c.radial()<<",\"mujoco_version\":\""<<mj_versionString()<<"\"}\n";
+     <<",\"radial_um\":"<<c.radial()<<",\"mujoco_version\":\""<<mj_versionString()<<"\"";
+  if (const auto* v=variation::find(c.mode)) {
+    out<<",\"variation\":{\"radius_delta_um\":"<<v->radius_delta_um
+       <<",\"young_pa\":"<<v->young_pa<<",\"friction\":"<<v->friction
+       <<",\"base_delta_um\":"<<v->base_delta_um<<",\"jaw_delta_um\":"<<v->jaw_delta_um<<'}';
+  }
+  out<<"}\n";
   out.close();
 }
 
@@ -57,7 +82,6 @@ class Episode {
   std::unique_ptr<mjData,decltype(&mj_deleteData)> view;
   std::ofstream rgb,rows,evaluator,calibration;
   int frame=0,next_tick=0;
-  static constexpr double slide=.000380,drive=51*slide;
 
   int id(mjtObj kind,const std::string& name) const {
     const int k=mj_name2id(m,kind,name.c_str());
@@ -138,7 +162,7 @@ class Episode {
   // step of the interval. The native controller keeps running between rows.
   void action(const mjData* d,const std::array<std::array<double,6>,2>& angles,
               const capture::Script& script,double t) {
-    State velocity{},command{},applied{};
+    State velocity{},applied{};
     for (int i:{0,1}) {
       const std::string prefix=i?"right_":"left_";
       auto speed=[&](const std::string& name) { return d->qvel[m->jnt_dofadr[id(mjOBJ_JOINT,prefix+name)]]; };
@@ -146,17 +170,15 @@ class Episode {
       for (int j=0;j<6;++j) {
         const auto name="joint"+std::to_string(j+1);
         velocity[7*i+j]=speed(name);
-        command[7*i+j]=angles[i][j];
         applied[7*i+j]=control(name);
       }
       velocity[7*i+6]=(speed("outer_slide")+speed("inner_slide"))/(2*slide);
-      command[7*i+6]=script.opening(t,i)/drive;
       applied[7*i+6]=control("outer_slide_open")/drive;
       if (control("outer_slide_open")!=control("inner_slide_open"))
         throw std::runtime_error("Asymmetric clip command");
     }
     append(velocity);
-    append(command);
+    append(target(angles,script,t));
     append(applied);
   }
 
@@ -188,7 +210,55 @@ class Episode {
   }
 };
 
+inline void test_pilot() {
+  using namespace capture;
+  if (parse_seed("0")!=0 || parse_seed("12345")!=12345)
+    throw std::runtime_error("Wrong camera seed");
+  for (auto bad:{"","-1","1.5"," 1","1 ","42949672960"}) {
+    try { parse_seed(bad); } catch (const std::runtime_error&) { continue; }
+    throw std::runtime_error("Accepted malformed seed");
+  }
+  static_assert(std::size(pilot_cases)==12+std::size(variation::cases));
+  for (const auto& p:pilot_cases) {
+    const Script s{{"A","deposit",std::string(p.name),96,report_step},0};
+    const auto left=s.picker(.45);
+    if (pilot(s.run.mode)!=&p || outward(s.run.mode) ||
+        bool(variation::find(p.name))!=p.name.starts_with("stress") ||
+        std::abs(left[0]+radius+p.radial_um*1e-6)>1e-12 ||
+        std::abs(left[2]+.000250-p.shallow_um*1e-6)>1e-12)
+      throw std::runtime_error("Wrong pilot placement");
+  }
+  const Script missed{{"B","deposit","missed",96,report_step},0};
+  const Script retry{{"B","deposit","retry",96,report_step},0};
+  const double dt=deposit::landing_step(retry.run);
+  const double correction=open_at+(boundary(133,retry.run)-boundary(132,retry.run))*dt;
+  if (!(correction<retry_at && correction+dt>retry_at && finish-inspect>=.100-1e-12))
+    throw std::runtime_error("Incorrect retry clock");
+  for (int f=0;f<=count;++f) {
+    const double t=f<opening?boundary(f,retry.run)*report_step:
+        open_at+(boundary(f,retry.run)-boundary(opening,retry.run))*dt;
+    if (missed.picker(t)!=retry.picker(t) || missed.receiver(t)!=retry.receiver(t))
+      throw std::runtime_error("Arm preview revealed correction");
+    if (f<=133 && target({},missed,t)!=target({},retry,t))
+      throw std::runtime_error("Early retry command");
+  }
+  for (bool right:{false,true}) {
+    if (missed.opening(finish,right)!=0 || retry.opening(open_at,right)!=0 ||
+        retry.opening(correction,right)!=0 || retry.opening(correction+dt,right)<=0 ||
+        retry.opening(134./30,right)!=drive)
+      throw std::runtime_error("Incorrect missed opening or correction");
+  }
+  for (auto tool:{&Script::picker,&Script::receiver}) {
+    const auto start=(missed.*tool)(open_at);
+    if ((missed.*tool)(finish)!=(retry.*tool)(finish) ||
+        std::abs((retry.*tool)(inspect)[2]-start[2]-.012)>1e-12 ||
+        (retry.*tool)(finish)!=(retry.*tool)(inspect))
+      throw std::runtime_error("Incomplete retry withdrawal");
+  }
+}
+
 inline void test() {
+  test_pilot();
   const capture::Trial run{"A","deposit","nominal",96,capture::report_step};
   if (count!=141 || opening!=132 || boundary(opening,run)!=176000 || boundary(count,run)!=224000)
     throw std::runtime_error("Invalid collection boundaries");
@@ -197,6 +267,18 @@ inline void test() {
     const double dt=frame<opening?run.dt:deposit::landing_step(run);
     const double time=frame<opening?k*dt:capture::open_at+(k-176000)*dt;
     if (std::abs(time-frame/30.)>dt/2) throw std::runtime_error("Collection clock drift");
+  }
+  for (const auto& p:capture::outward_cases) {
+    const capture::Script script{{"A","deposit",std::string(p.name),96,capture::report_step},0};
+    const auto left=script.picker(.45);
+    if (capture::outward(script.run.mode)!=&p ||
+        std::abs(left[0]+capture::radius+p.radial_um*1e-6)>1e-12 ||
+        std::abs(left[2]+.000250-p.shallow_um*1e-6)>1e-12)
+      throw std::runtime_error("Wrong outward placement");
+    const auto closed=target({},script,capture::open_at);
+    const auto opened=target({},script,capture::open_at+.001);
+    if (closed[6]!=0 || closed[13]!=0 || opened[6]!=1 || opened[13]!=1)
+      throw std::runtime_error("Wrong release command");
   }
 }
 }  // namespace oring::collection

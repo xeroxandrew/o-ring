@@ -204,10 +204,22 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *, 
         raise Blocked("Collection requires A or B, the hook and --fixed-kernels.")
     if fixed_kernels and experiment not in ("pi05ring", "pi05refined", *COLLECTION):
         raise Blocked("Only pi05ring, pi05refined and collection runs accept --fixed-kernels.")
-    if (experiment in ("guardcheck", "impact", "focus", "control")) != (replay_from is not None):
-        raise Blocked("Only guardcheck, impact, focus and control require --replay-from.")
+    if (experiment in ("guardcheck", "impact", "focus", "control", "outward")) != (replay_from is not None):
+        raise Blocked("Only guardcheck, impact, focus, control and outward require --replay-from.")
     replay = None
-    if experiment == "control":
+    if experiment == "readback":
+        from cloud.corpus import index
+        if plate != "A" or video_draft:
+            raise Blocked("Readback checks both plates without rendering. Omit --plate and --video-draft.")
+        path = PRIVATE/"pilot-index.json"
+        if not path.is_file():
+            raise Blocked("Freeze the pilot recording index first.")
+        replay = json.loads(path.read_text())
+        verified = index([s["recording"] for s in replay["sources"]])
+        if json.loads(json.dumps(verified)) != replay:
+            raise Blocked("The private pilot index differs from the source manifests.")
+        plate = "AB"
+    elif experiment in ("control", "outward"):
         replay = lookup(replay_from)
         if (not replay_from.startswith(f"hook-{plate.lower()}-")
                 or replay["name"] != artifacts._RECORDINGS["collect"]["name"]):
@@ -235,7 +247,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *, 
                                   or (experiment not in ("lift", "replay") and tool != "hook")
                                   or (experiment == "replay" and tool != "probe")):
         raise Blocked("Use A or B. Replay requires the probe. Only lift accepts either tool.")
-    station = phase != "reference"
+    station = phase != "reference" and experiment != "readback"
     if station:
         draft = draft_id(video_draft)
     elif video_draft is not None:
@@ -280,6 +292,14 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *, 
                 record("failed", artifact_id=key, stage=result["failure"])
                 print("Native diagnostic", result["detail"])
                 raise Blocked("Run incomplete at " + result["failure"] + ". Reservation retained.")
+            if experiment == "readback":
+                counts = result["counts"]
+                expected = {s: len(items)*replay["full_windows_per_episode"] for s, items in replay["splits"].items()}
+                if counts != expected or not all(counts.values()):
+                    raise Blocked("Incomplete private readback.")
+                record("complete", artifact_id=key, windows=counts, index_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+                print("Verified complete windows", counts)
+                return
             public = artifacts.validate_public(result["record"] if station else result)
             if public["artifact_id"] != key or public["git_commit"] != commit:
                 raise Blocked("Run provenance mismatch.")

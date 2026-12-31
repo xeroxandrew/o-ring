@@ -110,7 +110,9 @@ def episode(command, model, task, seed, window, mark, tape=None):
     return timings
 
 
-def check(row, timings, task, window):
+def check(row, timings, task, window, *, refinement=1):
+    if refinement not in (1, 2, 4) or refinement != 1 and task != "replay":
+        raise ValueError("Unexpected command grid refinement")
     if len(row) != len(FIELDS) or row[0] != task or not re.fullmatch("[a-z_]+", row[5]):
         raise ValueError("Unexpected policy report")
     result = dict(zip(FIELDS, row, strict=True))
@@ -123,7 +125,7 @@ def check(row, timings, task, window):
     n = int(result["frames"])
     elapsed = result["steps"]*result["dt_s"]
     if task in ("refined", "fine_start", "replay"):
-        fine = min(result["steps"], 5333*16)
+        fine = min(result["steps"], 5333*16*refinement)
         elapsed -= fine*(15/16)*result["dt_s"]
         result.update(fine_steps=int(fine), first_dt_s=result["dt_s"]/16)
     if (n < 1 or n > 150 or len(timings) != (n+window-1)//window

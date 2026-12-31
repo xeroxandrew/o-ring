@@ -2,6 +2,7 @@
 #include "extraction.h"
 #include <sstream>
 #include <iomanip>
+#include <string_view>
 
 namespace oring::capture {
 using namespace extraction;
@@ -12,6 +13,35 @@ constexpr double report_step=25e-6,trace_step=50e-6;
 constexpr double depart=1.35,cross=1.70,arrive=4.0,stop=4.10;
 constexpr double open_at=4.40,retract=4.44,park=4.60,inspect=4.60,finish=4.70;
 constexpr double opening_ramp=.0004;
+constexpr double retry_at=open_at+1./30;
+
+// Use the same placement for the scripted joint targets and the replay reset.
+struct Placement {
+  std::string_view name;
+  int shallow_um,radial_um;
+};
+inline constexpr Placement outward_cases[]{
+    {"edge",35,50}, {"outer46",35,46}, {"outer49",33,49},
+    {"outer50",30,50}, {"outer48",18,48}};
+
+inline constexpr const Placement* outward(std::string_view mode) {
+  for (const auto& p:outward_cases) if (p.name==mode) return &p;
+  return nullptr;
+}
+
+// Keep the same physical placements on A and B. The two recovery scripts
+// share a start and differ only after the missed opening command.
+inline constexpr Placement pilot_cases[]{
+    {"train1",5,21}, {"train2",27,-24}, {"train3",13,-6},
+    {"train4",30,31}, {"train5",20,5}, {"train6",8,-33},
+    {"valid1",17,28}, {"valid2",25,-15}, {"test1",9,12}, {"test2",29,-30},
+    {"missed",22,17}, {"retry",22,17},
+    {"stress1",14,19}, {"stress2",26,-20}, {"stress3",7,-25}, {"stress4",27,17}};
+
+inline constexpr const Placement* pilot(std::string_view mode) {
+  for (const auto& p:pilot_cases) if (p.name==mode) return &p;
+  return nullptr;
+}
 
 struct Trial {
   std::string plate, experiment, mode;
@@ -43,11 +73,17 @@ struct Trial {
   }
   int floor_tau_us() const { return experiment=="peeldrop" && mode=="floor"?26:300; }
   bool half() const { return mode=="half" || mode.ends_with("_half"); }
+  bool closed() const { return mode=="closed" || mode=="missed"; }
+  double opening_time() const { return mode=="retry"?retry_at:open_at; }
   int shallow() const {
+    if (const auto* p=pilot(mode)) return p->shallow_um;
+    if (const auto* p=outward(mode)) return p->shallow_um;
     return mode=="limit" || mode=="limit_half" || radial()!=0 ? 35 : 0;
   }
   int radial() const {
-    if (mode=="edge" || mode=="edge_half" || mode.ends_with("_edge")) return 50;
+    if (const auto* p=pilot(mode)) return p->radial_um;
+    if (const auto* p=outward(mode)) return p->radial_um;
+    if (mode=="edge_half" || mode.ends_with("_edge")) return 50;
     return mode=="inward" || mode=="firm_inward"?-50:0;
   }
   int target() const {
@@ -128,6 +164,9 @@ struct Script {
       p[2]+=.014*ramp(t,depart,cross);
       if (run.deposit()) {
         p[2]-=.0195*ramp(t,stop,open_at);
+        // The missed and retried branches share the full arm trajectory.
+        // Only the opening command changes. A missed release carries the
+        // loaded ring back up over the tray and cannot earn a deposit.
         if (run.mode!="closed" && run.mode!="stay") p[2]+=.012*ramp(t,retract,park);
       }
     }
@@ -150,8 +189,11 @@ struct Script {
   }
   // External opening forces in N. Zero drive leaves passive spring closure.
   double opening(double t,bool right) const {
-    if (run.deposit() && t>=open_at && run.mode!="closed")
-      return 51*.000380*ramp(t,open_at,open_at+opening_ramp);
+    if (run.deposit() && t>=open_at) {
+      if (run.closed()) return 0;
+      const double begin=run.opening_time();
+      return 51*.000380*ramp(t,begin,begin+opening_ramp);
+    }
     // At equilibrium 14.28 mN opens each slide by 280 um. The same
     // command runs on all four slides, independent of placement error.
     if (run.staged() && run.mode!="passive")

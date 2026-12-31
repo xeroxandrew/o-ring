@@ -4,6 +4,7 @@
 #include "../rendering/policy.h"
 #include "../physics/policy.h"
 #include "../physics/impact.h"
+#include "../physics/calibration.h"
 #include "../rendering/calibration.h"
 #include <bit>
 #include <cstdint>
@@ -208,19 +209,37 @@ void recorded(const mjModel* m,mjData* d,bool render) {
   if(!std::cin.eof() || std::cin.gcount()) throw std::runtime_error("Truncated recorded pose");
 }
 
-// Resolve the first tip approach without changing any 30 Hz sample times.
-// Frames after the first keep the original 6.25 us grid.
+// Subdivide the original rounded intervals. Rounding directly on the
+// finer grid would change the duration and derivatives of the commands.
 struct Clock {
   double dt;
   int ratio;
+  int subdivisions=1;
   int boundary(int frame) const {
-    return tick(frame,dt)+(frame?tick(1,dt)*(ratio-1):0);
+    const double base=dt*subdivisions;
+    return subdivisions*(tick(frame,base)+(frame?tick(1,base)*(ratio-1):0));
   }
   double time(int step) const {
     const int fine=std::min(step,boundary(1));
     return (step-fine+double(fine)/ratio)*dt;
   }
 };
+
+void test_clock() {
+  const Clock reference{6.25e-6,16};
+  for (int factor:{1,2,4}) {
+    const Clock fine{reference.dt/factor,16,factor};
+    if (fine.boundary(1)!=85328*factor || fine.boundary(replay_frames)!=831995*factor)
+      throw std::runtime_error("Wrong replay step count");
+    for (int f=0;f<=150;++f) {
+      const int step=reference.boundary(f);
+      const double t=reference.time(step);
+      if (std::abs(t-f/30.)>reference.dt/2 || fine.boundary(f)!=step*factor ||
+          fine.time(step*factor)!=t)
+        throw std::runtime_error("Clock drift across refinement");
+    }
+  }
+}
 
 struct Result { std::string trace,metrics,pair,impact,views; double gap; bool operator==(const Result&) const = default; };
 
@@ -242,7 +261,8 @@ void observe_drive(std::ostream& out,const mjModel* m,const mjData* d,int frame,
 Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::string& plate,
            const std::string& task,int window,int seed,std::vector<Chunk>& tape,
            int nodes,int factor,bool shifted,bool first_command,const std::string& placement="nominal",
-           const std::string& controller="hold",std::ostream* diagnostics=nullptr) {
+           const std::string& controller="hold",std::ostream* diagnostics=nullptr,
+           std::ostream* margins=nullptr) {
   const bool replay=task=="replay";
   const bool smooth=replay && controller!="hold" && controller!="advance";
   const bool impact=task=="impact";
@@ -257,12 +277,13 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   mj_resetData(m,d);
   std::optional<Extraction> seal;
   std::optional<Block> block;
-  if(ring) seal.emplace(m,d,plate,factor,nodes,shifted,placement);
+  if(ring) seal.emplace(m,d,plate,factor,nodes,shifted,placement,replay && factor>1);
   else block.emplace(m,d);
+  if(margins) seal->initial_margins(d);
   std::optional<Impact> hit;
   if(impact) hit.emplace(m,factor);
   const double dt=m->opt.timestep;
-  const Clock clock{dt,refined?16:1};
+  const Clock clock{dt,refined?16:1,replay?factor:1};
   const int left=mj_name2id(m,mjOBJ_GEOM,"left_d405"),right=mj_name2id(m,mjOBJ_GEOM,"right_d405");
   if(left<0 || right<0) throw std::runtime_error("Missing camera collision geometry");
   double housing=2.;
@@ -303,7 +324,8 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
     write_calibration(views,m,d,ring,frame);
     if(cam) {
       cam->capture(d);
-      const std::string label=replay?plate+"   "+controller+"   "+placement:
+      const std::string label=replay?plate+"   "+controller+"   "+placement+
+          (margins?"   "+std::to_string(1e6*dt)+" us":""):
           impact?plate+"   "+std::to_string(nodes)+(shifted?" shifted":" nodes")+
           "   "+std::to_string(1e6*dt)+" us":
           task+"   "+plate+"   seed "+std::to_string(seed)+"   window "+std::to_string(window);
@@ -383,6 +405,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   if(ring) {
     mj_fwdPosition(m,d);
     seal->finish(d);
+    if(margins) seal->write_margins(*margins);
     if(replay && seal->hits) seal->deposited=false;
   }
   bool success=false;
@@ -436,18 +459,13 @@ void save(const fs::path& dir,const Result& sample) {
 
 int main(int argc,char** argv) try {
   if(argc==2 && std::string_view(argv[1])=="--test") {
-    const Clock c{6.25e-6,16};
-    for(int f=0;f<=150;++f)
-      if(std::abs(c.time(c.boundary(f))-f/30.)>c.dt/2)
-        throw std::runtime_error("Clock drift across refinement");
+    test_clock();
     test_targets(); test_policy(); test_score(); test_calibration(); return 0;
   }
+  const bool outward=(argc==8 || argc==9) && std::string_view(argv[4])=="--outward";
   const bool replay=argc>=7 && argc<=9 && std::string_view(argv[4])=="--replay";
   if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11) throw std::runtime_error("Invalid policy arguments");
-  char error[1024]{};
-  std::unique_ptr<mjModel,decltype(&mj_deleteModel)> model(
-      mj_loadXML(argv[1],nullptr,error,sizeof(error)),mj_deleteModel);
-  if(!model || *error) throw std::runtime_error(*error ? error:"Missing scene");
+  auto model=oring::variation::load(argv[1],replay?argv[6]:"");
   auto* m=model.get();
   std::unique_ptr<mjData,decltype(&mj_deleteData)> d(mj_makeData(m),mj_deleteData);
   if(!d) throw std::runtime_error("Missing policy state");
@@ -457,15 +475,23 @@ int main(int argc,char** argv) try {
     recorded(m,d.get(),mode=="--poses");
     return 0;
   }
-  if(replay) {
+  if(replay || outward) {
     // oring_policy scene output plate --replay actions.bin placement [controller [frames]]
+    // oring_policy scene output plate --outward actions.bin placement factor [frames]
     const std::string plate=argv[3],placement=argv[6];
-    const std::string control=argc>=8?argv[7]:"hold";
+    const std::string control=outward?"primed":argc>=8?argv[7]:"hold";
     if(control!="hold" && control!="advance" && control!="cubic" && control!="soft" &&
        control!="firm" && control!="blend" && control!="primed")
       throw std::runtime_error("Unknown replay controller");
-    if((plate!="A" && plate!="B") ||
-       !oring::deposit::cases("deposit").contains({placement,96,oring::capture::report_step}))
+    if(plate!="A" && plate!="B") throw std::runtime_error("Unexpected replay plate");
+    int factor=1;
+    if(outward) {
+      const std::string_view level=argv[7];
+      if(!oring::capture::outward(placement) || (level!="1" && level!="2" && level!="4"))
+        throw std::runtime_error("Invalid outward replay");
+      factor=level.front()-'0';
+    } else if(!oring::capture::pilot(placement) &&
+              !oring::deposit::cases("deposit").contains({placement,96,oring::capture::report_step}))
       throw std::runtime_error("Unexpected replay fixture");
     std::ifstream actions(argv[5],std::ios::binary);
     auto tape=read_targets(actions);
@@ -476,14 +502,19 @@ int main(int argc,char** argv) try {
       if(!fs::create_directory(frames)) throw std::runtime_error("Expected new frames directory");
       cam=std::make_unique<Cameras>(m);
     }
-    std::ofstream diagnostics;
+    std::ofstream diagnostics,margins;
+    if(outward) {
+      margins.exceptions(std::ios::failbit|std::ios::badbit);
+      margins.open(fs::path(argv[2])/"margin.csv");
+    }
     if(argc>=8) {
       diagnostics.exceptions(std::ios::failbit|std::ios::badbit);
       diagnostics.open(fs::path(argv[2])/"drive.csv");
       diagnostics<<std::setprecision(17);
     }
-    save(argv[2],run(m,d.get(),cam.get(),frames,plate,"replay",16,0,tape,96,1,false,false,
-                     placement,control,argc>=8?&diagnostics:nullptr));
+    save(argv[2],run(m,d.get(),cam.get(),frames,plate,"replay",16,0,tape,96,factor,false,false,
+                     placement,control,argc>=8?&diagnostics:nullptr,outward?&margins:nullptr));
+    if(outward) margins.close();
     return 0;
   }
   const std::string plate=argv[4],task=argv[5];

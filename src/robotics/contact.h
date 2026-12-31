@@ -43,7 +43,10 @@ class ContactDrive {
     // The station mounts the right base with a half turn about world Z.
     // Rotate both the target and the measured wrist lever into its frame.
     const double sign = right ? -1. : 1.;
-    const double x = sign*p[0]+base, y = sign*p[1], lateral = sign*lever[1];
+    // The calibrated base displacement changes the reach in world space.
+    // Arms::solve still takes its reach relative to the nominal .34 m base.
+    const double origin=m->body_pos[3*arms.sides[right].base];
+    const double x = sign*(p[0]-origin), y = sign*p[1], lateral = sign*lever[1];
     const double radial = std::hypot(x, y);
     if (!(radial > std::abs(lateral))) throw std::runtime_error("Tool offset exceeds reach");
     const double arm_x = std::sqrt(radial*radial - lateral*lateral);
@@ -214,12 +217,15 @@ class ContactDrive {
     return mju_dist3(p.data(), receiver_path(t).data());
   }
 
+  std::array<Arms::Pose,2> targets(double t) const {
+    return {pose(t),pose(t,true)};
+  }
+
   std::array<Arms::Pose,2> command(mjData* d, bool initial=false) {
     const double dt = m->opt.timestep;
-    std::array<Arms::Pose,2> q;
+    const auto q=targets(d->time);
     for (int i=0; i<2; ++i) {
       const auto prev = pose(d->time-dt,i);
-      q[i] = pose(d->time,i);
       const auto next = pose(d->time+dt,i);
       for (int j=0; j<6; ++j) {
         const int k = arms.sides[i].joint[j], v = m->jnt_dofadr[k];
