@@ -1,5 +1,42 @@
 # Results
 
+## Arm trajectories
+
+**Across the first 10 ms, the continued adapter placed the right tool farther from the scripted path on all four starts.** Right-arm RMS distance rose from 28.38 to 38.44 µm across the four starts. Left-arm distance fell from 21.01 to 19.50 µm overall but increased on A1.
+
+We chose 10 ms because the earliest stop was at 10.389 ms. Each entry is the root mean square of the 3D distances from the scripted jaw midpoint at 51 common times, every 200 µs including reset. The site is fixed to the tool. It measures arm motion separately from the opening and flex of the blades.
+
+| Start | Left, 1 update (µm) | Left, 49 updates (µm) | Right, 1 update (µm) | Right, 49 updates (µm) |
+|---|---:|---:|---:|---:|
+| A1 | 14.25 | 22.65 | 35.42 | 47.41 |
+| A2 | 25.32 | 23.65 | 23.97 | 35.38 |
+| B1 | 25.32 | 15.26 | 10.27 | 32.63 |
+| B2 | 16.75 | 14.66 | 35.88 | 36.69 |
+
+The first target was closer to the script on seven of eight arm and start combinations, measured by RMS error over the six joint angles. The exception was the right arm on A1. A single target misses the tracker's use of later knots in the same prediction.
+
+### Where the continued policy stopped
+
+- **A1.** At the 31.502 ms slide stop the left midpoint was 1.012 mm inward and 0.253 mm higher than the script. The outer tip was 0.762 mm inward. The left slide still hit its limit with the earlier clip commands in the [command swaps](#clip-slide-isolation).
+- **B1 and B2.** At the rim strikes the right midpoint was 166 and 91 µm farther outward and 49 and 26 µm lower. The outer tip was 304 and 315 µm farther outward. The script still had 305 and 316 µm of right-side swept clearance at those solves. Switching only the right clip in the earlier experiment replaced the strikes with clearance stops.
+- **A2.** By the first replan the right midpoint was already 25.65 mm from the script. At the 997.48 ms tool collision it was 91.33 mm away, including 86.94 mm of excess height. The left midpoint was 46.03 mm away. The paths diverged well before contact. This comparison cannot assign the collision to one command.
+
+| A2 replan (ms) | Left midpoint error (mm) | Right midpoint error (mm) |
+|---:|---:|---:|
+| 133.33 | 14.30 | 25.65 |
+| 266.67 | 20.17 | 39.47 |
+| 400.00 | 21.23 | 52.68 |
+| 533.33 | 23.68 | 64.95 |
+| 666.67 | 19.44 | 76.74 |
+| 800.00 | 15.16 | 81.26 |
+| 933.33 | 34.54 | 89.23 |
+
+The four scripts had completed 4.7 s deposits. We replayed each through the command containing the later learned stop and matched the archived states exactly. All eight fixed-kernel policy runs reproduced their original calls and trajectories. All twelve C++ traces replayed exactly. These are four validation starts. A longer run can accumulate more error before it stops.
+
+Plate A [hook-a-e4c96f4ed9e3](https://github.com/xeroxandrew/o-ring/releases/download/station-paths/hook-a-e4c96f4ed9e3.mp4) on [335cc3f](https://github.com/xeroxandrew/o-ring/commit/335cc3fc865fe709cd21a655ab7929d08559b70e) · Plate B [hook-b-2e157096e68f](https://github.com/xeroxandrew/o-ring/releases/download/station-paths/hook-b-2e157096e68f.mp4) on [3388684](https://github.com/xeroxandrew/o-ring/commit/33886842f22ed9df8e475405af85053d8e610ac5) · [Run the comparison](docs/cloud.md#arm-trajectories)
+
+The first A run on [515c9ef](https://github.com/xeroxandrew/o-ring/commit/515c9ef4f1333cd8a976de9bf3764bb63a46bc35) saved its measurements but failed to return the video. The retry used a lower video bitrate. All 6,456 A samples and all guard outcomes matched. We counted A once.
+
 ## Clip slide isolation
 
 **Arm commands determined whether A1 hit the slide limit. On B, changing the right clip command changed which guard stopped the approach.** All eight combinations stopped early on B1.

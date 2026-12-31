@@ -418,13 +418,28 @@ The worker replays the two live adapters from both validation starts. Each infer
 
 The private trajectory records reset, first solve, frame boundaries, terminal state and samples every 200 µs through the first four commands, then every millisecond for longer live runs. Positions and velocities follow each sampled solve. The applied opening, motor forces and pad loads belong to that solve. Reset has zero force samples. Extrema and guard checks run at every physics step. Each trace must replay exactly from reset. [Results and video](../STATUS.md#clip-slide-isolation)
 
+### Arm trajectories
+
+Use phase `paths` with the [verified adapters](#approach-training), their original primed validation histories and the private [demonstration pilot](#demonstration-pilot). Each plate uses one offline A100 80 GB worker with eight CPU cores and 64 GiB of host memory for up to 40 minutes. Create a [GitHub draft](#run-an-experiment) and commit the verified A recording before starting B.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run paths --plate A --tool hook --fixed-kernels --primed --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run paths --plate B --tool hook --fixed-kernels --primed --video-draft $tag
+```
+
+For each validation start the [reference loader](../cloud/path_reference.py) checks all 141 commands and the original deposit outcome. It feeds the recorded targets to a separate C++ run with the same preview as the learned policy. The script runs through the whole command containing the later learned stop. Its state history must match that prefix of the verified 4.7 s replay. Both adapters run live from the original observations and noise draws. Their inference calls and state histories must match the previous validation.
+
+The [C++ sampler](../src/simulation/paths.h) records the fixed tool site, orientation, moving tip and heel, pad loads and swept clearance on both arms. It samples at most 200 µs apart through the first four commands and 1 ms apart thereafter. It also records frame boundaries and both exact stop solves on the script. The private `trajectory.csv` counts completed solves from one. Its pose time starts at zero and precedes the guard time by one physics step. The comparison joins on solve count and rejects time mismatches. Cameras hold the latest shared 30 Hz frame. [Measurements and videos](../STATUS.md#arm-trajectories)
+
+For the initial comparison, use the 51 solves at steps 1, 513, 1025, …, 25601 of each trajectory. For each side subtract the corresponding script's `x_m`, `y_m` and `z_m` site coordinates at each step. Sum the three squared differences, average over the 51 samples and take the square root. Multiply by 10⁶ for µm. For the pooled result, average over all 204 samples before taking the square root. The joint comparison uses the first six angles per arm in the first target and excludes both clip openings.
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, `paths` for scripted and learned arm trajectories, or `reference` for the sphere drop |
 | `allow_comparison` | Enable `approachcheck` only if the allocation covers validation after continued training |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |
