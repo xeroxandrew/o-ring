@@ -6,6 +6,7 @@
 #include "../physics/impact.h"
 #include "../physics/calibration.h"
 #include "../rendering/calibration.h"
+#include "collection.h"
 #include <bit>
 #include <cstdint>
 #include <fstream>
@@ -20,10 +21,40 @@ using namespace oring::policy;
 namespace {
 static_assert(sizeof(Chunk)==16*14*4 && std::endian::native==std::endian::little);
 
-// The script supplies one target per complete 30 Hz interval. Validate the
-// entire tape up front, including commands beyond a possible early stop.
 constexpr int replay_frames=141;
 static_assert(replay_frames/30. == oring::capture::finish);
+static_assert(replay_frames == oring::collection::count);
+
+// Only the four development validation resets are available to this comparison.
+bool validation_case(std::string_view plate,std::string_view task,std::string_view window,
+                     std::string_view seed,std::string_view mode,std::string_view label) {
+  if(task!="refined" || window!="4" || (label!="pretrained" && label!="adapted")) return false;
+  if(plate=="A") return (mode=="valid1" && seed=="1007") || (mode=="valid2" && seed=="1008");
+  if(plate=="B") return (mode=="valid1" && seed=="2007") || (mode=="valid2" && seed=="2008");
+  return false;
+}
+
+void test_validation() {
+  for(auto label:{"pretrained","adapted"}) {
+    if(!validation_case("A","refined","4","1007","valid1",label) ||
+       !validation_case("A","refined","4","1008","valid2",label) ||
+       !validation_case("B","refined","4","2007","valid1",label) ||
+       !validation_case("B","refined","4","2008","valid2",label))
+      throw std::runtime_error("Missing validation start");
+  }
+  if(validation_case("C","refined","4","1007","valid1","adapted") ||
+     validation_case("B","refined","4","1007","valid1","adapted") ||
+     validation_case("A","refined","4","1007","valid2","adapted") ||
+     validation_case("A","refined","4","1007","test1","adapted") ||
+     validation_case("A","refined","4","1007","train1","adapted") ||
+     validation_case("A","ring","4","1007","valid1","adapted") ||
+     validation_case("A","refined","16","1007","valid1","adapted") ||
+     validation_case("A","refined","4","1007","valid1","other"))
+    throw std::runtime_error("Unexpected validation start");
+}
+
+// The script supplies one target per complete 30 Hz interval. Validate the
+// entire tape up front, including commands beyond a possible early stop.
 std::vector<Chunk> read_targets(std::istream& in) {
   std::vector<Chunk> tape((replay_frames+15)/16);
   for(int frame=0;frame<replay_frames;++frame) {
@@ -41,6 +72,13 @@ std::vector<Chunk> read_targets(std::istream& in) {
 const State& knot(const std::vector<Chunk>& tape,int index) {
   const int i=std::clamp(index,0,replay_frames-1);
   return tape.at(i/16)[i%16];
+}
+
+// Keep the executed prefix. Only the current prediction can supply preview
+// knots, including on replay when later chunks are already in memory.
+void refresh(std::vector<Chunk>& plan,int frame,const Chunk& chunk) {
+  for(int j=0;j<4+3 && frame+j<replay_frames;++j)
+    plan.at((frame+j)/16)[(frame+j)%16]=chunk[j];
 }
 
 // Start smoothing only when the cubic and the new spline can meet at
@@ -71,6 +109,17 @@ void test_targets() {
     throw std::runtime_error("Incorrect replay hold");
   tape[1][1][12]=.01f;
   if(arm_hold(tape,15)) throw std::runtime_error("Moving joint at splice");
+  auto plan=tape;
+  Chunk chunk{};
+  for(int frame=0;frame<replay_frames;frame+=4) {
+    for(int j=0;j<16;++j) chunk[j].back()=frame*100+j;
+    refresh(plan,frame,chunk);
+    if(frame && knot(plan,frame-1).back()!=(frame-4)*100+3)
+      throw std::runtime_error("Rewrote an executed knot");
+    for(int j=0;j<7;++j)
+      if(knot(plan,frame+j).back()!=frame*100+std::min(j,replay_frames-1-frame))
+        throw std::runtime_error("Stale policy preview");
+  }
   auto reject=[](const std::string& bytes) {
     std::istringstream invalid(bytes);
     try { read_targets(invalid); }
@@ -241,7 +290,12 @@ void test_clock() {
   }
 }
 
-struct Result { std::string trace,metrics,pair,impact,views; double gap; bool operator==(const Result&) const = default; };
+struct Result {
+  std::string trace,metrics,pair,impact,views;
+  double gap;
+  int blend_start;
+  bool operator==(const Result&) const = default;
+};
 
 void observe_drive(std::ostream& out,const mjModel* m,const mjData* d,int frame,double t) {
   out<<frame<<','<<t;
@@ -261,10 +315,14 @@ void observe_drive(std::ostream& out,const mjModel* m,const mjData* d,int frame,
 Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::string& plate,
            const std::string& task,int window,int seed,std::vector<Chunk>& tape,
            int nodes,int factor,bool shifted,bool first_command,const std::string& placement="nominal",
-           const std::string& controller="hold",std::ostream* diagnostics=nullptr,
+           const std::string& controller="hold",const std::string& model_label="",
+           std::ostream* diagnostics=nullptr,
            std::ostream* margins=nullptr) {
   const bool replay=task=="replay";
-  const bool smooth=replay && controller!="hold" && controller!="advance";
+  const bool validation=task=="refined" && placement!="nominal";
+  const auto caption=plate+"   "+placement+"   "+model_label;
+  const bool preview=validation && controller=="primed";
+  const bool smooth=preview || (replay && controller!="hold" && controller!="advance");
   const bool impact=task=="impact";
   const bool probe=impact || task=="guard_base" || task=="guard_half" || task=="guard_quarter" ||
                    task=="fine_start";
@@ -272,7 +330,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   const bool prefix=task=="guard_prefix" || task=="wide" || task=="protected";
   const bool protect=refined || task=="protected";
   const bool ring=task=="ring" || refined || task=="hold" || probe || prefix;
-  const int length=replay?replay_frames:(first_command || probe)?1:prefix?19:
+  const int length=(replay || validation)?replay_frames:(first_command || probe)?1:prefix?19:
                    task=="hold"?15:task=="mock"?45:ring?150:90;
   mj_resetData(m,d);
   std::optional<Extraction> seal;
@@ -291,30 +349,47 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   drive.reset(d);
   const auto initial=drive.read(d);
   std::ostringstream trace,row,views;
-  views<<std::setprecision(12)<<calibration_header;
+  views<<std::setprecision(validation?17:12)<<calibration_header;
   trace<<std::setprecision(17);
   row<<std::setprecision(17);
   std::string stop;
   int step=0,frame=0,bounds=0,slew=0;
   int blend_start=controller=="blend"?0:length;
+  std::vector<Chunk> plan(preview?(length+15)/16:0);
+  const auto& knots=preview?plan:tape;
+  std::unique_ptr<mjData,decltype(&mj_deleteData)> observation(
+      preview && cam?mj_makeData(m):nullptr,mj_deleteData);
+  if(preview && cam && !observation) throw std::runtime_error("Missing observation buffer");
   double moved[2]{},finger[2]{};
   for(;frame<length && stop.empty();++frame) {
     const int begin=clock.boundary(frame);
     const int last=clock.boundary(frame+1);
     if(step!=begin) throw std::runtime_error("Policy timing drift");
     m->opt.timestep=frame?dt:dt/clock.ratio;
+    const bool refresh_now=preview && frame%window==0;
+    if(refresh_now) {
+      if(cam) {
+        // The controller needs the previous solve's friction constraints.
+        // Read the current pose on a copy so step1 cannot overwrite them.
+        mj_copyData(observation.get(),m,d);
+        mj_step1(m,observation.get());
+        cam->capture(observation.get());
+        tape.push_back(request(frame,drive.read(observation.get()),*cam));
+      }
+      refresh(plan,frame,tape.at(frame/window));
+    }
     std::vector<Blend> blends;
-    if(replay && controller=="primed" && blend_start==length && arm_hold(tape,frame))
+    if(smooth && controller=="primed" && blend_start==length && arm_hold(knots,frame))
       blend_start=frame;
-    if(replay && frame>=blend_start) {
+    if(smooth && frame>=blend_start) {
       for(int j=0;j<14;++j) {
         // Clamp history at the hold to avoid carrying descent into lift.
-        auto q=[&](int offset) {return knot(tape,std::max(blend_start,frame+offset))[j];};
+        auto q=[&](int offset) {return knot(knots,std::max(blend_start,frame+offset))[j];};
         blends.emplace_back(q(-2),q(-1),q(0),q(1),q(2),q(3));
       }
     }
     const auto track=[&] {
-      drive.track(d,knot(tape,frame-1),knot(tape,frame),knot(tape,frame+1),knot(tape,frame+2),
+      drive.track(d,knot(knots,frame-1),knot(knots,frame),knot(knots,frame+1),knot(knots,frame+2),
                   double(step-begin)/(last-begin),clock.time(last)-clock.time(begin),
                   controller!="cubic",controller=="soft",blends.empty()?nullptr:&blends);
     };
@@ -323,15 +398,20 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
     const auto state=drive.read(d);
     write_calibration(views,m,d,ring,frame);
     if(cam) {
-      cam->capture(d);
-      const std::string label=replay?plate+"   "+controller+"   "+placement+
+      if(refresh_now) {
+        auto images=cam->images;
+        cam->capture(d);
+        if(state!=drive.read(observation.get()) || images!=cam->images)
+          throw std::runtime_error("Live tracker observation mismatch");
+      } else cam->capture(d);
+      const std::string label=validation?caption:replay?plate+"   "+controller+"   "+placement+
           (margins?"   "+std::to_string(1e6*dt)+" us":""):
           impact?plate+"   "+std::to_string(nodes)+(shifted?" shifted":" nodes")+
           "   "+std::to_string(1e6*dt)+" us":
           task+"   "+plate+"   seed "+std::to_string(seed)+"   window "+std::to_string(window);
       cam->save(frames/(std::to_string(frame)+".ppm"),label+
                 "   "+std::to_string(frame)+" / "+std::to_string(length));
-      if(!replay && frame%window==0) {
+      if(!replay && !preview && frame%window==0) {
         auto chunk=request(frame,state,*cam);
         // Interface mode sends an echo through the same binary bridge.
         // The excitation is generated here, never by the model adapter.
@@ -406,7 +486,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
     mj_fwdPosition(m,d);
     seal->finish(d);
     if(margins) seal->write_margins(*margins);
-    if(replay && seal->hits) seal->deposited=false;
+    if((replay && seal->hits) || (validation && (seal->hits || !stop.empty()))) seal->deposited=false;
   }
   bool success=false;
   if(stop.empty()) {
@@ -430,7 +510,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
            <<std::fixed<<std::setprecision(3)<<clock.time(step)*1000<<" ms";
       cam->save(terminal,label.str());
     } else {
-      const auto label=replay?plate+"   "+controller:
+      const auto label=validation?caption:replay?plate+"   "+controller:
           impact?plate+" "+std::to_string(nodes)+(shifted?" shifted":" nodes")+
           " "+std::to_string(1e6*dt)+" us":plate+"   seed "+std::to_string(seed)+"   window "+std::to_string(window);
       cam->save(terminal,label+"   "+stop+"   "+std::to_string(clock.time(step)*1000)+" ms");
@@ -443,7 +523,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
      <<(ring && seal->captured)<<','<<(ring && seal->cleared)<<','<<(ring && seal->arrived)<<','
      <<(ring && seal->released)<<','<<(ring && seal->deposited)<<','<<(ring?seal->hits:0)<<','
      <<(ring?seal->peak_n:0)<<','<<(ring?seal->overlap:0)<<','<<(ring?seal->gap:0);
-  return {trace.str(),row.str(),pair,hit?hit->summary():"",views.str(),housing};
+  return {trace.str(),row.str(),pair,hit?hit->summary():"",views.str(),housing,blend_start};
 }
 
 void save(const fs::path& dir,const Result& sample) {
@@ -460,6 +540,7 @@ void save(const fs::path& dir,const Result& sample) {
 int main(int argc,char** argv) try {
   if(argc==2 && std::string_view(argv[1])=="--test") {
     test_clock();
+    test_validation();
     test_targets(); test_policy(); test_score(); test_calibration(); return 0;
   }
   const bool outward=(argc==8 || argc==9) && std::string_view(argv[4])=="--outward";
@@ -513,20 +594,33 @@ int main(int argc,char** argv) try {
       diagnostics<<std::setprecision(17);
     }
     save(argv[2],run(m,d.get(),cam.get(),frames,plate,"replay",16,0,tape,96,factor,false,false,
-                     placement,control,argc>=8?&diagnostics:nullptr,outward?&margins:nullptr));
+                     placement,control,"",argc>=8?&diagnostics:nullptr,outward?&margins:nullptr));
     if(outward) margins.close();
     return 0;
   }
   const std::string plate=argv[4],task=argv[5];
   const int window=std::stoi(argv[6]),seed=std::stoi(argv[7]);
+  // oring_policy scene output frames plate refined 4 seed --validation mode label
+  const bool preview=argc==11 && std::string_view(argv[8])=="--validation-primed";
+  const bool validation=preview || (argc==11 && std::string_view(argv[8])=="--validation");
+  const std::string control=preview?"primed":"hold";
+  const bool impact=argc==11 && !validation;
+  const std::string placement=validation?argv[9]:"nominal",label=validation?argv[10]:"";
+  if(validation) {
+    if(!validation_case(plate,task,argv[6],argv[7],placement,label) ||
+       !fs::is_directory(argv[3]) || !fs::is_empty(argv[3]))
+      throw std::runtime_error("Unexpected validation request");
+    const oring::capture::Trial trial{plate,"deposit",placement,96,oring::capture::report_step};
+    oring::collection::scene(m,trial,argv[2],argv[7]);
+  }
   const bool first_command=argc==9;
   if(first_command && (std::string_view(argv[8])!="--first-command" || (task!="ring" && task!="refined")))
     throw std::runtime_error("Invalid first command diagnostic");
   if((plate!="A" && plate!="B") || (window!=16 && window!=4) || seed<0 ||
-     (argc==11)!=(task=="impact") || task=="replay") throw std::runtime_error("Invalid policy run");
-  const int nodes=argc==11?std::stoi(argv[8]):96;
-  const int factor=argc==11?std::stoi(argv[9]):task=="guard_half"?2:task=="guard_quarter"?4:1;
-  const bool shifted=argc==11 && std::string_view(argv[10])=="half";
+     impact!=(task=="impact") || task=="replay") throw std::runtime_error("Invalid policy run");
+  const int nodes=impact?std::stoi(argv[8]):96;
+  const int factor=impact?std::stoi(argv[9]):task=="guard_half"?2:task=="guard_quarter"?4:1;
+  const bool shifted=impact && std::string_view(argv[10])=="half";
   if(factor<1 || factor>64 || (factor&(factor-1))) throw std::runtime_error("Invalid substeps");
   if(task=="wide" || task=="protected") {
     const int id=mj_name2id(m,mjOBJ_CAMERA,"right_wrist_cam");
@@ -535,11 +629,17 @@ int main(int argc,char** argv) try {
   }
   Cameras cam(m);
   std::vector<Chunk> tape;
-  auto sample=run(m,d.get(),&cam,argv[3],plate,task,window,seed,tape,nodes,factor,shifted,first_command);
+  auto sample=run(m,d.get(),&cam,argv[3],plate,task,window,seed,tape,nodes,factor,shifted,
+                  first_command,placement,control,label);
   // Restore the nominal integration step before constructing the replay.
   if(task=="refined" || task=="fine_start") m->opt.timestep=6.25e-6;
-  if(sample!=run(m,d.get(),nullptr,argv[3],plate,task,window,seed,tape,nodes,factor,shifted,first_command))
+  if(sample!=run(m,d.get(),nullptr,argv[3],plate,task,window,seed,tape,nodes,factor,shifted,
+                 first_command,placement,control,label))
     throw std::runtime_error("Policy replay mismatch");
+  if(preview) {
+    std::ofstream blend(fs::path(argv[2])/"blend.txt");
+    if(!(blend<<sample.blend_start)) throw std::runtime_error("Missing blend time");
+  }
   save(argv[2],sample);
   return 0;
 } catch(const std::exception& e) {

@@ -20,6 +20,7 @@ cloud/contact_report.py
 cloud/control.py
 cloud/corpus.py
 cloud/outward.py
+cloud/paired.py
 cloud/pilot.py
 cloud/teleop.py
 cloud/ten.py
@@ -40,6 +41,8 @@ cloud/scene.py
 cloud/station_report.py
 cloud/tray_report.py
 cloud/trials.py
+cloud/validation.py
+cloud/validation_video.py
 cloud/worker.py
 cloud/yam.py
 docs/cloud.md
@@ -104,6 +107,7 @@ tests/test_fixture.py
 tests/test_gate.py
 tests/test_launch.py
 tests/test_peel_report.py
+tests/test_paired.py
 tests/test_policy.py
 tests/test_publication.py
 tests/test_recorded.py
@@ -112,3 +116,4 @@ tests/test_report.py
 tests/test_station_report.py
 tests/test_ten.py
 tests/test_tray_report.py
+tests/test_validation.py
