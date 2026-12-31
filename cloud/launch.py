@@ -28,6 +28,7 @@ REPO = "xeroxandrew/o-ring"
 REQUIRES_BEND = ("tolerance", "margin", *SHALLOW, *DUAL_ARM)
 EXTRACTION = ("flank", "lift", "replay", "seat", "clasp", "bend", *REQUIRES_BEND)
 PHASE = {"reference": "reference", "station": "station", "contact": "station", "lora": "adaptation",
+         "paired": "validation",
          **dict.fromkeys(COLLECTION, "collection"),
          **dict.fromkeys(POLICY, "policy"),
          **dict.fromkeys(EXTRACTION, "extraction")}
@@ -55,13 +56,15 @@ def estimate(cfg, experiment=None):
         experiment = "collect"
     if experiment is None and cfg.get("phase") == "adaptation":
         experiment = "lora"
+    if experiment is None and cfg.get("phase") == "validation":
+        experiment = "paired"
     # A phase-wide estimate covers the widest sweep. Each reservation uses
     # the actual experiment's worker limits.
     phase_wide = experiment is None and cfg.get("phase") == "extraction"
     runs = EXTRACTION if phase_wide else (experiment,)
     cores = max(map(worker_cores, runs))
     timeout = max(map(worker_timeout, runs))
-    gpu = experiment == "lora" or experiment in INFERENCE
+    gpu = experiment in ("lora", "paired", *INFERENCE)
     rate = cores * amount(cfg["cpu_second"]) + worker_memory_gib(experiment) * amount(cfg["gib_second"])
     if gpu:
         rate += amount(cfg["gpu_second"])
@@ -80,7 +83,7 @@ def check(cfg, rows, metered, billed, experiment=None):
     expiry = datetime.fromisoformat(cfg["approved_until_utc"])
     if expiry <= datetime.now(UTC):
         raise Blocked("Recheck credits, provider limits and rates before continuing.")
-    gpu = experiment == "lora" or experiment in INFERENCE
+    gpu = experiment in ("lora", "paired", *INFERENCE)
     reserve = amount(cfg["gpu_reserve" if gpu else "per_run_reserve"])
     if reserve < estimate(cfg, experiment)[1]:
         raise Blocked("Reservation below conservative estimate.")
@@ -89,6 +92,8 @@ def check(cfg, rows, metered, billed, experiment=None):
     runs = [row for row in lifetime if row.get("phase", "reference") == phase]
     if (phase == "adaptation") != (experiment == "lora"):
         raise Blocked("Expected the approved training phase.")
+    if (phase == "validation") != (experiment == "paired"):
+        raise Blocked("Expected the approved evaluation phase.")
     if phase == "policy":
         if experiment not in POLICY:
             raise Blocked("Expected a policy run.")
@@ -216,6 +221,20 @@ def _adapter_source(rows, pins, raw_index, reload):
     return parent["artifact_id"], parent["summary"]
 
 
+def _validation_source(rows):
+    from cloud import adapt
+
+    raw = (PRIVATE / "pilot-index.json").read_bytes()
+    pins = json.loads(raw)
+    key, summary = _adapter_source(rows, pins, raw, True)
+    checks = [r for r in rows if r["event"] == "complete" and r.get("experiment") == "lora"
+              and r["summary"].get("parent") == adapt.digest(summary)]
+    if not checks:
+        raise Blocked("Verify the saved adapter on a fresh worker first.")
+    adapt.validate(checks[-1]["summary"], pins, checks[-1]["commit"], summary)
+    return dict(pins=pins, key=key, summary=summary)
+
+
 def _adapter_result(volume, key, commit, pins, report, previous):
     import modal
     from cloud import adapt
@@ -244,7 +263,9 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *, 
     training = experiment == "lora"
     if (reload and not training) or (training and (fixed_kernels is not True or tool != "hook")):
         raise Blocked("LoRA requires fixed kernels and the original pilot.")
-    if fixed_kernels and experiment not in ("pi05ring", "pi05refined", "lora", *COLLECTION):
+    if experiment == "paired" and (fixed_kernels is not True or plate not in ("A", "B") or tool != "hook"):
+        raise Blocked("Paired rollouts require A or B, the hook and fixed kernels.")
+    if fixed_kernels and experiment not in ("pi05ring", "pi05refined", "lora", "paired", *COLLECTION):
         raise Blocked("This experiment does not accept --fixed-kernels.")
     if (experiment in ("guardcheck", "impact", "focus", "control", "outward")) != (replay_from is not None):
         raise Blocked("Only guardcheck, impact, focus, control and outward require --replay-from.")
@@ -318,10 +339,12 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *, 
         rows = [json.loads(line) for line in LEDGER.read_text().splitlines()] if LEDGER.exists() else []
         if training:
             reload_from, previous = _adapter_source(rows, replay, raw_index, reload)
+        elif experiment == "paired":
+            replay = _validation_source(rows)
         metered, billed, _, _ = usage()
         reserved = check(cfg, rows, metered, billed, experiment)
         key = artifacts.new_id()
-        volume = volume_name(create=not training)
+        volume = volume_name(create=not training and experiment != "paired")
         if training:
             from cloud.worker import make_adaptation_job
             app, job = make_adaptation_job(volume)

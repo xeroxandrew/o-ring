@@ -43,7 +43,7 @@ COLLECTION = ("collect", "control", "outward", "readback", *PILOT)
 
 
 def worker_cores(experiment):
-    if experiment in ("lora", "impact", "pi05refined", "pi05repeat", *COLLECTION):
+    if experiment in ("lora", "paired", "impact", "pi05refined", "pi05repeat", *COLLECTION):
         return 8
     if experiment in POLICY:
         return 4
@@ -53,7 +53,7 @@ def worker_cores(experiment):
 def worker_memory_gib(experiment):
     if experiment in COLLECTION:
         return 16
-    return 64 if experiment == "lora" or experiment in INFERENCE else 8
+    return 64 if experiment in ("lora", "paired", *INFERENCE) else 8
 
 
 def worker_timeout(experiment):
@@ -65,7 +65,7 @@ def worker_timeout(experiment):
         return 1500
     if experiment == "pi05repeat":
         return 940
-    if experiment == "pi05refined":
+    if experiment in ("pi05refined", "paired"):
         return 2400
     if experiment in POLICY:
         return 1500 if experiment in INFERENCE else 600
@@ -153,8 +153,9 @@ def make_job(volume_name: str, experiment: str):
     cores = worker_cores(experiment)
     memory = worker_memory_gib(experiment)*1024
     collection = experiment in COLLECTION
-    policy = experiment in POLICY
-    gpu = experiment in INFERENCE
+    paired = experiment == "paired"
+    policy = paired or experiment in POLICY
+    gpu = paired or experiment in INFERENCE
     capture = experiment in DUAL_ARM
     deposit = experiment in DEPOSIT
     tray = experiment in TRAY or deposit
@@ -195,6 +196,11 @@ def make_job(volume_name: str, experiment: str):
         from cloud.pi05 import configure
         image = configure(image)
     extra = ()
+    if paired:
+        image = image.apt_install("fonts-dejavu-core").env({"HF_HUB_OFFLINE": "1"})
+        extra = tuple(f"cloud/{name}.py" for name in
+                      ("validation", "validation_video", "paired", "adapt", "ten", "pilot", "corpus",
+                       "collection", "episodes"))
     if collection:
         if experiment in ("collect", "readback", *PILOT):
             from cloud.episodes import configure
@@ -209,7 +215,7 @@ def make_job(volume_name: str, experiment: str):
         image = image.add_local_file(_source_path(source), f"/root/{source}")
 
     app = modal.App("oring-" + experiment, include_source=False)
-    volume = modal.Volume.from_name(volume_name, create_if_missing=True)
+    volume = modal.Volume.from_name(volume_name, create_if_missing=not paired)
 
     @app.function(
         image=image,
@@ -219,7 +225,7 @@ def make_job(volume_name: str, experiment: str):
         name=experiment,
         cpu=(cores, cores),
         memory=(memory, memory),
-        block_network=collection,
+        block_network=collection or paired,
         **({"gpu": "A100-80GB"} if gpu else {}),
         max_containers=1,
         startup_timeout=120,
@@ -255,7 +261,9 @@ def make_job(volume_name: str, experiment: str):
             if collection and (fixed_kernels is not True or tool != "hook" or plate not in ("A", "B")
                                or (experiment in ("control", "outward")) != bool(replay)):
                 raise ValueError
-            if fixed_kernels and experiment not in ("pi05ring", "pi05refined", *COLLECTION):
+            if paired and (fixed_kernels is not True or not replay or plate not in ("A", "B") or tool != "hook"):
+                raise ValueError
+            if fixed_kernels and experiment not in ("pi05ring", "pi05refined", "paired", *COLLECTION):
                 raise ValueError
             if extraction and (plate not in ("A", "B") or tool not in ("hook", "probe")
                                or ((blades or experiment in ("flank", "seat", "clasp")) and tool != "hook")
@@ -446,7 +454,10 @@ def make_job(volume_name: str, experiment: str):
                     nonlocal stage
                     stage = label
 
-                if experiment == "outward":
+                if paired:
+                    from cloud.validation import evaluate, render_report
+                    evaluate(build, run, plate, replay, execute, mark)
+                elif experiment == "outward":
                     from cloud.outward import evaluate, render_report
                     evaluate(build, run, plate, replay, execute, mark)
                 elif experiment == "control":
@@ -583,10 +594,11 @@ def make_job(volume_name: str, experiment: str):
             return {"failure": stage, "detail": " ".join(detail.split())[-1200:]}
         except Exception as exc:
             detail = type(exc).__name__
-            if collection:
+            if collection or paired:
                 import traceback
                 sites = [str(f.lineno) for f in traceback.extract_tb(exc.__traceback__)
-                         if Path(f.filename).name in ("collection.py", "episodes.py", "control.py", "outward.py",
+                         if Path(f.filename).name in ("validation.py", "validation_video.py", "paired.py", "adapt.py",
+                                                      "collection.py", "episodes.py", "control.py", "outward.py",
                                                       "pilot.py", "corpus.py", "teleop.py", "lerobot_dataset.py")]
                 detail += " lines " + " ".join(sites)
             return {"failure": stage, "detail": detail}

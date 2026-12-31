@@ -181,7 +181,9 @@ _TRAYTIME = {
     "name": "YAM tray transfer timestep refinement",
     "description": "Check the tray approach at smaller timesteps.",
 }
-_RECORDINGS = {"stress": {**_LINKED, "name": "Physical variation checks",
+_RECORDINGS = {"paired": {**_LINKED, "name": "YAM validation rollouts",
+                           "description": "Compare pretrained and adapted commands from identical validation starts."},
+               "stress": {**_LINKED, "name": "Physical variation checks",
                           "description": "Check controlled changes in the ring, tool spacing and arm mounts."},
                "pilot": {**_LINKED, "name": "Scripted demonstration pilot",
                          "description": "Check private demonstration windows against guarded playback."},
