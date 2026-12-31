@@ -26,6 +26,8 @@ The [clearance check](STATUS.md#outward-clearance) passed all 30 replays. The na
 
 After [48 additional LoRA updates](STATUS.md#approach-training), mean joint error fell 26% over the first four predicted commands on the training demonstrations. On the four held-out starts, pretrained π0.5 and both adapters scored 0/4. The continued adapter hit the rim on both B starts before it could replan. [Watch A and B side by side with the pretrained policy](https://github.com/xeroxandrew/o-ring/releases/tag/station-approach)
 
+The [command swaps](STATUS.md#clip-slide-isolation) traced the A1 stop to the left outer slide. It reached its limit with all four combinations of clip commands when the continued adapter drove the arms. On B, switching the right clip to its earlier commands replaced both rim strikes with plate-clearance stops. [Watch the four slides](https://github.com/xeroxandrew/o-ring/releases/tag/station-slides)
+
 ## Run the station
 
 Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5. See the [contact and camera checks](docs/cloud.md#contact-and-camera-checks) to reproduce the refinement. For [repeatable first predictions](STATUS.md#first-prediction-across-workers), use [the same compiler setting](docs/cloud.md#first-prediction-across-workers) on both runs.
