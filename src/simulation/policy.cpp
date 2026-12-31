@@ -7,6 +7,7 @@
 #include "../physics/calibration.h"
 #include "../rendering/calibration.h"
 #include "collection.h"
+#include "paths.h"
 #include "slides.h"
 #include <bit>
 #include <cstdint>
@@ -290,7 +291,7 @@ struct Result {
   std::string trace,metrics,pair,impact,views;
   double gap;
   int blend_start;
-  std::string slides,extrema;
+  std::string slides,extrema,paths;
   bool operator==(const Result&) const = default;
 };
 
@@ -314,7 +315,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
            int nodes,int factor,bool shifted,bool first_command,const std::string& placement="nominal",
            const std::string& controller="hold",const std::string& model_label="",
            std::ostream* diagnostics=nullptr,
-           std::ostream* margins=nullptr,SlideMode slide_mode=SlideMode::off) {
+           std::ostream* margins=nullptr,SlideMode slide_mode=SlideMode::off,PathPlan paths={}) {
   const bool replay=task=="replay";
   const bool mixed=slide_mode==SlideMode::mixed;
   const bool validation=task=="refined" && placement!="nominal";
@@ -330,7 +331,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   const bool ring=task=="ring" || refined || task=="hold" || probe || prefix;
   const int length=(replay || validation)?replay_frames:(first_command || probe)?1:prefix?19:
                    task=="hold"?15:task=="mock"?45:ring?150:90;
-  const int horizon=mixed?window:length;
+  const int horizon=paths.frames?paths.frames:mixed?window:length;
   mj_resetData(m,d);
   std::optional<Extraction> seal;
   std::optional<Block> block;
@@ -341,6 +342,9 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   if(impact) hit.emplace(m,factor);
   const double dt=m->opt.timestep;
   const Clock clock{dt,refined?16:1,replay?factor:1};
+  if(paths.frames && (paths.frames>length ||
+     !paths.ends_in(clock.boundary(paths.frames-1),clock.boundary(paths.frames))))
+    throw std::runtime_error("Script prefix does not end in the last guard frame");
   const int left=mj_name2id(m,mjOBJ_GEOM,"left_d405"),right=mj_name2id(m,mjOBJ_GEOM,"right_d405");
   if(left<0 || right<0) throw std::runtime_error("Missing camera collision geometry");
   double housing=2.;
@@ -352,7 +356,8 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
     slides.emplace(m,d);
     slides->sample(d,0,0,drive,seal->pad_loads,true);
   }
-  std::ostringstream trace,row,views;
+  std::ostringstream trace,row,views,path;
+  if(paths.enabled) path_header(path);
   views<<std::setprecision(validation?17:12)<<calibration_header;
   trace<<std::setprecision(17);
   row<<std::setprecision(17);
@@ -470,6 +475,11 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
       }
       for(const auto& w:d->warning) if(w.number) stop="invalid_warning";
       if(hit) hit->sample(m,d,step,!stop.empty() || step+1==last);
+      if(paths.enabled && paths.record(frame,step,begin,last,!stop.empty())) {
+        path<<step+1<<','<<clock.time(step);
+        seal->write_path(path,d);
+        path<<'\n';
+      }
       ++step;
       if(slides) {
         // 200 us through the paired prefix, then 1 ms. The first
@@ -492,7 +502,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
       for(float x:v) trace<<','<<x;
     trace<<'\n';
   }
-  if(mixed && stop.empty()) stop="prefix";
+  if((mixed || paths.frames) && stop.empty()) stop="prefix";
   const std::string pair=ring?seal->stop_pair(d):"none";
   if(ring) {
     mj_fwdPosition(m,d);
@@ -536,7 +546,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
      <<(ring && seal->released)<<','<<(ring && seal->deposited)<<','<<(ring?seal->hits:0)<<','
      <<(ring?seal->peak_n:0)<<','<<(ring?seal->overlap:0)<<','<<(ring?seal->gap:0);
   return {trace.str(),row.str(),pair,hit?hit->summary():"",views.str(),housing,blend_start,
-          slides?slides->trace():"",slides?slides->extrema(d,seal->stopped_slide):""};
+          slides?slides->trace():"",slides?slides->extrema(d,seal->stopped_slide):"",path.str()};
 }
 
 void save(const fs::path& dir,const Result& sample) {
@@ -552,6 +562,10 @@ void save(const fs::path& dir,const Result& sample) {
     if(!(slides<<sample.slides) || !(extrema<<sample.extrema))
       throw std::runtime_error("Slide output");
   }
+  if(!sample.paths.empty()) {
+    std::ofstream paths(dir/"paths.csv");
+    if(!(paths<<sample.paths)) throw std::runtime_error("Tool path output");
+  }
 }
 }
 
@@ -559,12 +573,15 @@ int main(int argc,char** argv) try {
   if(argc==2 && std::string_view(argv[1])=="--test") {
     test_clock();
     test_validation();
+    test_paths();
     test_slide_targets();
     test_targets(); test_policy(); test_score(); test_calibration(); return 0;
   }
   const bool outward=(argc==8 || argc==9) && std::string_view(argv[4])=="--outward";
   const bool replay=argc>=7 && argc<=9 && std::string_view(argv[4])=="--replay";
-  if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11) throw std::runtime_error("Invalid policy arguments");
+  const bool script=argc==13 && std::string_view(argv[8])=="--paths-script";
+  if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11 && !script)
+    throw std::runtime_error("Invalid policy arguments");
   auto model=oring::variation::load(argv[1],replay?argv[6]:"");
   auto* m=model.get();
   std::unique_ptr<mjData,decltype(&mj_deleteData)> d(mj_makeData(m),mj_deleteData);
@@ -622,18 +639,22 @@ int main(int argc,char** argv) try {
   // oring_policy scene output frames plate refined 4 seed --validation mode label
   // oring_policy scene output frames plate refined 4 seed --slides-live mode adapted
   // oring_policy scene output frames plate refined 4 seed --slides mode mask
+  // oring_policy scene output frames plate refined 4 seed --paths-live mode adapted
+  // oring_policy scene output frames plate refined 4 seed --paths-script mode frames stop1 stop2
   const bool mixed=argc==11 && std::string_view(argv[8])=="--slides";
   const bool live=argc==11 && std::string_view(argv[8])=="--slides-live";
+  const bool learned=argc==11 && std::string_view(argv[8])=="--paths-live";
+  const auto paths=script?PathPlan::script(argv[10],argv[11],argv[12]):PathPlan{learned};
   const auto slides=mixed?SlideMode::mixed:live?SlideMode::live:SlideMode::off;
-  const bool preview=mixed || live || (argc==11 && std::string_view(argv[8])=="--validation-primed");
+  const bool preview=paths.enabled || mixed || live || (argc==11 && std::string_view(argv[8])=="--validation-primed");
   const bool validation=preview || (argc==11 && std::string_view(argv[8])=="--validation");
   const std::string control=preview?"primed":"hold";
   const bool impact=argc==11 && !validation;
-  const std::string placement=validation?argv[9]:"nominal",label=validation?argv[10]:"";
+  const std::string placement=validation?argv[9]:"nominal",label=script?"script":validation?argv[10]:"";
   std::vector<Chunk> tape;
   if(validation) {
-    if(!validation_case(plate,task,argv[6],argv[7],placement,mixed?"adapted":label) ||
-       (live && label!="adapted") ||
+    if(!validation_case(plate,task,argv[6],argv[7],placement,mixed || script?"adapted":label) ||
+       ((live || learned) && label!="adapted") ||
        !fs::is_directory(argv[3]) || !fs::is_empty(argv[3]))
       throw std::runtime_error("Unexpected validation request");
     if(mixed) tape.push_back(slide_targets(std::cin,label));
@@ -656,11 +677,11 @@ int main(int argc,char** argv) try {
   }
   Cameras cam(m);
   auto sample=run(m,d.get(),&cam,argv[3],plate,task,window,seed,tape,nodes,factor,shifted,
-                  first_command,placement,control,label,nullptr,nullptr,slides);
+                  first_command,placement,control,label,nullptr,nullptr,slides,paths);
   // Restore the nominal integration step before constructing the replay.
   if(task=="refined" || task=="fine_start") m->opt.timestep=6.25e-6;
   if(sample!=run(m,d.get(),nullptr,argv[3],plate,task,window,seed,tape,nodes,factor,shifted,
-                 first_command,placement,control,label,nullptr,nullptr,slides))
+                 first_command,placement,control,label,nullptr,nullptr,slides,paths))
     throw std::runtime_error("Policy replay mismatch");
   if(preview) {
     std::ofstream blend(fs::path(argv[2])/"blend.txt");

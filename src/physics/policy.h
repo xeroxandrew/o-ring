@@ -218,6 +218,31 @@ class Extraction : public Sequence {
     right.margin.write(out,"right");
   }
 
+  // After step2 these derived poses still describe the solve that produced
+  // the pad loads. Reading them leaves the next servo's friction state intact.
+  void write_path(std::ostream& out,const mjData* d) const {
+    auto xyz=[&](const mjtNum* p) {
+      for(int i=0;i<3;++i) out<<','<<p[i];
+    };
+    int load=0;
+    for(const auto* side:{&left,&right}) {
+      const auto& sweep=side->clearance;
+      const auto& bound=side->margin;
+      if(bound.time<0) throw std::runtime_error("Missing tool path margin");
+      // The tool site is fixed to the mount. The two pads can move
+      // independently through the slides and blade hinges.
+      xyz(d->site_xpos+3*sweep.site);
+      mjtNum rotation[4];
+      mju_mat2Quat(rotation,d->site_xmat+9*sweep.site);
+      for(double v:rotation) out<<','<<v;
+      xyz(d->geom_xpos+3*sweep.tip_geom);
+      xyz(d->geom_xpos+3*side->pads.inner());
+      out<<','<<bound.tip<<','<<bound.shaft<<','<<bound.allowance<<','<<bound.value
+         <<','<<pad_loads[load]<<','<<pad_loads[load+1];
+      load+=2;
+    }
+  }
+
   void prepare(mjData* d) {
     motion={};
     motion.read(m,d);

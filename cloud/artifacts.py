@@ -181,7 +181,9 @@ _TRAYTIME = {
     "name": "YAM tray transfer timestep refinement",
     "description": "Check the tray approach at smaller timesteps.",
 }
-_RECORDINGS = {"slides": {**_LINKED, "name": "YAM clip slide traces",
+_RECORDINGS = {"paths": {**_LINKED, "name": "YAM approach trajectories",
+                          "description": "Compare both tool paths with successful scripted replays."},
+               "slides": {**_LINKED, "name": "YAM clip slide traces",
                            "description": "Isolate arm and clip commands before the first replan."},
                "approachcheck": {**_LINKED, "name": "YAM approach validation",
                                   "description": "Compare pretrained YAM and the continued approach adapter."},
