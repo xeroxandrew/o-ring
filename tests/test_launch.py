@@ -227,6 +227,92 @@ class LaunchTests(unittest.TestCase):
                 self.assertEqual(result["failure"], "simulation")
                 self.assertEqual(evaluate.call_args.args[2:4], (plate, inputs))
 
+    def test_handoff_contact_caps_recovery_and_sweeps_separately(self):
+        cfg = dict(self.cfg, phase="handoffcontact", gpu_second=2, gpu_overhead=7, gpu_reserve=190000,
+                   per_run_reserve=90000, gpu_runs=1, cpu_runs=2, max_runs=3, allocation=500000,
+                   lifetime_limit=800000, verified_credit=800000, workspace_limit=800000)
+        self.assertEqual(launch.estimate(cfg), (74*960, 74*2522+7))
+        self.assertEqual(launch.estimate(cfg, "handoffcontact"), (24*1440, 24*3722+50))
+        gpu = dict(event="reserve", phase="handoffcontact", experiment="handoffseed", amount=190000)
+        cpu = dict(gpu, experiment="handoffcontact", amount=90000)
+        self.assertEqual(launch.check(cfg, [cpu, cpu], 0, 0, "handoffseed"), 190000)
+        self.assertEqual(launch.check(cfg, [gpu, cpu], 0, 0, "handoffcontact"), 90000)
+        for rows, name in (([gpu, {"event": "failed"}], "handoffseed"), ([cpu, cpu], "handoffcontact"),
+                           ([], "armhandoff"), ([], "lora"), ([], "pi05ring")):
+            with self.subTest(name=name), self.assertRaises(launch.Blocked):
+                launch.check(cfg, rows, 0, 0, name)
+
+    def test_handoff_contact_verifies_sources_before_reserving(self):
+        cfg = dict(phase="handoffcontact")
+        pair = "hook-a-"+"a"*12+",hook-b-"+"b"*12
+        seed = "hook-ab-"+"c"*12
+        contact = Mock(GRIDS={"time": ()})
+        contact.sweep_source.return_value = dict(controller="primed")
+        contact.seed_source.return_value = dict(controller="primed")
+        with (tempfile.TemporaryDirectory() as folder, patch.object(launch, "PRIVATE", Path(folder)),
+              patch.object(launch, "LEDGER", Path(folder)/"ledger"), patch.object(launch, "draft_id"),
+              patch.object(launch, "current_source"), patch.object(launch, "volume_name", return_value="example"),
+              patch.object(launch, "_approach_source", return_value=({}, None)),
+              patch.object(launch, "_validation_source", return_value={}), patch.object(launch, "_handoff_pair") as retry,
+              patch.dict("sys.modules", {"cloud.handoff_contact": contact}),
+              patch.object(launch, "usage", side_effect=StopIteration) as usage):
+            for name, recording, grid in (("handoffseed", pair, None), ("handoffcontact", seed, "time")):
+                opts = dict(plate="AB", tool="hook", video_draft="station-example", replay_from=recording,
+                            fixed_kernels=True, primed=True, grid=grid)
+                for change in (dict(plate="A"), dict(tool="probe"), dict(fixed_kernels=False), dict(primed=False),
+                               dict(replay_from=None), dict(replay_from=pair if grid else seed), dict(grid="unknown")):
+                    with self.subTest(name=name, change=change), self.assertRaises(launch.Blocked):
+                        launch.launch(cfg, name, **dict(opts, **change))
+                with self.assertRaises(StopIteration):
+                    launch.launch(cfg, name, **opts)
+            retry.assert_called_once_with(pair, {}, {})
+            contact.seed_source.assert_called_once_with(retry.return_value, launch.lookup, "example")
+            contact.sweep_source.assert_called_once_with(seed, launch.lookup, "example")
+            contact.sweep_source.return_value = dict(controller="hold")
+            with self.assertRaises(launch.Blocked):
+                launch.launch(cfg, "handoffcontact", **opts)
+            contact.sweep_source.side_effect = ValueError
+            with self.assertRaises(launch.Blocked):
+                launch.launch(cfg, "handoffcontact", **opts)
+            self.assertEqual(usage.call_count, 2)
+
+    @patch("subprocess.run", side_effect=AssertionError)
+    def test_only_handoff_seed_uses_a_gpu(self, execute):
+        from cloud.worker import make_job
+        for name, memory, timeout in (("handoffseed", 65536, 2400), ("handoffcontact", 16384, 3600)):
+            sdk = self.mock_modal()
+            with patch.dict("sys.modules", {"modal": sdk}):
+                app, job = make_job("example", name)
+            sdk.Volume.from_name.assert_called_once_with("example", create_if_missing=False)
+            limits = app.function.call_args.kwargs
+            for key, value in dict(block_network=True, max_containers=1, retries=0, cpu=(8, 8),
+                                   memory=(memory, memory), timeout=timeout).items():
+                self.assertEqual(limits[key], value)
+            image = sdk.Image.debian_slim.return_value
+            sources = {call.args[1] for call in image.add_local_file.call_args_list}
+            for path in ("src/simulation/contact_grid.h", "cloud/handoff_contact.py", "cloud/handoff_contact_video.py"):
+                self.assertIn("/root/"+path, sources)
+            if name == "handoffseed":
+                self.assertEqual(limits["gpu"], "A100-80GB")
+            else:
+                self.assertNotIn("gpu", limits)
+                image.pip_install.assert_called_once_with("pillow==11.2.1")
+        contact = Mock(GRIDS={"time": ()})
+        replay = dict(controller="primed", grid="time")
+        opts = dict(plate="AB", tool="hook", fixed_kernels=True, video_draft="station-example", replay=replay)
+        with patch.dict("sys.modules", {"cloud.handoff_contact": contact}):
+            for change in (dict(plate="A"), dict(fixed_kernels=False), dict(video_draft=None),
+                           dict(replay=dict(replay, grid="other")), dict(replay=dict(replay, controller="hold"))):
+                result = job("art_"+"1"*32, "a"*40, **dict(opts, **change))
+                self.assertEqual(result["failure"], "inputs")
+            execute.assert_not_called()
+            execute.side_effect = None
+            execute.return_value.stdout = b"log"
+            contact.evaluate.side_effect = StopIteration
+            result = job("art_"+"1"*32, "a"*40, **opts)
+            self.assertEqual(result["failure"], "simulation")
+            self.assertEqual(contact.evaluate.call_args.args[2:4], ("AB", replay))
+
     def test_fail_closed(self):
         for change in (dict(overage_checks_passed=False), dict(max_runs=0),
                        dict(approved_until_utc="2020-01-01T00:00:00+00:00"),

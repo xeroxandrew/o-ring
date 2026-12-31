@@ -7,6 +7,7 @@
 #include "../physics/calibration.h"
 #include "../rendering/calibration.h"
 #include "collection.h"
+#include "contact_grid.h"
 #include "paths.h"
 #include "preview.h"
 #include "slides.h"
@@ -306,17 +307,24 @@ void test_clock() {
         throw std::runtime_error("Clock drift across refinement");
     }
   }
-  const auto fine=Clock::handoff(reference.dt/4,4);
   const int first=reference.boundary(1);
-  if(fine.boundary(1)!=first || fine.boundary(16)!=405328)
-    throw std::runtime_error("Wrong handoff step count");
-  for(int f=0;f<=16;++f)
-    if(fine.time(fine.boundary(f))!=reference.time(reference.boundary(f)))
-      throw std::runtime_error("Shifted handoff camera time");
-  for(int step=0;step<=reference.boundary(16);++step) {
-    const int matched=step<=first?step:first+4*(step-first);
-    if(fine.time(matched)!=reference.time(step))
-      throw std::runtime_error("Shifted handoff solve");
+  for(int factor:{1,2,4,8,16}) {
+    const auto fine=Clock::handoff(reference.dt/factor,factor);
+    const int end=fine.boundary(4);
+    if(fine.boundary(1)!=first || end!=85328+16000*factor ||
+       fine.boundary(16)!=85328+80000*factor)
+      throw std::runtime_error("Wrong handoff step count");
+    if(fine.time(1)!=reference.dt/16 ||
+       std::abs(fine.time(end)-fine.time(end-1)-reference.dt/factor)>1e-15)
+      throw std::runtime_error("Changed first or last handoff interval");
+    for(int f=0;f<=16;++f)
+      if(fine.time(fine.boundary(f))!=reference.time(reference.boundary(f)))
+        throw std::runtime_error("Shifted handoff camera time");
+    for(int step=0;step<=reference.boundary(16);++step) {
+      const int matched=step<=first?step:first+factor*(step-first);
+      if(fine.time(matched)!=reference.time(step))
+        throw std::runtime_error("Shifted handoff solve");
+    }
   }
 }
 
@@ -325,6 +333,7 @@ struct Result {
   double gap;
   int blend_start;
   std::string slides,extrema,paths,slide_stop;
+  std::pair<std::string,std::string> contacts;
   bool operator==(const Result&) const = default;
 };
 
@@ -349,9 +358,9 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
            const std::string& controller="hold",const std::string& model_label="",
            std::ostream* diagnostics=nullptr,
            std::ostream* margins=nullptr,SlideMode slide_mode=SlideMode::off,PathPlan paths={},
-           const PreviewPlan& isolation={}) {
+           const PreviewPlan& isolation={},bool grid=false) {
   const bool replay=task=="replay";
-  const bool handoff=isolation.frames==PreviewPlan::handoff_frames;
+  const bool handoff=grid || isolation.frames==PreviewPlan::handoff_frames;
   const bool mixed=slide_mode==SlideMode::mixed;
   const bool validation=task=="refined" && placement!="nominal";
   const auto caption=plate+"   "+placement+"   "+model_label;
@@ -366,7 +375,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   const bool ring=task=="ring" || refined || task=="hold" || probe || prefix;
   const int length=(replay || validation)?replay_frames:(first_command || probe)?1:prefix?19:
                    task=="hold"?15:task=="mock"?45:ring?150:90;
-  const int horizon=isolation.enabled()?isolation.frames:paths.frames?paths.frames:mixed?window:length;
+  const int horizon=isolation.enabled()?isolation.frames:paths.frames?paths.frames:(mixed || grid)?window:length;
   mj_resetData(m,d);
   std::optional<Extraction> seal;
   std::optional<Block> block;
@@ -375,6 +384,8 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   if(margins) seal->initial_margins(d);
   std::optional<Impact> hit;
   if(impact) hit.emplace(m,factor);
+  std::optional<ContactGrid> contacts;
+  if(grid) contacts.emplace(m);
   const double dt=m->opt.timestep;
   const Clock clock=handoff?Clock::handoff(dt,factor):Clock{dt,refined?16:1,replay?factor:1};
   if(paths.frames && (paths.frames>length ||
@@ -514,6 +525,10 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
       }
       for(const auto& w:d->warning) if(w.number) stop="invalid_warning";
       if(hit) hit->sample(m,d,step,!stop.empty() || step+1==last);
+      if(contacts) {
+        const int period=frame==0?64:4*factor;
+        contacts->sample(d,*seal,step+1,clock.time(step),(step-begin)%period==0 || step+1==last);
+      }
       if(paths.enabled && (paths.record(frame,step,begin,last,!stop.empty(),clock.subdivisions) ||
                            isolation.record(step+1))) {
         path<<step+1<<','<<clock.time(step);
@@ -542,7 +557,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
       for(float x:v) trace<<','<<x;
     trace<<'\n';
   }
-  if((mixed || paths.frames || isolation.enabled()) && stop.empty()) stop="prefix";
+  if((grid || mixed || paths.frames || isolation.enabled()) && stop.empty()) stop="prefix";
   const std::string pair=ring?seal->stop_pair(d):"none";
   if(ring) {
     mj_fwdPosition(m,d);
@@ -587,7 +602,8 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
      <<(ring?seal->peak_n:0)<<','<<(ring?seal->overlap:0)<<','<<(ring?seal->gap:0);
   return {trace.str(),row.str(),pair,hit?hit->summary():"",views.str(),housing,blend_start,
           slides?slides->trace():"",slides?slides->extrema(d,seal->stopped_slide):"",path.str(),
-          isolation.enabled()?preview_stop(m,d,seal->stopped_slide):""};
+          (grid || isolation.enabled())?preview_stop(m,d,seal->stopped_slide):"",
+          contacts?contacts->finish():std::pair<std::string,std::string>{}};
 }
 
 void save(const fs::path& dir,const Result& sample) {
@@ -607,12 +623,53 @@ void save(const fs::path& dir,const Result& sample) {
     std::ofstream paths(dir/"paths.csv");
     if(!(paths<<sample.paths)) throw std::runtime_error("Tool path output");
   }
+  if(!sample.contacts.first.empty()) {
+    std::ofstream contacts(dir/"contacts.csv"),events(dir/"events.csv");
+    if(!(contacts<<sample.contacts.first) || !(events<<sample.contacts.second))
+      throw std::runtime_error("Contact grid output");
+  }
+}
+
+void save_preview(const fs::path& dir,const std::vector<Chunk>& tape,const Result& sample) {
+  std::ofstream targets(dir/"targets.bin",std::ios::binary),stopped(dir/"slide_stop.txt");
+  if(!targets.write(reinterpret_cast<const char*>(tape.data()),sizeof(Chunk)*tape.size()) ||
+     !(stopped<<sample.slide_stop))
+    throw std::runtime_error("Preview diagnostic output");
+}
+
+// Recover the applied chunk once from the paired source tapes. All mesh and
+// timestep comparisons can then use those same bytes without another inference.
+Chunk contact_targets(std::istream& in,bool mix) {
+  if(mix) return PreviewPlan::parse("001",std::nullopt).targets(in);
+  const auto chunk=read_chunk(in);
+  if(in.peek()!=std::char_traits<char>::eof() || !in.eof() || in.bad())
+    throw std::runtime_error("Unexpected contact replay data");
+  return chunk;
+}
+
+void test_contact_targets() {
+  Chunk script{},learned{};
+  for(auto& q:learned) q.fill(1);
+  std::string raw(reinterpret_cast<const char*>(&script),sizeof script);
+  raw.append(reinterpret_cast<const char*>(&learned),sizeof learned);
+  std::istringstream pair(raw);
+  const auto targets=contact_targets(pair,true);
+  std::istringstream applied(std::string(reinterpret_cast<const char*>(&targets),sizeof targets));
+  if(targets[0][0]!=0 || targets[1][7]!=0 || targets[0][6]!=1 || targets[2]!=learned[2] ||
+     contact_targets(applied,false)!=targets)
+    throw std::runtime_error("Changed applied contact targets");
+  std::istringstream extra(raw);
+  try { contact_targets(extra,false); }
+  catch(const std::runtime_error&) { return; }
+  throw std::runtime_error("Accepted multiple contact chunks");
 }
 }
 
 int main(int argc,char** argv) try {
   if(argc==2 && std::string_view(argv[1])=="--test") {
     test_clock();
+    test_contact_grid();
+    test_contact_targets();
     test_validation();
     test_paths();
     test_preview();
@@ -620,12 +677,13 @@ int main(int argc,char** argv) try {
     test_targets(); test_policy(); test_score(); test_calibration(); return 0;
   }
   const bool outward=(argc==8 || argc==9) && std::string_view(argv[4])=="--outward";
+  const bool grid=(argc==10 || argc==11) && std::string_view(argv[4])=="--contact-grid";
   const bool replay=argc>=7 && argc<=9 && std::string_view(argv[4])=="--replay";
   const bool script=argc==13 && std::string_view(argv[8])=="--paths-script";
   const bool isolate=(argc==11 || argc==12) && std::string_view(argv[8])=="--preview";
   const auto variant=(argc==11 || argc==12)?std::string_view(argv[8]):std::string_view{};
   const int handoff=variant=="--handoff-fine"?4:variant=="--handoff"?1:0;
-  if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11 && !script && !isolate && !handoff)
+  if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11 && !script && !isolate && !handoff && !grid)
     throw std::runtime_error("Invalid policy arguments");
   auto model=oring::variation::load(argv[1],replay?argv[6]:"");
   auto* m=model.get();
@@ -635,6 +693,29 @@ int main(int argc,char** argv) try {
     const std::string_view mode=argv[2];
     if(mode!="--heights" && mode!="--poses") throw std::runtime_error("Unknown calibration mode");
     recorded(m,d.get(),mode=="--poses");
+    return 0;
+  }
+  if(grid) {
+    // oring_policy scene output plate --contact-grid placement seed nodes factor phase [001]
+    const std::string plate=argv[3],placement=argv[5],phase=argv[9];
+    if(!validation_case(plate,"refined","4",argv[6],placement,"adapted") ||
+       (phase!="aligned" && phase!="half") || (argc==11 && std::string_view(argv[10])!="001"))
+      throw std::runtime_error("Invalid contact replay");
+    auto choice=[](std::string_view arg,std::initializer_list<int> allowed) {
+      for(int n:allowed) if(arg==std::to_string(n)) return n;
+      throw std::runtime_error("Unexpected contact grid");
+    };
+    const int seed=std::stoi(argv[6]),nodes=choice(argv[7],{96,144,192}),factor=choice(argv[8],{1,2,4,8,16});
+    std::vector<Chunk> tape{contact_targets(std::cin,argc==11)};
+    auto execute=[&] {
+      return run(m,d.get(),nullptr,{},plate,"refined",4,seed,tape,nodes,factor,phase=="half",
+                 false,placement,"primed","",nullptr,nullptr,SlideMode::off,{},{},true);
+    };
+    const auto sample=execute();
+    m->opt.timestep=6.25e-6;
+    if(sample!=execute()) throw std::runtime_error("Contact replay mismatch");
+    save_preview(argv[2],tape,sample);
+    save(argv[2],sample);
     return 0;
   }
   if(replay || outward) {
@@ -745,11 +826,7 @@ int main(int argc,char** argv) try {
     const auto chunks=std::size_t((isolation.frames+window-1)/window);
     if(tape.empty() || tape.size()>chunks || (isolate && sample.blend_start!=replay_frames))
       throw std::runtime_error("Unexpected preview horizon or blend");
-    std::ofstream targets(fs::path(argv[2])/"targets.bin",std::ios::binary);
-    std::ofstream stopped(fs::path(argv[2])/"slide_stop.txt");
-    if(!targets.write(reinterpret_cast<const char*>(tape.data()),sizeof(Chunk)*tape.size()) ||
-       !(stopped<<sample.slide_stop))
-      throw std::runtime_error("Preview diagnostic output");
+    save_preview(argv[2],tape,sample);
   }
   if(preview) {
     std::ofstream blend(fs::path(argv[2])/"blend.txt");

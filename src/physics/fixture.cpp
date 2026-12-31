@@ -73,7 +73,7 @@ void ring(std::ostream& out, int n, double z, bool half,
 
 std::string fixture(std::string_view plate, int n, double dt, std::string_view mode = {}) {
   if (plate != "A" && plate != "B") throw std::invalid_argument("Expected development plate A or B");
-  if (n != 48 && n != 96 && n != 192) throw std::invalid_argument("Expected 48, 96 or 192 nodes");
+  if (n != 48 && n != 96 && n != 144 && n != 192) throw std::invalid_argument("Expected 48, 96, 144 or 192 nodes");
   if (dt != .0001 && dt != .00005 && dt != .000025 && dt != .0000125 &&
       dt != .00000625 && dt != .000003125)
     throw std::invalid_argument("Expected timestep of 100, 50, 25, 12.5, 6.25 or 3.125 microseconds");
@@ -228,7 +228,7 @@ void test() {
     throw std::runtime_error("Unbalanced stress design");
   for (std::string_view plate : {"A", "B"}) {
     check_rim(fixture(plate, 48, .0001), plate == "A" ? .0027 : .0032);
-    for (int n : {48, 96, 192})
+    for (int n : {48, 96, 144, 192})
       for (double dt : {.0001, .00005, .000025, .0000125, .00000625, .000003125})
         for (auto mode : {"", "half"}) check_ring(plate, n, dt, mode);
     for (const auto& spec : oring::variation::cases)

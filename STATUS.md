@@ -1,5 +1,43 @@
 # Results
 
+## Handoff contact refinement
+
+**Only A1 still hits the 5 µm overlap limit.** On A2, the same commands reach the first replan. On B1, the left tool runs out of clearance. Each result holds in all 12 refined runs for that start. Keep A1 out of policy scoring. A2 made it through four commands, which says nothing about engagement or later replans. On B1 the conservative swept clearance reached zero. That alone does not establish a collision.
+
+We replayed the three [original overlap stops](#overlap-on-the-transition-to-learned-motion) with the same π0.5 predictions, joint resets and camera times. Both the 6.25 and 3.125 µs steps produce three overlap stops. At 1.5625, 0.78125 and 0.390625 µs the outcomes agree across 96, 144 and 192 nodes. At the finest step they also hold after shifting each mesh by half an edge. The first 33.33125 ms always use 0.390625 µs steps.
+
+| Start | Updates | First tool against ring | First contact (ms) | End (ms) | Maximum overlap (µm) |
+|---|---:|---|---:|---:|---:|
+| A1 | 49 | Left heel | 80.662–80.781 | 81.229–81.357 | 5.000–5.012 |
+| A2 | 49 | Left terminal | 42.195–42.557 | 133.331 | 1.072–2.227 |
+| B1 | 1 | Left terminal | 44.229–44.498 | 47.592–47.594 | 1.338–2.702 |
+
+Ranges cover the 12 refined runs per start. All 42 runs first register a floor constraint at 0.390625 µs as the ring settles. On A1 the heel penetrates at most 0.715 µm across the refined runs. The ring trips the guard against the groove floor. The guard cuts off that measurement, so the similar terminal depths cannot establish depth convergence.
+
+### Depth and load at matched times
+
+On the aligned 192-node mesh, halving the last step from 0.78125 to 0.390625 µs shifts the A1 stop by 0.78 µs. A2 and B1 finish at exactly the same times. Compare depth and the largest individual pad force on each shared 25 µs tick from first tool contact to the earlier end. The peaks include every solve, even between those ticks.
+
+| Start | Shared ticks | RMS depth difference (µm) | RMS pad difference (mN) | Peak pad at 0.78125 / 0.390625 µs (mN) |
+|---|---:|---:|---:|---:|
+| A1 | 23 | 0.009 | 12.653 | 201.00 / 201.61 |
+| A2 | 3,647 | 0.038 | 0.259 | 10.78 / 7.57 |
+| B1 | 135 | 0.138 | 0.517 | 10.51 / 18.27 |
+
+**Peak loads remain sensitive to the grid.** At 0.390625 µs, changing from 144 to 192 aligned nodes gives RMS depth differences of 0.118, 0.020 and 0.054 µm for A1, A2 and B1, and pad differences of 30.18, 0.20 and 0.48 mN. Shifting the 192-node ring by half an edge drops the B1 peak from 18.27 to 9.71 mN. Its clearance stop moves by just 0.39 µs. Keep peak loads out of the training targets.
+
+[Run the comparison](docs/cloud.md#handoff-contact-refinement) · [GitHub videos](https://github.com/xeroxandrew/o-ring/releases/tag/station-handoff-contact) · [Issue #46](https://github.com/xeroxandrew/o-ring/issues/46)
+
+| Recording | Build | Trials |
+|---|---|---:|
+| [Original and finer steps](https://github.com/xeroxandrew/o-ring/releases/download/station-handoff-contact/hook-ab-b4cc95342606.mp4) | [46d6fba](https://github.com/xeroxandrew/o-ring/commit/46d6fbadc488de69e7783cae465a977f4968413a) | 6 |
+| [96 nodes](https://github.com/xeroxandrew/o-ring/releases/download/station-handoff-contact/hook-ab-9c971830988d.mp4) | [49e422a](https://github.com/xeroxandrew/o-ring/commit/49e422af9a559487d33d2f73d960d1b0929bb6f3) | 9 |
+| [144 nodes](https://github.com/xeroxandrew/o-ring/releases/download/station-handoff-contact/hook-ab-48a9314701e3.mp4) | [646855c](https://github.com/xeroxandrew/o-ring/commit/646855cae61ed6e18382853193de8bae855578b9) | 9 |
+| [192 nodes](https://github.com/xeroxandrew/o-ring/releases/download/station-handoff-contact/hook-ab-de11811a5b6c.mp4) | [cb90484](https://github.com/xeroxandrew/o-ring/commit/cb90484b67f0455ae2ffca379e2d7426b0cbefcf) | 9 |
+| [Half-edge shift](https://github.com/xeroxandrew/o-ring/releases/download/station-handoff-contact/hook-ab-262a1ea6772b.mp4) | [e2056bc](https://github.com/xeroxandrew/o-ring/commit/e2056bcb65449688d188f6a52217f79da423bcb6) | 9 |
+
+The six reference prefixes reproduced the earlier commands and states through the first guard or frame four. All 42 trials replayed exactly in C++. The first passes recorded 7,044,566 solves and 139,915 samples including events. All five builds passed 19 native tests each. No controller, weights or guard thresholds changed.
+
 ## Two-target arm handoff
 
 **The two scripted arm targets got all eight handoffs through the first interval. Only one finished 16 commands.** That run, A1 after one update, ended with the right tool 100.74 mm from the scripted path. Three of eight unmodified policy controls finished the interval. Neither adapter engaged the ring.
@@ -35,11 +73,23 @@ The simulator stops when penetration reaches 5 µm. We repeated the three invali
 
 The A2 handoff ended 27.93 mm from the script on the left and 52.02 mm on the right. Its unmodified control ended 30.61 and 60.39 mm away on the same grid. The B1 control lost left clearance at 18.62 ms on both grids. The A1 control reached the left outer slide limit at 31.50 ms on both grids.
 
-A1 remains numerically invalid. The other two outcomes changed with the timestep. Keep the retries separate from the eight original comparisons. Before further training, check convergence around the first learned motion with the same inputs. A completed interval does not establish a successful approach or extraction.
+On this first retry A1 remained numerically invalid. The other two outcomes changed with the timestep. The [contact refinement](#handoff-contact-refinement) examines these stops separately from the eight original comparisons.
 
 All 29 traces, including seven script references, replayed exactly in C++. All three builds passed 19 native tests each. The original policy controls reproduced the prior validation states and calls through the cutoff. The retry preserved the original predictions at reset and every shared first-interval sample.
 
 [Plate A](https://github.com/xeroxandrew/o-ring/releases/download/station-armhandoff/hook-a-6be77e412da8.mp4) · [3b37ad1](https://github.com/xeroxandrew/o-ring/commit/3b37ad1367920826e3725d301950b574d86d50f4) · [Plate B](https://github.com/xeroxandrew/o-ring/releases/download/station-armhandoff/hook-b-ec04c026202a.mp4) · [4534a82](https://github.com/xeroxandrew/o-ring/commit/4534a827dcef2cee8d41591b119c4718d855534c) · [Finer A/B steps](https://github.com/xeroxandrew/o-ring/releases/download/station-armhandoff/hook-ab-c86b31df1a35.mp4) · [388d9e6](https://github.com/xeroxandrew/o-ring/commit/388d9e602b3b764f1f265d7e7b9f682a3615e17e) · [Protocol](docs/cloud.md#two-target-arm-handoff)
+
+### Contact samples before the first replan
+
+The [original and finer recordings](#overlap-on-the-transition-to-learned-motion) have 200 µs path samples. At the timestamps shared by both recordings, each pair first shows a positive pad load at the same time. A1 has just three loaded samples before the original stop. A2 and B1 have two each.
+
+| Start | Shared samples | First positive pad sample (ms) | Last shared time (ms) | Peak sampled pad load at 6.25 / 1.5625 µs (mN) |
+|---|---:|---:|---:|---:|
+| A1 | 409 | 80.86875 | 81.26875 | 179.806 / 184.969 |
+| A2 | 215 | 42.33125 | 42.53125 | 6.159 / 6.107 |
+| B1 | 225 | 44.33125 | 44.53125 | 7.424 / 7.375 |
+
+These are maxima over shared timestamps only. The [contact refinement](#handoff-contact-refinement) captures the missing depth and force measurements between those samples.
 
 ## Arm target preview
 
