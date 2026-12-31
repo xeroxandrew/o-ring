@@ -95,6 +95,14 @@ The [four stress cases](../src/physics/variation.h) vary ring centerline radius 
 
 The [teleoperation check](../cloud/teleop.py) covered 98 cube episodes and 50,747 rows, counted once across both plates. Those commands never enter the O-ring splits. The two release corrections came from the script. Human demonstrations of seal extraction remain a separate collection task.
 
+### Ten demonstrations
+
+The [sampler](../cloud/ten.py) selects one full window from each of the first five training placements on each plate. For pairs 1 through 5 the start frames are 0, 16, 36, 78 and 125 respectively. This covers different parts of the script in one small batch. The last window ends at frame 140. Neither the sixth pair nor any validation, test, recovery, stress or public examples contribute gradients.
+
+The [training worker](../cloud/adapt.py) uses the same YAM normalization, prompt, camera order and 16-step horizon as inference. It encodes the joint state in the prompt, pads the absolute targets from 14 to 32 channels and computes the pinned [π0.5 flow-matching loss](https://github.com/Physical-Intelligence/openpi/blob/15a9616a00943ada6c20a0f158e3adb39df2ccac/src/openpi/models/pi0.py). It disables image augmentation and reuses the same noise and flow times for both measurements.
+
+Only the [action expert](https://github.com/Physical-Intelligence/openpi/blob/15a9616a00943ada6c20a0f158e3adb39df2ccac/src/openpi/models/gemma.py) gets LoRA factors. Rank and scaling parameter α are both 32. Initialize the first factor from a normal distribution with standard deviation 0.01 and the second at zero. Accumulate ten gradients at the same weights, take their mean and apply Adam once at 0.0001. Seed 6001 fixes the per-example draws. Compare the 14 decoded channels over all 16 actions at ten sampling steps. A change in loss on these same windows measures the update only.
+
 ## Which architecture to test
 
 | Approach | Data needed | What could go wrong |

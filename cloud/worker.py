@@ -1,4 +1,4 @@
-"""Construct bounded Modal workers. Only pretrained inference requests a GPU."""
+"""Construct bounded Modal workers for simulation, inference and adaptation."""
 
 from pathlib import Path
 
@@ -43,7 +43,7 @@ COLLECTION = ("collect", "control", "outward", "readback", *PILOT)
 
 
 def worker_cores(experiment):
-    if experiment in ("impact", "pi05refined", "pi05repeat", *COLLECTION):
+    if experiment in ("lora", "impact", "pi05refined", "pi05repeat", *COLLECTION):
         return 8
     if experiment in POLICY:
         return 4
@@ -53,13 +53,13 @@ def worker_cores(experiment):
 def worker_memory_gib(experiment):
     if experiment in COLLECTION:
         return 16
-    return 64 if experiment in INFERENCE else 8
+    return 64 if experiment == "lora" or experiment in INFERENCE else 8
 
 
 def worker_timeout(experiment):
     if experiment == "outward":
         return 3600
-    if experiment in PILOT:
+    if experiment == "lora" or experiment in PILOT:
         return 2100
     if experiment in COLLECTION:
         return 1500
@@ -70,6 +70,81 @@ def worker_timeout(experiment):
     if experiment in POLICY:
         return 1500 if experiment in INFERENCE else 600
     return 600 if experiment in DUAL_ARM else 300
+
+
+def _source_path(source):
+    path = Path(__file__).resolve().parents[1] / source
+    if not path.is_file() or path.resolve() != path or path.stat().st_nlink != 1:
+        raise ValueError("Missing or linked worker source")
+    return path
+
+
+def make_adaptation_job(volume_name: str):
+    """Use an existing private volume for the pilot episodes, YAM weights and adapter."""
+    import modal
+    from cloud import episodes, pi05
+
+    # Pin the CPU Torch reader first. Its version satisfies OpenPI's torch
+    # requirement, leaving the GPU to JAX. Both builds set PYTHONPATH.
+    image = modal.Image.debian_slim(python_version="3.12").apt_install("ca-certificates", "curl")
+    image = pi05.configure(episodes.configure(image))
+    image = image.env({
+        "PYTHONPATH": "/opt/openpi/src:/opt/openpi/packages/openpi-client/src:/opt/lerobot",
+        "HF_HUB_OFFLINE": "1", "OMP_NUM_THREADS": "1",
+    }).run_commands(
+        "python -c 'from lerobot.common.datasets.lerobot_dataset import LeRobotDataset; "
+        "from openpi.models import pi0, pi0_config, tokenizer; import optax, torch; "
+        "assert torch.version.cuda is None'"
+    )
+    for module in ("__init__", "adapt", "ten", "pi05", "corpus", "pilot", "collection", "episodes",
+                   "recorded", "policy", "scene", "station_report", "fixture"):
+        source = f"cloud/{module}.py"
+        image = image.add_local_file(_source_path(source), f"/root/{source}")
+
+    app = modal.App("oring-lora", include_source=False)
+    volume = modal.Volume.from_name(volume_name, create_if_missing=False)
+    cores, memory = worker_cores("lora"), worker_memory_gib("lora") * 1024
+
+    @app.function(
+        name="lora", image=image, volumes={"/artifacts": volume}, serialized=True, include_source=False,
+        cpu=(cores, cores), memory=(memory, memory), gpu="A100-80GB", block_network=True,
+        max_containers=1, startup_timeout=120, timeout=worker_timeout("lora"), retries=0, scaledown_window=2,
+    )
+    def adapt_job(key: str, commit: str, pins: dict, fixed_kernels=False, reload_from=None) -> dict:
+        from pathlib import Path
+        import re
+        import traceback
+
+        stage = "inputs"
+
+        def mark(name):
+            nonlocal stage
+            if not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", name):
+                raise ValueError
+            stage = name
+
+        try:
+            artifact = r"art_[0-9a-f]{32}"
+            if (fixed_kernels is not True or not pins or not isinstance(pins, dict)
+                    or not re.fullmatch(artifact, key) or not re.fullmatch(r"[0-9a-f]{40}", commit)
+                    or reload_from is not None and (reload_from == key or not re.fullmatch(artifact, reload_from))):
+                raise ValueError
+            mark("imports")
+            from cloud import adapt
+            summary = adapt.run(Path("/artifacts"), key, commit, pins, mark, reload_from)
+            mark("persistence")
+            volume.commit()
+            return {"summary": summary}
+        except Exception as exc:
+            # Dependency errors can include private paths or credentials.
+            sites = [str(f.lineno) for f in traceback.extract_tb(exc.__traceback__)
+                     if Path(f.filename).name in ("adapt.py", "ten.py", "corpus.py", "pi05.py")]
+            kind = type(exc).__name__
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,47}", kind):
+                kind = "Exception"
+            return {"failure": stage, "detail": " ".join([kind, *sites])}
+
+    return app, adapt_job
 
 
 def make_job(volume_name: str, experiment: str):
@@ -109,16 +184,10 @@ def make_job(volume_name: str, experiment: str):
             " && test -f /opt/mujoco/include/mujoco/mujoco.h && rm /tmp/mujoco.tar.gz",
         )
     )
-    def source_path(source):
-        path = Path(__file__).resolve().parents[1] / source
-        if not path.is_file() or path.resolve() != path or path.stat().st_nlink != 1:
-            raise ValueError("Missing or linked worker source")
-        return path
-
     if station:
         image = (
             image.apt_install("libosmesa6-dev", "ffmpeg")
-            .add_local_file(source_path("cloud/yam.py"), "/opt/yam.py", copy=True)
+            .add_local_file(_source_path("cloud/yam.py"), "/opt/yam.py", copy=True)
             .run_commands("python /opt/yam.py")
             .env({"LP_NUM_THREADS": "2", "OMP_NUM_THREADS": "1"})
         )
@@ -137,7 +206,7 @@ def make_job(volume_name: str, experiment: str):
         if experiment in (*PILOT, "readback"):
             extra += ("cloud/pilot.py", "cloud/corpus.py", "cloud/teleop.py")
     for source in SOURCES + (STATION if station else ()) + extra:
-        image = image.add_local_file(source_path(source), f"/root/{source}")
+        image = image.add_local_file(_source_path(source), f"/root/{source}")
 
     app = modal.App("oring-" + experiment, include_source=False)
     volume = modal.Volume.from_name(volume_name, create_if_missing=True)

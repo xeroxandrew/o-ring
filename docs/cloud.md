@@ -354,13 +354,29 @@ python -m cloud.launch run readback --fixed-kernels
 
 The first command checks the manifests and writes `.private/pilot-index.json`. A conflicting index stops the command. The second verifies the index again, then reopens the data on a CPU worker and checks every complete window against native states and targets. Expect 1,512 training windows and 504 each for validation and test. Readback runs without a model, optimizer or recording.
 
+### Action expert LoRA
+
+Start from the [frozen pilot and completed readback](#demonstration-pilot). Keep the original private ledger. The worker needs the cached YAM weights, normalization and tokenizer from [pretrained inference](#pretrained-policy). Use the `adaptation` phase. Each `run` command requires a separate GPU reservation.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch estimate
+.\.venv\Scripts\python.exe -B -m cloud.launch run lora --fixed-kernels
+.\.venv\Scripts\python.exe -B -m cloud.launch run lora --fixed-kernels --reload
+```
+
+The first job takes one optimizer step. The second starts a fresh process with the original checkpoint, loads the saved adapter from the mounted volume and repeats inference. It takes no optimizer step. The launcher rejects another training run for the same verified split once the first succeeds.
+
+The worker uses one A100 80 GB, eight CPU cores and 64 GiB of host memory. Each job has a 35-minute execution limit and no automatic retries. The image build fetches pinned dependencies. Worker network access is disabled. Only the private volume receives adapter weights. The launcher compares the persisted summary with the worker response before recording success.
+
+[Inputs and optimizer](data.md#ten-demonstrations) · [Results](../STATUS.md#action-expert-lora)
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, or `reference` for the sphere drop |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |
 | `allocation`, `lifetime_limit`, `verified_credit` | Approved amount, lifetime ceiling and eligible credit at baseline |
@@ -369,7 +385,7 @@ Check [rates](https://modal.com/pricing), eligible credits, storage and [workspa
 | `overhead_reserve`, `per_run_reserve` | Allowance for builds, restarts, transfer and storage, then full reservation including worker time |
 | `max_runs` | Number of authorized launches |
 | `cpu_runs`, `gpu_runs` | Separate launch limits within the policy phase |
-| `gpu_second`, `gpu_overhead`, `gpu_reserve` | Policy phase only. Rate for one accelerator, allowance for overhead and total reservation for one inference job |
+| `gpu_second`, `gpu_overhead`, `gpu_reserve` | Policy and adaptation phases. Rate for one accelerator, allowance for overhead and total reservation for one GPU job |
 
 Use nonnegative amounts in one currency. The launcher uses the larger of reported usage and its itemized sum. Both can lag or include unrelated work. Reconcile again after metering settles. Failed runs retain their reservations in `.private/ledger.jsonl`. Preserve the ledger across cycles. If a launch stops unexpectedly, check the worker and its lock before resuming.
 

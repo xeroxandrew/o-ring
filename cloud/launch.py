@@ -27,7 +27,7 @@ RECORDINGS = PRIVATE / "recordings.jsonl"
 REPO = "xeroxandrew/o-ring"
 REQUIRES_BEND = ("tolerance", "margin", *SHALLOW, *DUAL_ARM)
 EXTRACTION = ("flank", "lift", "replay", "seat", "clasp", "bend", *REQUIRES_BEND)
-PHASE = {"reference": "reference", "station": "station", "contact": "station",
+PHASE = {"reference": "reference", "station": "station", "contact": "station", "lora": "adaptation",
          **dict.fromkeys(COLLECTION, "collection"),
          **dict.fromkeys(POLICY, "policy"),
          **dict.fromkeys(EXTRACTION, "extraction")}
@@ -53,13 +53,15 @@ def estimate(cfg, experiment=None):
         experiment = "pi05refined"
     if experiment is None and cfg.get("phase") == "collection":
         experiment = "collect"
+    if experiment is None and cfg.get("phase") == "adaptation":
+        experiment = "lora"
     # A phase-wide estimate covers the widest sweep. Each reservation uses
     # the actual experiment's worker limits.
     phase_wide = experiment is None and cfg.get("phase") == "extraction"
     runs = EXTRACTION if phase_wide else (experiment,)
     cores = max(map(worker_cores, runs))
     timeout = max(map(worker_timeout, runs))
-    gpu = experiment in INFERENCE
+    gpu = experiment == "lora" or experiment in INFERENCE
     rate = cores * amount(cfg["cpu_second"]) + worker_memory_gib(experiment) * amount(cfg["gib_second"])
     if gpu:
         rate += amount(cfg["gpu_second"])
@@ -78,13 +80,15 @@ def check(cfg, rows, metered, billed, experiment=None):
     expiry = datetime.fromisoformat(cfg["approved_until_utc"])
     if expiry <= datetime.now(UTC):
         raise Blocked("Recheck credits, provider limits and rates before continuing.")
-    gpu = experiment in INFERENCE
+    gpu = experiment == "lora" or experiment in INFERENCE
     reserve = amount(cfg["gpu_reserve" if gpu else "per_run_reserve"])
     if reserve < estimate(cfg, experiment)[1]:
         raise Blocked("Reservation below conservative estimate.")
     lifetime = [row for row in rows if row["event"] == "reserve"]
     phase = cfg.get("phase", "reference")
     runs = [row for row in lifetime if row.get("phase", "reference") == phase]
+    if (phase == "adaptation") != (experiment == "lora"):
+        raise Blocked("Expected the approved training phase.")
     if phase == "policy":
         if experiment not in POLICY:
             raise Blocked("Expected a policy run.")
@@ -194,7 +198,42 @@ def reconcile():
     print(f"Workspace metered {total:.8f}, items {items:.8f}, billed {billed:.8f}. Provider readings may lag.")
 
 
-def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *, fixed_kernels=False):
+def _adapter_source(rows, pins, raw_index, reload):
+    from cloud import adapt, ten
+
+    ten.validate(pins)
+    if not any(r["event"] == "complete" and r.get("index_sha256") == hashlib.sha256(raw_index).hexdigest()
+               and r.get("windows") == {"train": 1512, "validation": 504, "test": 504} for r in rows):
+        raise Blocked("Missing full pilot readback.")
+    previous = [r for r in rows if r["event"] == "complete" and r.get("experiment") == "lora"
+                and r["summary"]["updates"] == 1 and r["summary"]["protocol"]["split"] == adapt.digest(pins)]
+    if len(previous) != int(reload):
+        raise Blocked("Expected one previous update for --reload and none for training.")
+    if not previous:
+        return None, None
+    parent = previous[0]
+    adapt.validate(parent["summary"], pins, parent["commit"])
+    return parent["artifact_id"], parent["summary"]
+
+
+def _adapter_result(volume, key, commit, pins, report, previous):
+    import modal
+    from cloud import adapt
+
+    adapt.validate(report, pins, commit, previous)
+    remote = modal.Volume.from_name(volume)
+    raw = bytearray()
+    for block in remote.read_file(f"adapters/{key}/summary.json"):
+        if len(raw)+len(block) > 65536:
+            raise ValueError("Unexpected report size")
+        raw.extend(block)
+    if adapt.digest(json.loads(raw)) != adapt.digest(report):
+        raise ValueError("Changed adapter report")
+    record("complete", experiment="lora", artifact_id=key, commit=commit, summary=report)
+    print("Verified LoRA", "reload" if previous else "update", "on ten demonstrations.")
+
+
+def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *, fixed_kernels=False, reload=False):
     from cloud.worker import make_job
 
     phase = PHASE.get(experiment)
@@ -202,19 +241,23 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *, 
         raise Blocked("Experiment differs from the approved allocation.")
     if phase == "collection" and (fixed_kernels is not True or plate not in ("A", "B") or tool != "hook"):
         raise Blocked("Collection requires A or B, the hook and --fixed-kernels.")
-    if fixed_kernels and experiment not in ("pi05ring", "pi05refined", *COLLECTION):
-        raise Blocked("Only pi05ring, pi05refined and collection runs accept --fixed-kernels.")
+    training = experiment == "lora"
+    if (reload and not training) or (training and (fixed_kernels is not True or tool != "hook")):
+        raise Blocked("LoRA requires fixed kernels and the original pilot.")
+    if fixed_kernels and experiment not in ("pi05ring", "pi05refined", "lora", *COLLECTION):
+        raise Blocked("This experiment does not accept --fixed-kernels.")
     if (experiment in ("guardcheck", "impact", "focus", "control", "outward")) != (replay_from is not None):
         raise Blocked("Only guardcheck, impact, focus, control and outward require --replay-from.")
     replay = None
-    if experiment == "readback":
+    if training or experiment == "readback":
         from cloud.corpus import index
         if plate != "A" or video_draft:
             raise Blocked("Readback checks both plates without rendering. Omit --plate and --video-draft.")
         path = PRIVATE/"pilot-index.json"
         if not path.is_file():
             raise Blocked("Freeze the pilot recording index first.")
-        replay = json.loads(path.read_text())
+        raw_index = path.read_bytes()
+        replay = json.loads(raw_index)
         verified = index([s["recording"] for s in replay["sources"]])
         if json.loads(json.dumps(verified)) != replay:
             raise Blocked("The private pilot index differs from the source manifests.")
@@ -247,7 +290,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *, 
                                   or (experiment not in ("lift", "replay") and tool != "hook")
                                   or (experiment == "replay" and tool != "probe")):
         raise Blocked("Use A or B. Replay requires the probe. Only lift accepts either tool.")
-    station = phase != "reference" and experiment != "readback"
+    station = phase != "reference" and experiment != "readback" and not training
     if station:
         draft = draft_id(video_draft)
     elif video_draft is not None:
@@ -273,11 +316,17 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *, 
     lock.touch(exist_ok=False)
     try:
         rows = [json.loads(line) for line in LEDGER.read_text().splitlines()] if LEDGER.exists() else []
+        if training:
+            reload_from, previous = _adapter_source(rows, replay, raw_index, reload)
         metered, billed, _, _ = usage()
         reserved = check(cfg, rows, metered, billed, experiment)
         key = artifacts.new_id()
-        volume = volume_name(create=True)
-        app, job = make_job(volume, experiment)
+        volume = volume_name(create=not training)
+        if training:
+            from cloud.worker import make_adaptation_job
+            app, job = make_adaptation_job(volume)
+        else:
+            app, job = make_job(volume, experiment)
         record("reserve", phase=phase, experiment=experiment, plate=plate, tool=tool, artifact_id=key,
                commit=commit, amount=str(reserved),
                workspace_metered=str(metered), workspace_billed=str(billed))
@@ -287,11 +336,16 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *, 
                 kwargs = {"replay": replay} if replay is not None else {}
                 if fixed_kernels:
                     kwargs["fixed_kernels"] = True
-                result = job.remote(key, commit, plate, tool, video_draft, **kwargs)
+                if training:
+                    result = job.remote(key, commit, replay, fixed_kernels=True, reload_from=reload_from)
+                else:
+                    result = job.remote(key, commit, plate, tool, video_draft, **kwargs)
             if "failure" in result:
                 record("failed", artifact_id=key, stage=result["failure"])
-                print("Native diagnostic", result["detail"])
+                print("Adapter diagnostic" if training else "Native diagnostic", result["detail"])
                 raise Blocked("Run incomplete at " + result["failure"] + ". Reservation retained.")
+            if training:
+                return _adapter_result(volume, key, commit, replay, result["summary"], previous)
             if experiment == "readback":
                 counts = result["counts"]
                 expected = {s: len(items)*replay["full_windows_per_episode"] for s, items in replay["splits"].items()}
@@ -385,7 +439,8 @@ def main():
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")
     run.add_argument("--replay-from", metavar="ID", help="Source ring recording, or collect recording for control")
-    run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning. Required for collection.")
+    run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning.")
+    run.add_argument("--reload", action="store_true", help="Recheck the private LoRA adapter without training.")
     cmds.add_parser("verify").add_argument("artifact_id")
     fetch = cmds.add_parser("fetch")
     fetch.add_argument("artifact_id")
@@ -400,7 +455,7 @@ def main():
     print(f"Worker estimate {expected:.6f}, conservative planning estimate {upper:.6f}.")
     if args.cmd == "run":
         launch(cfg, args.experiment, args.plate, args.tool, args.video_draft, args.replay_from,
-               fixed_kernels=args.fixed_kernels)
+               fixed_kernels=args.fixed_kernels, reload=args.reload)
 
 
 if __name__ == "__main__":
