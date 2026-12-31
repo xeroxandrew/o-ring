@@ -36,6 +36,8 @@ When [π0.5 took over after two scripted arm targets](STATUS.md#two-target-arm-h
 
 [Replaying the same three predictions](STATUS.md#handoff-contact-refinement) with smaller steps left one floor overlap on A1. A2 reached the first replan. B1 lost left clearance. The outcomes held across three ring meshes. Peak forces still varied. [Watch the contact traces](https://github.com/xeroxandrew/o-ring/releases/tag/station-handoff-contact)
 
+[Stiffening the floor under load](STATUS.md#handoff-impulse-and-floor-response) kept all 24 replays below the overlap limit. A1 then reached the left inner slide limit. A2 reached the first replan and B1 ran out of clearance. [Watch the impulse comparisons](https://github.com/xeroxandrew/o-ring/releases/tag/station-handoff-impulse)
+
 ## Run the station
 
 Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5. See the [contact and camera checks](docs/cloud.md#contact-and-camera-checks) to reproduce the refinement. For [repeatable first predictions](STATUS.md#first-prediction-across-workers), use [the same compiler setting](docs/cloud.md#first-prediction-across-workers) on both runs.

@@ -1,8 +1,48 @@
 # Results
 
+## Handoff impulse and floor response
+
+**The A1 ring stays below the 5 µm overlap limit on all eight grids. The left inner slide reaches its upper stop next.** The 24 corrected replays use the [same three predictions](#handoff-contact-refinement) and the same floor response on both plates. Each start has two alignments on 96, 144 and 192 nodes at 0.390625 µs, plus both alignments on 192 nodes at 0.78125 µs.
+
+| Start | Loaded pad | Outcome | End (ms) | Largest floor overlap (µm) | Largest overlap anywhere (µm) |
+|---|---|---|---:|---:|---:|
+| A1 | Left heel | Inner slide at upper limit | 88.295–88.392 | 1.829 | 2.026 |
+| A2 | Left terminal | Reached first replan | 133.331 | 0.048 | 1.129 |
+| B1 | Left terminal | Left clearance exhausted | 47.592–47.593 | 0.047 | 1.387 |
+
+### Why change the floor
+
+At 192 aligned nodes and 0.390625 µs, A1 reached 5.000 µm of floor penetration and just 0.299 µm at the tool. Shortening the floor time constant from 300 to 75, 26 or 13 µs exposed the same slide stop in each case. But a constant 26 µs response raised A2 pad impulse from 53.61 to 92.62 µN·s and B1 from 16.42 to 28.11 µN·s on that grid.
+
+The [progressive floor](src/simulation/floor_response.h) keeps the original light-contact coefficients and increases impedance over the first 2 µm of penetration. A1 floor penetration fell to 1.803 µm on the same grid. The A2 and B1 pad impulses stayed within 0.12% of their original values on all four 192-node grids. This is a numerical correction for these handoff replays. The floor response still needs physical calibration. Historical benchmarks retain the original floor.
+
+### Impulse through the force spikes
+
+C++ integrates normal force on each pad and the floor on every solve. The table gives **pad / floor impulse in µN·s** over the same window for each start on 192 nodes. The other three pads each contributed zero. Floor impulse includes the ring’s weight.
+
+| Start | Window (ms) | Aligned 0.78125 µs | Aligned 0.390625 µs | Shifted 0.78125 µs | Shifted 0.390625 µs |
+|---|---:|---:|---:|---:|---:|
+| A1 | 80–81.2 | 87.44 / 117.44 | 88.27 / 118.40 | 92.25 / 123.09 | 92.93 / 123.81 |
+| A2 | 42–133.325 | 53.73 / 910.45 | 53.60 / 910.32 | 53.36 / 910.15 | 53.35 / 910.13 |
+| B1 | 44–47.575 | 16.44 / 38.54 | 16.44 / 38.54 | 16.22 / 38.41 | 16.23 / 38.41 |
+
+On A1, the aligned fine run measured 105.35 µN·s downward from the heel including friction, 11.77 µN·s downward from gravity and 118.40 µN·s upward from the floor. The heel’s vertical reaction differs from its normal component. In the millisecond before each window, the floor supported 9.81 mN across all 51 trials.
+
+On B1 the aligned fine run peaked at 18.27 mN on edges 95 and 96. When edge 96 unloaded at 44.92422 ms the force fell by 9.70 mN in one solve. With the mesh shifted by half an edge, the peak was 9.71 mN while impulse changed by 1.26%. At the largest drops on aligned A1 and A2, edge 92 under the heel and edge 95 under the terminal respectively lost load. Jumps also occur with the same loaded edges. A switch alone does not explain every spike.
+
+Halving the timestep at 192 nodes changed pad impulse by less than 1% on each alignment. **A1 impulse still depends on mesh resolution.** At the finer step the shifted mesh gives 132.22, 103.45 and 92.93 µN·s at 96, 144 and 192 nodes. Keep forces and impulses out of the training targets. The slide and clearance stops remain unresolved. These replays end before a new prediction.
+
+| Recording | Build | Trials |
+|---|---|---:|
+| [Original floor and A1 sweep](https://github.com/xeroxandrew/o-ring/releases/download/station-handoff-impulse/hook-ab-0eaa5689a3f6.mp4) | [ca3d167](https://github.com/xeroxandrew/o-ring/commit/ca3d167b129f275084e72988c13ad79c92ca9710) | 15 |
+| [Constant 26 µs floor](https://github.com/xeroxandrew/o-ring/releases/download/station-handoff-impulse/hook-ab-394dbd26234e.mp4) | [fca2209](https://github.com/xeroxandrew/o-ring/commit/fca2209de625fa261aa1e1cfd0cc1507b16ce7f5) | 12 |
+| [Progressive floor](https://github.com/xeroxandrew/o-ring/releases/download/station-handoff-impulse/hook-ab-295b49091668.mp4) | [7c0ed29](https://github.com/xeroxandrew/o-ring/commit/7c0ed294606e58ba4bb2ccd3346a7d545895749c) | 24 |
+
+All 51 trials replayed exactly in C++. Nine overlapping controls reproduced the states, event steps, peaks and guard results from [#46](https://github.com/xeroxandrew/o-ring/issues/46). The first passes covered 10,354,150 solves. Each build passed 19 native tests. [Protocol and commands](docs/cloud.md#handoff-impulse) · [Issue #48](https://github.com/xeroxandrew/o-ring/issues/48)
+
 ## Handoff contact refinement
 
-**Only A1 still hits the 5 µm overlap limit.** On A2, the same commands reach the first replan. On B1, the left tool runs out of clearance. Each result holds in all 12 refined runs for that start. Keep A1 out of policy scoring. A2 made it through four commands, which says nothing about engagement or later replans. On B1 the conservative swept clearance reached zero. That alone does not establish a collision.
+**With the original floor, only A1 hits the 5 µm overlap limit.** On A2, the same commands reach the first replan. On B1, the left tool runs out of clearance. Each result holds in all 12 refined runs for that start. See the [floor correction](#handoff-impulse-and-floor-response) for the next guard. A2 made it through four commands, which says nothing about engagement or later replans. On B1 the conservative swept clearance reached zero. That alone does not establish a collision.
 
 We replayed the three [original overlap stops](#overlap-on-the-transition-to-learned-motion) with the same π0.5 predictions, joint resets and camera times. Both the 6.25 and 3.125 µs steps produce three overlap stops. At 1.5625, 0.78125 and 0.390625 µs the outcomes agree across 96, 144 and 192 nodes. At the finest step they also hold after shifting each mesh by half an edge. The first 33.33125 ms always use 0.390625 µs steps.
 
