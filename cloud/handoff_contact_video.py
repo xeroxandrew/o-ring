@@ -98,6 +98,8 @@ def _card(group, start, end):
     note = "Two scripted arm targets"
     if impulse:
         note = "Floor response sweep" if response else f'Floor response   {first["floor_us"]} µs'
+        if first.get("progressive"):
+            note = "Progressive floor"
         note += f'     /     {1000*impulse["start_s"]:g} – {1000*impulse["cutoff_s"]:g} ms'
     canvas, draw = _page(first["plate"], first["mode"][-1], f"π0.5   /   {model}", note)
     for x, title in ((40, "Floor" if response else "Ring mesh"),
@@ -170,24 +172,28 @@ def _frame(card, tracks, fraction, t):
     return image
 
 
-def compose(build: Path, plate: str, cases: list[dict], *, floor_sweep=None) -> int:
-    """Each seven-second panel tracks measured samples and holds the endpoint for three seconds."""
+def compose(build: Path, plate: str, cases: list[dict], *, floor_sweep=None, compare_mesh=False) -> int:
+    """Separate mesh and timestep panels while keeping the recording under 28 s."""
     if plate != "AB":
         raise ValueError("Expected the A/B handoff comparison")
-    groups = _groups(cases)
+    if compare_mesh:
+        groups = _groups([c for c in cases if c["nodes"] == 192]) + _groups([c for c in cases if c["nodes"] != 192])
+    else:
+        groups = _groups(cases)
     if floor_sweep:
         groups.append(floor_sweep)
     frames = build/"frames"
     frames.mkdir()
     count = 0
+    length, moving = (140, 80) if compare_mesh else (210, 120)
     for group in groups:
         start, end = _window(group)
         card, tracks = _card(group, start, end)
-        for j in range(210):
+        for j in range(length):
             path = frames/f"{count}.ppm"
-            if j <= 120:
-                t = start+(end-start)*j/120 if j < 120 else end
-                _frame(card, tracks, j/120, t).save(path)
+            if j <= moving:
+                t = start+(end-start)*j/moving if j < moving else end
+                _frame(card, tracks, j/moving, t).save(path)
                 previous = path
             else:
                 os.link(previous, path)

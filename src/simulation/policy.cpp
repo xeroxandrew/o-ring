@@ -361,7 +361,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
            const std::string& controller="hold",const std::string& model_label="",
            std::ostream* diagnostics=nullptr,
            std::ostream* margins=nullptr,SlideMode slide_mode=SlideMode::off,PathPlan paths={},
-           const PreviewPlan& isolation={},bool grid=false,int floor_us=0) {
+           const PreviewPlan& isolation={},bool grid=false,bool integrate=false) {
   const bool replay=task=="replay";
   const bool handoff=grid || isolation.frames==PreviewPlan::handoff_frames;
   const bool mixed=slide_mode==SlideMode::mixed;
@@ -390,7 +390,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   std::optional<ContactGrid> contacts;
   if(grid) contacts.emplace(m);
   std::optional<ImpulseTrace> impulses;
-  if(floor_us) {
+  if(integrate) {
     // Cutoffs are common original camera-grid ticks, strictly before
     // the earliest guard on each of the three reference trajectories.
     if(seed==1007) impulses.emplace(m,12800,12992);
@@ -727,15 +727,15 @@ int main(int argc,char** argv) try {
       throw std::runtime_error("Unexpected contact grid");
     };
     const int seed=std::stoi(argv[6]),nodes=choice(argv[7],{96,144,192}),factor=choice(argv[8],{1,2,4,8,16});
-    const int floor_us=impulses?choice(argv[10],{300,75,26,13}):0;
     if(impulses) {
       if(factor<8 || seed==2008) throw std::runtime_error("Unexpected impulse case");
-      configure_floor(m,floor_us,6.25e-6/factor);
+      if(std::string_view(argv[10])=="progressive") progressive_floor(m,6.25e-6/factor);
+      else configure_floor(m,choice(argv[10],{300,75,26,13}),6.25e-6/factor);
     }
     std::vector<Chunk> tape{contact_targets(std::cin,!impulses && argc==11)};
     auto execute=[&] {
       return run(m,d.get(),nullptr,{},plate,"refined",4,seed,tape,nodes,factor,phase=="half",
-                 false,placement,"primed","",nullptr,nullptr,SlideMode::off,{},{},true,floor_us);
+                 false,placement,"primed","",nullptr,nullptr,SlideMode::off,{},{},true,impulses);
     };
     const auto sample=execute();
     m->opt.timestep=6.25e-6;

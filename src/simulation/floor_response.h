@@ -7,6 +7,27 @@
 
 namespace oring::policy {
 
+// Positive solref uses b = 2/(d_width*tau) and, at unit damping
+// ratio, k = d(r)/(d_width*tau)^2. Keep the original coefficients
+// at zero depth. Only the normal impedance grows with penetration.
+inline void progressive_floor(mjModel* m,double dt) {
+  const int floor=mj_name2id(m,mjOBJ_GEOM,"groove_floor");
+  if(floor<0 || m->geom_priority[floor]!=0) throw std::runtime_error("Expected the nominal floor");
+  auto* ref=m->geom_solref+mjNREF*floor;
+  auto* imp=m->geom_solimp+mjNIMP*floor;
+  if(imp[0]!=.95 || imp[1]!=.95 || ref[0]!=.0003 || ref[1]!=1)
+    throw std::runtime_error("Unexpected floor coefficients");
+  constexpr double limit=.9995;
+  const double tau=ref[0]*imp[0]/limit;
+  if(!(dt>0 && tau>=2*dt)) throw std::runtime_error("Underresolved progressive floor");
+  m->geom_priority[floor]=1;
+  ref[0]=tau;
+  imp[1]=limit;
+  imp[2]=2e-6;
+  imp[3]=.5;
+  imp[4]=4;
+}
+
 // Use the longest step of this replay. MuJoCo clamps positive contact
 // time constants below two steps, which would confound a timestep sweep.
 inline void configure_floor(mjModel* m,int tau_us,double dt) {
@@ -36,7 +57,7 @@ inline void test_floor_response() {
     <geom name="groove_floor" type="box" size=".030 .023 .00265"
           friction=".45 .0001 .00001" solref=".0003 1" solimp=".95 .95 .001"/>
   </body></worldbody></mujoco>)";
-  for(int tau:{300,75,26,13}) {
+  for(int tau:{300,75,26,13,0}) {
     char error[1024]{};
     std::unique_ptr<mjSpec,decltype(&mj_deleteSpec)> spec(
         mj_parseXMLString(xml,nullptr,error,sizeof(error)),mj_deleteSpec);
@@ -44,6 +65,16 @@ inline void test_floor_response() {
     std::unique_ptr<mjModel,decltype(&mj_deleteModel)> model(mj_compile(spec.get(),nullptr),mj_deleteModel);
     auto* m=model.get();
     if(!m) throw std::runtime_error("Invalid floor test fixture");
+    if(!tau) {
+      progressive_floor(m,6.25e-6);
+      const int f=mj_name2id(m,mjOBJ_GEOM,"groove_floor");
+      const auto* imp=m->geom_solimp+mjNIMP*f;
+      if(m->geom_priority[f]!=1 || imp[0]!=.95 || imp[1]!=.9995 || imp[2]!=2e-6 ||
+         imp[3]!=.5 || imp[4]!=4 || std::abs(imp[1]*m->geom_solref[mjNREF*f]-.95*.0003)>1e-15 ||
+         m->geom_friction[3*f]!=.45)
+        throw std::runtime_error("Progressive floor changed the light-contact limit");
+      continue;
+    }
     auto reject=[&](int value,double dt) {
       try { configure_floor(m,value,dt); }
       catch(const std::runtime_error&) { return; }

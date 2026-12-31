@@ -19,14 +19,17 @@ GRIDS = {
     "baseline": [(case, level, 300) for case in contact.CASES for level in DENSE]
                 + [(contact.CASES[0], (192, 16, "aligned"), tau) for tau in (75, 26, 13)],
     "floor": [(case, level, 26) for case in contact.CASES for level in DENSE],
-    "verify": [(case, (n, 16, phase), 26) for case in contact.CASES
-               for n in (96, 144) for phase in ("aligned", "half")],
+    "verify": [(case, level, "progressive") for case in contact.CASES
+               for level in DENSE + [(n, 16, phase) for n in (96, 144) for phase in ("aligned", "half")]],
 }
 
 
 def _validate(r):
     """Check the native integral against the original clock and the independent contact trace."""
     q = r["impulse"]
+    if r.get("progressive") and (q["floor_priority"] != 1 or q["floor_solimp"] != [.95, .9995, 2e-6, .5, 4]
+                                or abs(q["floor_tau_s"]*.9995-.0003*.95) > 1e-15):
+        raise ValueError("Changed progressive floor coefficients")
     a, b = WINDOWS[r["seed"]]
     start, end = a*contact.BASE, b*contact.BASE
     first = contact.FIRST
@@ -91,10 +94,10 @@ def evaluate(build, run, plate, source, execute, mark):
         scenes[key] = scene
 
     def replay(trial):
-        case, level, tau = trial
+        case, level, response = trial
         key = contact._key(*case)
         item, _, trace = contact._trial(build, scenes[case[0], level[0], level[2]], case, level,
-                                        source["inputs"][key], None, floor_us=tau)
+                                        source["inputs"][key], None, floor=response)
         if item["initial"] != source["initial"][key]:
             raise ValueError("Changed initial handoff joints")
         _validate(item)
@@ -125,11 +128,12 @@ def evaluate(build, run, plate, source, execute, mark):
             movies.append(dict(item, trace=trace))
     mark("impulse-video")
     primary, sweep = _panels(movies)
-    count = video.compose(build, plate, primary, floor_sweep=sweep)
+    count = video.compose(build, plate, primary, floor_sweep=sweep, compare_mesh=grid == "verify")
     protocol = dict(compiler_flag=pi05.FIXED_KERNELS, weights=pi05.REVISION, openpi=pi05.OPENPI,
                     recording=SEED, controller="primed", scripted_arm_indices=[0, 1], learned_grippers=True,
                     fps=30, chunk=16, horizon=4, window=4, first_dt_s=contact.BASE/16,
-                    grid=grid, nodes=sorted({r["nodes"] for r in results}), floor_us=sorted({r["floor_us"] for r in results}),
+                    grid=grid, progressive=grid == "verify", nodes=sorted({r["nodes"] for r in results}),
+                    floor_us=sorted({r["floor_us"] for r in results}),
                     pad_order=["left_terminal", "left_heel", "right_terminal", "right_heel"])
     collection._dump(run/"summary.json", dict(plate=plate, tool="hook", experiment="handoffimpulse",
         protocol=protocol, results=results, frames=sum(r["frames"] for r in results), video_frames=count,

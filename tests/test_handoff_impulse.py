@@ -40,6 +40,22 @@ class TestImpulse(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     impulse._validate(trial)
 
+    def test_progressive_response_is_the_same_on_all_starts(self):
+        plan = impulse.GRIDS["verify"]
+        self.assertEqual(len(set(plan)), 24)
+        self.assertEqual({response for _, _, response in plan}, {"progressive"})
+        for case in contact.CASES:
+            levels = [level for c, level, _ in plan if c == case]
+            self.assertEqual(len(levels), 8)
+            self.assertTrue(set(impulse.DENSE).issubset(levels))
+        trial = dict(self.trial(1007, 16), progressive=True)
+        q = trial["impulse"]
+        q.update(floor_priority=1, floor_solimp=[.95, .9995, 2e-6, .5, 4], floor_tau_s=.0003*.95/.9995)
+        impulse._validate(trial)
+        q["floor_tau_s"] = .0003
+        with self.assertRaises(ValueError):
+            impulse._validate(trial)
+
     def test_guard_before_cutoff_is_partial(self):
         trial = self.trial(1007, 8)
         dt = trial["dt_s"]

@@ -304,7 +304,17 @@ class ImpulseTrace {
     events.write(out,"");
     out<<',';
     full.write(out,"full_");
-    out<<"}}\n";
+    out<<'}';
+    if(model) {
+      out<<R"(,"floor_tau_s":)"<<model->geom_solref[mjNREF*floor]
+         <<R"(,"floor_priority":)"<<model->geom_priority[floor]<<R"(,"floor_solimp":[)";
+      for(int i=0;i<mjNIMP;++i) {
+        if(i) out<<',';
+        out<<model->geom_solimp[mjNIMP*floor+i];
+      }
+      out<<']';
+    }
+    out<<"}\n";
     return out.str();
   }
 };
