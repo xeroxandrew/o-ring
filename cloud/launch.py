@@ -554,8 +554,13 @@ def lookup(key):
         if len(matches) != 1:
             raise Blocked("Missing or ambiguous private recording lookup.")
         expected = matches[0]
-        if key.startswith("hook-ab-") and artifacts.recording(expected, key) != rows[key]:
-            raise Blocked("Changed arm handoff recording.")
+        if key.startswith("hook-ab-"):
+            # The alias binds the original worker commit. As for single-plate
+            # runs, the public index can point at a verified source copy.
+            original = artifacts.recording(expected, key)
+            if (recording_name("hook", "AB", expected) != key
+                    or original != dict(rows[key], git_commit=expected["git_commit"])):
+                raise Blocked("Changed arm handoff recording.")
     return expected
 
 

@@ -159,6 +159,8 @@ class ArtifactTests(unittest.TestCase):
         self.assertNotIn(bundle["experiment_id"], public)
 
     def test_combined_arm_handoff_has_one_opaque_recording(self):
+        from cloud import launch
+
         for name in artifacts._STATION_FILES:
             (self.run / name).write_bytes(b"test")
         video = dict(tag="station-armhandoff", sha256="a"*64, size_bytes=321)
@@ -167,11 +169,18 @@ class ArtifactTests(unittest.TestCase):
         for invalid in ("hook-ab-load", "hook-ab-"+"a"*13, "probe-ab-"+"b"*12):
             with self.assertRaises(ValueError):
                 artifacts.recording(bundle, invalid)
-        key = "hook-ab-"+"c"*12
+        key = launch.recording_name("hook", "AB", bundle)
         public = artifacts.recording(bundle, key)
         artifacts.merge(public, self.manifest)
         self.assertEqual(artifacts.read_manifest(self.manifest), {key: public})
         self.assertNotIn(self.key, json.dumps(public))
+        copy = dict(public, git_commit="d"*40)
+        with patch.object(artifacts, "read_manifest", side_effect=[{key: copy}, {self.key: bundle}]):
+            self.assertEqual(launch.lookup(key), bundle)
+        changed = dict(bundle, git_commit="e"*40)
+        with patch.object(artifacts, "read_manifest", side_effect=[{key: copy}, {self.key: changed}]):
+            with self.assertRaises(launch.Blocked):
+                launch.lookup(key)
 
     def test_extraction_uses_linked_private_measurements(self):
         video = dict(tag="station-extraction", sha256="a"*64, size_bytes=100)
