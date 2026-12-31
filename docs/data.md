@@ -103,6 +103,14 @@ The [training worker](../cloud/adapt.py) uses the same YAM normalization, prompt
 
 Only the [action expert](https://github.com/Physical-Intelligence/openpi/blob/15a9616a00943ada6c20a0f158e3adb39df2ccac/src/openpi/models/gemma.py) gets LoRA factors. Rank and scaling parameter α are both 32. Initialize the first factor from a normal distribution with standard deviation 0.01 and the second at zero. Accumulate ten gradients at the same weights, take their mean and apply Adam once at 0.0001. Seed 6001 fixes the per-example draws. Compare the 14 decoded channels over all 16 actions at ten sampling steps. A change in loss on these same windows measures the update only.
 
+### Approach windows
+
+The [continuation](../cloud/approach.py) uses the same ten demonstrations. Each provides 12 overlapping windows starting at frames 0–11, before the script's first stationary span. Each target covers 16 commands, so the last window ends at frame 26. This gives 120 windows. The number of independent demonstrations stays at ten.
+
+The worker reloads the one-step adapter and checks its original ten predictions. That checkpoint contains no optimizer state. Start Adam at 0.0001 with fresh moments and retain them through 48 updates. Each update averages ten gradients, one per demonstration. The [schedule](../cloud/ten.py) visits each window once per pass and mixes the start offsets across four passes. Seed 6101 supplies a fresh flow draw per example and step. The base model stays frozen.
+
+Use seed 6102 to measure loss before and after training on identical draws. At frames 0, 4 and 8 compare decoded targets from the pretrained, one-step and continued policies to the same recorded commands. Report absolute errors for twelve joint angles and two normalized clip openings separately over the first command, the four commanded steps and all 16 targets. These observations come from the training demonstrations. Measure engagement separately with [live validation](cloud.md#approach-training).
+
 ## Which architecture to test
 
 | Approach | Data needed | What could go wrong |
