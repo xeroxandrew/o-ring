@@ -142,7 +142,7 @@ class ArtifactTests(unittest.TestCase):
             (self.run / name).write_bytes(b"test")
         video = dict(tag="station-contact", sha256="a"*64, size_bytes=321)
         bundle = artifacts.register(self.root, self.key, "b"*40, dict(experiment="contact", video=video))
-        for alias in (self.key, bundle["experiment_id"], "../hook-a-load"):
+        for alias in (self.key, bundle["experiment_id"], "../hook-a-load", "hook-ab-"+"a"*12):
             with self.subTest(alias=alias), self.assertRaises(ValueError):
                 artifacts.recording(bundle, alias)
         row = artifacts.recording(bundle, "hook-a-load")
@@ -157,6 +157,21 @@ class ArtifactTests(unittest.TestCase):
         public = self.manifest.read_text(encoding="utf-8")
         self.assertNotIn(self.key, public)
         self.assertNotIn(bundle["experiment_id"], public)
+
+    def test_combined_arm_handoff_has_one_opaque_recording(self):
+        for name in artifacts._STATION_FILES:
+            (self.run / name).write_bytes(b"test")
+        video = dict(tag="station-armhandoff", sha256="a"*64, size_bytes=321)
+        cfg = dict(experiment="armhandoff", plate="AB", video=video)
+        bundle = artifacts.register(self.root, self.key, "b"*40, cfg)
+        for invalid in ("hook-ab-load", "hook-ab-"+"a"*13, "probe-ab-"+"b"*12):
+            with self.assertRaises(ValueError):
+                artifacts.recording(bundle, invalid)
+        key = "hook-ab-"+"c"*12
+        public = artifacts.recording(bundle, key)
+        artifacts.merge(public, self.manifest)
+        self.assertEqual(artifacts.read_manifest(self.manifest), {key: public})
+        self.assertNotIn(self.key, json.dumps(public))
 
     def test_extraction_uses_linked_private_measurements(self):
         video = dict(tag="station-extraction", sha256="a"*64, size_bytes=100)

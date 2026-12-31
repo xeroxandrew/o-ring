@@ -21,8 +21,12 @@ struct PreviewPlan {
   bool enabled() const { return frames!=0; }
   bool cached() const { return frames==1 && code!="script" && code!="111"; }
 
+  // Zero selects the original single interval. Both handoff grids keep
+  // its timing and subdivide only the subsequent 15 commands.
   static PreviewPlan parse(std::string_view code,std::optional<std::string_view> counts,
-                           bool handoff=false) {
+                           int handoff=0) {
+    if(handoff!=0 && handoff!=1 && handoff!=4)
+      throw std::runtime_error("Unexpected handoff subdivision");
     PreviewPlan result{code,{},handoff?handoff_frames:1,{}};
     if(code!="script") {
       if(counts || (handoff && code!="111") || code.size()!=3 ||
@@ -33,7 +37,8 @@ struct PreviewPlan {
     if(!counts) throw std::runtime_error("Missing reference solves");
     // Two adapters with either eight masks or two handoff conditions.
     const std::size_t limit=handoff?4:16;
-    const int last=tick(result.frames,6.25e-6)+15*tick(1,6.25e-6);
+    const int first=tick(1,6.25e-6);
+    const int last=16*first+handoff*(tick(result.frames,6.25e-6)-first);
     auto remaining=*counts;
     while(true) {
       const auto split=remaining.find(',');
@@ -140,10 +145,12 @@ inline void test_preview() {
   // Each replan must be untouched even if it differs from the first one.
   std::istringstream pair(bytes),prefix(bytes.substr(0,sizeof script));
   const auto handoff=PreviewPlan::handoff(prefix);
-  const auto control=PreviewPlan::parse("111",std::nullopt,true);
-  const auto reference=PreviewPlan::parse("script","1,85328,90662,165328",true);
+  const auto control=PreviewPlan::parse("111",std::nullopt,1);
+  const auto reference=PreviewPlan::parse("script","1,85328,90662,165328",1);
+  const auto fine=PreviewPlan::parse("script","85328,106664,405328",4);
   if(handoff.frames!=16 || handoff.cached() || control.frames!=16 || reference.frames!=16 ||
-     !reference.record(165328)) throw std::runtime_error("Wrong handoff horizon");
+     !reference.record(165328) || fine.frames!=16 || !fine.record(405328))
+    throw std::runtime_error("Wrong handoff horizon");
   for(int frame:{0,4,8,12}) {
     auto prediction=learned;
     prediction[0][0]-=frame;
@@ -155,9 +162,11 @@ inline void test_preview() {
       throw std::runtime_error("Unexpected handoff targets");
   }
   for(auto code:{"000","001","011","script"})
-    reject([&] { PreviewPlan::parse(code,std::nullopt,true); });
+    reject([&] { PreviewPlan::parse(code,std::nullopt,1); });
   for(auto counts:{"165329","1,2,3,4,5","1,1"})
-    reject([&] { PreviewPlan::parse("script",counts,true); });
+    reject([&] { PreviewPlan::parse("script",counts,1); });
+  reject([] { PreviewPlan::parse("script","405329",4); });
+  reject([] { PreviewPlan::parse("111",std::nullopt,2); });
   for(const auto& invalid:{bytes,bytes.substr(1,sizeof script-1)})
     reject([&] { std::istringstream in(invalid); PreviewPlan::handoff(in); });
 }

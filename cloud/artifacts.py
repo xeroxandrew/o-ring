@@ -277,6 +277,8 @@ def recording(bundle, alias):
     validate_public(bundle)
     if "video" not in bundle:
         raise ValueError("No recording")
+    if isinstance(alias, str) and alias.startswith("hook-ab-") and bundle["name"] != _RECORDINGS["armhandoff"]["name"]:
+        raise ValueError("Only arm handoff retries combine both plates")
     return _index_row({
         "type": "recording", "access": "public", "measurements": "private",
         "artifact_id": alias, "video": bundle["video"], "created_at": bundle["created_at"],
@@ -293,7 +295,7 @@ def _index_row(record, private=False):
     fields = {"type", "access", "measurements", "artifact_id", "created_at", "git_commit", "video"}
     if (record.keys() != fields or any(type(record[k]) is not str for k in fields - {"video"})
             or record["access"] != "public" or record["measurements"] != "private"
-            or not re.fullmatch(r"(?:hook|probe)-[ab]-(?:position|compensated|load|[a-f0-9]{12})",
+            or not re.fullmatch(r"(?:hook|probe)-[ab]-(?:position|compensated|load|[a-f0-9]{12})|hook-ab-[a-f0-9]{12}",
                                 record["artifact_id"])
             or not re.fullmatch(r"[0-9a-f]{40}", record["git_commit"])):
         raise ValueError("Invalid recording metadata")

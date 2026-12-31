@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from cloud import adapt, collection, handoff
+from cloud import adapt, collection, handoff, policy, validation
 
 
 def chunk(offset):
@@ -82,6 +82,47 @@ class TestHandoff(unittest.TestCase):
             handoff._match(control, changed)
         with self.assertRaises(ValueError):
             handoff._match(control, control)
+
+    def test_retry_preserves_the_first_interval_and_camera_grid(self):
+        dt = 6.25e-6
+        for factor in (1, 4):
+            for n, last in ((1, 85328), (16, 85328+80000*factor)):
+                result = dict.fromkeys(policy.FIELDS, 0)
+                result.update(task="refined", frames=n, elapsed_s=round(n/30/dt)*dt, steps=last,
+                              dt_s=dt/factor, outcome="prefix")
+                calls = (n+3)//4
+                row = [str(result[k]) for k in policy.FIELDS]
+                item = policy.check(row, [None]*calls, "refined", 4, after_first=factor)
+                self.assertEqual(item["first_dt_s"], dt/16)
+                self.assertEqual(item["fine_steps"], 85328)
+                states = [[j, round(j/30/dt)*dt, round((j+1)/30/dt)*dt]+[0]*58 for j in range(n)]
+                validation._check_trace(states, [[0]*14]*4*calls, item, [None]*calls, after_first=factor)
+                if factor == 4:
+                    with self.assertRaises(ValueError):
+                        policy.check(row, [None]*calls, "refined", 4)
+
+    def test_retry_pins_original_applied_prediction(self):
+        item = dict(variant="control", case="A-trial", plate="A")
+        refs = dict(self.expected, first_state=adapt.digest(["reset"]))
+        retry = dict(prefixes={"trial": digest(self.model)})
+        args = (item, self.client, [["reset"]], self.tape, self.script, refs, "0", retry)
+        handoff._learned(*args)
+        retry["prefixes"]["trial"] = digest(self.script)
+        with self.assertRaises(ValueError):
+            handoff._learned(*args)
+
+    def test_retry_keeps_plate_and_adapter_paired(self):
+        retry = {"A": {"cases": [["valid1","continued"], ["valid2","continued"]]},
+                 "B": {"cases": [["valid1","one"]]}}
+        groups = handoff._groups("AB", retry)
+        self.assertEqual(list(groups), ["A-valid1", "A-valid2", "B-valid1"])
+        self.assertEqual(groups["A-valid1"][2], ["continued"])
+        self.assertEqual(groups["B-valid1"][2], ["one"])
+        self.assertEqual(list(handoff._groups("A", None)), ["valid1", "valid2"])
+        for pair in (["valid1","one"], ["test1","one"], ["valid2","other"]):
+            retry["B"]["cases"] = [["valid1","one"], pair]
+            with self.assertRaises(ValueError):
+                handoff._groups("AB", retry)
 
     def test_report_keeps_video_on_github(self):
         sample = dict(t_s=0, left_d_um=0, right_d_um=0, left_margin_um=2, right_margin_um=3)

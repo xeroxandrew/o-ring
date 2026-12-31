@@ -288,12 +288,31 @@ def make_job(volume_name: str, experiment: str):
                 return {"counts": readback(replay)}
             if station and not VIDEO_TAG.fullmatch(video_draft or ""):
                 raise ValueError
+            combined = experiment == "armhandoff" and plate == "AB"
+            if plate == "AB" and not combined:
+                raise ValueError
             if collection and (fixed_kernels is not True or tool != "hook" or plate not in ("A", "B")
                                or (experiment in ("control", "outward")) != bool(replay)):
                 raise ValueError
-            if paired and (fixed_kernels is not True or not replay or plate not in ("A", "B") or tool != "hook"
+            if paired and (fixed_kernels is not True or not replay or tool != "hook"
+                           or not combined and plate not in ("A", "B") or combined != ("retry" in replay)
                            or (experiment != "paired") != ("parent" in replay)):
                 raise ValueError
+            if combined:
+                retry = replay["retry"]
+                if retry.keys() != {"A", "B"} or replay["refs"] != retry["A"]["refs"]:
+                    raise ValueError
+                names = {f"valid{i}-{label}" for i in (1, 2) for label in ("one", "continued")}
+                keys = {f"{name}-{variant}" for name in names for variant in ("control", "handoff")}
+                for p, ref in retry.items():
+                    cases = [f"{mode}-{label}" for mode, label in ref["cases"]]
+                    if (not re.fullmatch(f"hook-{p.lower()}-[0-9a-f]{{12}}", ref["recording"])
+                            or ref["refs"].keys() != names or ref["prefixes"].keys() != keys
+                            or not all(re.fullmatch(r"[0-9a-f]{64}", v) for v in ref["prefixes"].values())
+                            or not set(cases) <= names or len(set(cases)) != len(cases)):
+                        raise ValueError
+                if not 1 <= sum(len(r["cases"]) for r in retry.values()) <= 4:
+                    raise ValueError
             if experiment in ("approachcheck", *DIAGNOSTICS):
                 from cloud.approach import UPDATES
                 if (replay["controller"] != "primed" or replay["parent"]["updates"] != 1

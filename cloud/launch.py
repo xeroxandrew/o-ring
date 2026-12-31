@@ -274,6 +274,67 @@ def _approach_source(rows, experiment, reload=False):
     return dict(continued, pins=pins, parent=parent, controller="primed"), None
 
 
+def _handoff_retry(plate, recording, source):
+    """Pin the initial chunks and select only handoffs with an invalid overlap."""
+    from cloud import adapt, pi05, policy, slides, validation
+
+    owner = lookup(recording)
+    if (owner["name"] != artifacts._RECORDINGS["armhandoff"]["name"]
+            or recording_name("hook", plate, owner) != recording):
+        raise Blocked("Expected an arm handoff recording from the same plate.")
+    verified, raw = artifacts.read_remote(volume_name(), owner["artifact_id"], "summary.json")
+    report = json.loads(raw)
+    protocol = dict(compiler_flag=pi05.FIXED_KERNELS, weights=pi05.REVISION, openpi=pi05.OPENPI,
+                    split=adapt.digest(source["pins"]), references=list(slides.RECORDINGS[plate]),
+                    adapters=[source[k]["adapter"] for k in ("parent", "summary")], controller="primed",
+                    horizon=16, scripted_arm_indices=[0, 1], learned_grippers=True,
+                    fps=30, chunk=16, window=4, first_ratio=16, nodes=96, prompt=policy.PROMPTS["ring"])
+    dt = 6.25e-6
+    if (verified != owner or report["experiment"] != "armhandoff" or report["plate"] != plate
+            or report["tool"] != "hook" or report["replay_identical"] is not True or report["timestep_s"] != dt
+            or report["protocol"] != protocol or len(report["results"]) != 10
+            or report["steps"] != sum(r["steps"] for r in report["results"])):
+        raise Blocked("Changed arm handoff baseline.")
+    rows = {r["case"]: r for r in report["results"]}
+    prefixes = {}
+    cases = []
+    for case, _ in validation.cases(plate)[::2]:
+        mode, seed = case["mode"], case["seed"]
+        script = rows[mode+"-script"]
+        if (script["variant"] != "script" or script["mode"] != mode or script["seed"] != seed
+                or script["steps"] != 165328 or script["dt_s"] != dt or script["outcome"] != "prefix"):
+            raise Blocked("Incomplete handoff script.")
+        for label in slides.LABELS:
+            ref = source["refs"][mode+"-"+label]
+            for variant in ("control", "handoff"):
+                key = f"{mode}-{label}-{variant}"
+                item = rows[key]
+                steps = item["steps"]
+                if ((item["mode"], item["label"], item["seed"], item["variant"]) != (mode, label, seed, variant)
+                        or item["dt_s"] != dt or not 1 <= steps <= 165328
+                        or item["elapsed_s"] != (steps-15*min(steps, 85328)/16)*dt
+                        or adapt.digest(item["calls"][0]) != ref["first_call"]
+                        or variant == "control" and adapt.digest(item["calls"]) != ref["control_calls"]
+                        or not re.fullmatch(r"[0-9a-f]{64}", item["initial_sha256"])):
+                    raise Blocked("Changed handoff input or clock.")
+                prefixes[key] = item["initial_sha256"]
+                if variant == "handoff" and item["outcome"] == "invalid_overlap":
+                    cases.append([mode, label])
+    return dict(recording=recording, prefixes=prefixes, cases=cases, refs=source["refs"])
+
+
+def _handoff_pair(recordings, source, prior):
+    """Use one offline worker for at most four failed comparisons across A and B."""
+    from cloud import slides
+
+    baselines = {p: slides.source(p, source, prior, lookup, volume_name(), frames=16) for p in ("A", "B")}
+    retry = {p: _handoff_retry(p, key, baselines[p])
+             for p, key in zip(("A", "B"), recordings.split(","), strict=True)}
+    if not 1 <= sum(len(r["cases"]) for r in retry.values()) <= 4:
+        raise Blocked("Expected one to four handoff overlaps to refine.")
+    return dict(baselines["A"], retry=retry)
+
+
 def _adapter_result(volume, key, commit, source, report, previous, *, experiment="lora"):
     import modal
     from cloud import adapt
@@ -302,6 +363,12 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
     phase = PHASE.get(experiment)
     if not phase or cfg.get("phase", "reference") != phase:
         raise Blocked("Experiment differs from the approved allocation.")
+    combined = experiment == "armhandoff" and plate == "AB"
+    if combined:
+        if not re.fullmatch(r"hook-a-[0-9a-f]{12},hook-b-[0-9a-f]{12}", replay_from or ""):
+            raise Blocked("The combined retry requires both baseline recordings in A,B order.")
+    elif plate not in ("A", "B"):
+        raise Blocked("Use a single development plate.")
     if phase == "collection" and (fixed_kernels is not True or plate not in ("A", "B") or tool != "hook"):
         raise Blocked("Collection requires A or B, the hook and --fixed-kernels.")
     training = experiment in TRAINING
@@ -312,12 +379,12 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
         raise Blocked("Approach validation requires --primed.")
     if (reload and not training) or (training and (fixed_kernels is not True or tool != "hook")):
         raise Blocked("LoRA requires fixed kernels and the original pilot.")
-    if paired and (fixed_kernels is not True or plate not in ("A", "B") or tool != "hook"):
-        raise Blocked("Paired rollouts require A or B, the hook and fixed kernels.")
+    if paired and (fixed_kernels is not True or tool != "hook"):
+        raise Blocked("Paired rollouts require the hook and fixed kernels.")
     if fixed_kernels and experiment not in ("pi05ring", "pi05refined", *TRAINING, *PAIRED, *COLLECTION):
         raise Blocked("This experiment does not accept --fixed-kernels.")
-    if (experiment in ("guardcheck", "impact", "focus", "control", "outward")) != (replay_from is not None):
-        raise Blocked("Only guardcheck, impact, focus, control and outward require --replay-from.")
+    if (combined or experiment in ("guardcheck", "impact", "focus", "control", "outward")) != (replay_from is not None):
+        raise Blocked("Expected --replay-from only for guardcheck, impact, focus, control, outward or the AB retry.")
     replay = None
     if training or experiment == "readback":
         from cloud.corpus import index
@@ -341,7 +408,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
         if owner != replay:
             raise Blocked("Collection inventory changed.")
         replay = dict(replay, summary_sha256=hashlib.sha256(summary).hexdigest())
-    elif replay_from is not None:
+    elif replay_from is not None and not combined:
         from cloud.policy import guard_inputs
 
         replay = lookup(replay_from)
@@ -400,8 +467,14 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
             from cloud import slides
             source, _ = _approach_source(rows, "approachcheck")
             prior = _validation_source(rows)
-            replay = slides.source(plate, source, prior, lookup, volume_name(),
-                                   frames=16 if experiment == "armhandoff" else None)
+            if combined:
+                try:
+                    replay = _handoff_pair(replay_from, source, prior)
+                except (IndexError, KeyError, OSError, TypeError, ValueError):
+                    raise Blocked("Unable to verify both original handoffs.") from None
+            else:
+                replay = slides.source(plate, source, prior, lookup, volume_name(),
+                                       frames=16 if experiment == "armhandoff" else None)
         metered, billed, _, _ = usage()
         reserved = check(cfg, rows, metered, billed, experiment)
         key = artifacts.new_id()
@@ -481,6 +554,8 @@ def lookup(key):
         if len(matches) != 1:
             raise Blocked("Missing or ambiguous private recording lookup.")
         expected = matches[0]
+        if key.startswith("hook-ab-") and artifacts.recording(expected, key) != rows[key]:
+            raise Blocked("Changed arm handoff recording.")
     return expected
 
 
@@ -519,10 +594,11 @@ def main():
         cmds.add_parser(name)
     run = cmds.add_parser("run")
     run.add_argument("experiment", choices=tuple(PHASE), nargs="?", default="reference")
-    run.add_argument("--plate", choices=("A", "B"), default="A")
+    run.add_argument("--plate", choices=("A", "B", "AB"), default="A",
+                     help="AB is reserved for the combined arm handoff retry.")
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")
-    run.add_argument("--replay-from", metavar="ID", help="Source ring recording, or collect recording for control")
+    run.add_argument("--replay-from", metavar="ID", help="Source recording or comma-separated A,B handoff recordings")
     run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning.")
     run.add_argument("--reload", action="store_true", help="Recheck the private LoRA adapter without training.")
     run.add_argument("--primed", action="store_true", help="Run both policies with the demonstration tracker.")

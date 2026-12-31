@@ -16,6 +16,13 @@ def cases():
                            trace=[dict(t_s=t, left_d_um=10, right_d_um=30) for t in clock[:n]])
 
 
+def refinement():
+    for plate, mode, label in (("A", "valid1", "continued"), ("A", "valid2", "continued"), ("B", "valid1", "one")):
+        for case in cases():
+            if case["mode"] == mode and case["label"] in ("script", label):
+                yield dict(case, plate=plate, case=plate+"-"+case["case"])
+
+
 class HandoffVideoTest(unittest.TestCase):
     def test_terminal_render_is_not_an_extra_replan(self):
         _, control, handoff = next(video._groups(list(cases())))
@@ -38,3 +45,23 @@ class HandoffVideoTest(unittest.TestCase):
         self.assertEqual(video.compose(MagicMock(), "A", list(cases())[::-1]), 720)
         self.assertEqual(frame.call_count + link.call_count, 720)
         self.assertEqual(frame.call_args.args[4:6], (13/30, 13/30))
+
+    @patch("cloud.handoff_video.os.link")
+    @patch("cloud.handoff_video._frame")
+    def test_refinement_labels_each_pair_with_its_own_plate(self, frame, link):
+        self.assertEqual(video.compose(MagicMock(), "AB", list(refinement())[::-1], after_first=4), 540)
+        self.assertEqual(frame.call_count + link.call_count, 540)
+        shots = [call.args for call in frame.call_args_list[::91]]
+        self.assertEqual([(args[1], args[2][1]["case"], args[-1]) for args in shots],
+                         [("A", "A-valid1-continued-control", 4), ("A", "A-valid2-continued-control", 4),
+                          ("B", "B-valid1-one-control", 4)])
+
+    def test_refinement_requires_each_script_and_pair_on_the_same_plate(self):
+        rows = list(refinement())
+        with self.assertRaises(ValueError):
+            video.compose(MagicMock(), "AB", rows)
+        for i in (-3, -2, -1):
+            changed = rows.copy()
+            changed[i] = dict(rows[i], plate="A")
+            with self.subTest(row=i), self.assertRaises(ValueError):
+                list(video._groups(changed, combined=True))

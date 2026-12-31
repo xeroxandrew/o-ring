@@ -12,33 +12,39 @@ from cloud.validation_video import INK, LINE, MUTED, _text
 PANELS = (("Script", INK), ("Policy", "#84bbff"), ("Handoff", "#5ce0bf"))
 
 
-def _groups(cases):
-    by_key = {(c["mode"], c["label"], c["variant"]): c for c in cases}
-    if len(cases) != 10 or len({c["case"] for c in cases}) != 10:
-        raise ValueError("Expected two scripts and eight policy runs")
-    for mode in ("valid1", "valid2"):
-        script = by_key.pop((mode, "script", "script"), None)
+def _groups(cases, *, combined=False):
+    by_key = {(c.get("plate") if combined else None, c["mode"], c["label"], c["variant"]): c for c in cases}
+    # The refinement includes only affected pairs. Two adapters at the same
+    # start share a script, but starts on different plates never do.
+    pairs = [(plate, mode, label) for plate in (("A", "B") if combined else (None,))
+             for mode in ("valid1", "valid2") for label in ("one", "continued")
+             if not combined or (plate, mode, label, "control") in by_key]
+    expected = 2*len(pairs)+len({(plate, mode) for plate, mode, _ in pairs})
+    if (not 1 <= len(pairs) <= 4
+            or not len(by_key) == len(cases) == len({c["case"] for c in cases}) == expected):
+        raise ValueError("Expected unique paired trials and one script per start")
+    for plate, mode, label in pairs:
+        script = by_key.get((plate, mode, "script", "script"))
         if not script or script["outcome"] != "prefix" or len(script["frame_starts_s"]) != 16:
             raise ValueError("Missing 16-command reference")
         clock = [*script["frame_starts_s"], script["elapsed_s"]]
         if clock[0] != 0 or any(not a < b for a, b in zip(clock, clock[1:])):
             raise ValueError("Invalid reference clock")
-        for label in ("one", "continued"):
-            group = [script]
-            for variant in ("control", "handoff"):
-                case = by_key.pop((mode, label, variant), None)
-                if not case:
-                    raise ValueError("Missing paired policy run")
-                starts = case["frame_starts_s"]
-                n = len(starts)
-                times = [r["t_s"] for r in case["trace"]]
-                if (not 1 <= n <= 16 or starts != clock[:n] or not clock[n-1] < case["elapsed_s"] <= clock[n]
-                        or not set(starts) <= set(times) or times[0] != 0 or times[-1] >= case["elapsed_s"]
-                        or any(a >= b for a, b in zip(times, times[1:]))
-                        or case["outcome"] == "prefix" and case["elapsed_s"] != clock[-1]):
-                    raise ValueError("Unmatched camera or solve clock")
-                group.append(case)
-            yield group
+        group = [script]
+        for variant in ("control", "handoff"):
+            case = by_key.get((plate, mode, label, variant))
+            if not case:
+                raise ValueError("Missing paired policy run")
+            starts = case["frame_starts_s"]
+            n = len(starts)
+            times = [r["t_s"] for r in case["trace"]]
+            if (not 1 <= n <= 16 or starts != clock[:n] or not clock[n-1] < case["elapsed_s"] <= clock[n]
+                    or not set(starts) <= set(times) or times[0] != 0 or times[-1] >= case["elapsed_s"]
+                    or any(a >= b for a, b in zip(times, times[1:]))
+                    or case["outcome"] == "prefix" and case["elapsed_s"] != clock[-1]):
+                raise ValueError("Unmatched camera or solve clock")
+            group.append(case)
+        yield group
 
 
 def _exposure(case, t):
@@ -95,10 +101,14 @@ def _graph(draw, x, side, group, times, t, end, span):
         draw.ellipse((u-5, v-5, u+5, v+5), fill=color)
 
 
-def _frame(build, plate, group, times, t, end, span):
+def _frame(build, plate, group, times, t, end, span, after_first):
     model = SOURCES[group[1]["label"] == "continued"][0]
-    canvas, draw = _page(plate, group[0]["mode"][-1], f"π0.5   /   {model}",
-                         f"Camera times above each view      ·      Simulation   {t*1000:.3f} ms")
+    note = f"Simulation   {t*1000:.3f} ms"
+    if after_first == 4:
+        model += "   /   Finer step"
+    else:
+        note = "Camera times above each view      ·      "+note
+    canvas, draw = _page(plate, group[0]["mode"][-1], f"π0.5   /   {model}", note)
     for i, (case, (title, accent)) in enumerate(zip(group, PANELS)):
         _panel(canvas, draw, 40+622*i, build, case, title, accent, t)
     draw.line((40, 599, 1880, 599), fill=LINE, width=2)
@@ -113,15 +123,17 @@ def _frame(build, plate, group, times, t, end, span):
     return canvas
 
 
-def compose(build: Path, plate: str, cases: list[dict]) -> int:
-    """Four comparisons at 30 fps, holding the last policy endpoint for three seconds."""
-    if plate not in ("A", "B"):
+def compose(build: Path, plate: str, cases: list[dict], *, after_first=1) -> int:
+    """Show each pair at 30 fps, holding the last policy endpoint for three seconds."""
+    combined = plate == "AB" and after_first == 4
+    if not combined and plate not in ("A", "B"):
         raise ValueError("Expected a development plate")
-    groups = list(_groups(cases))
+    groups = list(_groups(cases, combined=combined))
     frames = build/"frames"
     frames.mkdir()
     count = 0
     for group in groups:
+        fixture = group[0]["plate"] if combined else plate
         times = [[r["t_s"] for r in c["trace"]] for c in group[1:]]
         end = max(c["elapsed_s"] for c in group[1:])
         peak = max(max(r["left_d_um"], r["right_d_um"]) for c in group[1:] for r in c["trace"])
@@ -130,7 +142,7 @@ def compose(build: Path, plate: str, cases: list[dict]) -> int:
         for j in range(91):
             t = end*j/90 if j < 90 else end
             path = frames/f"{count}.ppm"
-            _frame(build, plate, group, times, t, end, span).save(path)
+            _frame(build, fixture, group, times, t, end, span, after_first).save(path)
             copies = 90 if j == 90 else 1
             for k in range(1, copies):
                 os.link(path, frames/f"{count+k}.ppm")
