@@ -532,13 +532,37 @@ The [integrator](../src/simulation/impulse.h) sums each active row once. A solve
 
 For each pad, sum duplicate constraints per material edge before applying the 0.1 µN threshold for loaded membership. This threshold only affects switch labels. Edge i joins vertices i and (i + 1) modulo the mesh size. A vertex-only contact uses −(i + 1). Compare the ordered sets before and after the largest jumps, including jumps without a switch. The report distinguishes window peaks from full-replay peaks.
 
+### Handoff guards
+
+Use phase `handoffguards` with a new [draft release](#run-an-experiment). Run each grid separately on 8 CPU cores with 16 GiB and a one-hour timeout. Verify each recording before committing its index entry. The worker needs the private [prediction recording](#handoff-contact-refinement) and [progressive floor references](#handoff-impulse). Only the control comparisons need the held-out scripts.
+
+```powershell
+$seed = 'hook-ab-b4cc95342606'
+$grid = 'isolate'
+.\.venv\Scripts\python.exe -B -m cloud.launch run handoffguards --plate AB --tool hook --fixed-kernels --primed --replay-from $seed --grid $grid --video-draft $tag
+```
+
+| Grid | Trials | Comparison |
+|---|---:|---|
+| `isolate` | 12 | Original handoff, successful script, scripted arms only, scripted clips only |
+| `correct` | 15 | Scale left arm displacement from the second target by 1/2, 1/4, 1/8 or 1/16, then try the scripted left arm |
+| `check` | 6 | Limit each arm’s steps or continue its initial direction with bounded corrections |
+| `refine` | 12 | Continue the initial direction on 192 nodes, two alignments and two timesteps |
+| `mesh` | 12 | Repeat on 96 and 144 nodes, both alignments at the finer step |
+
+The first three grids use 192 aligned nodes at 0.390625 µs. The first 85,328 solves always use that step. Where specified, the coarser step of 0.78125 µs starts at frame one. Use the same 5 µm overlap limit throughout. Each C++ replay repeats from reset with a byte comparison of the traces. No new inference or training runs here.
+
+The [native limiter](../src/simulation/handoff_guards.h) works on each arm’s six angles independently. Let **d** be the second scripted target minus the first, in radians. From target index 2 onward, project the prediction onto a ball around the last accepted target (step limit, radius ‖d‖) or around that target plus **d** (tangent, radius ‖d‖/2). A stationary arm holds. Keep both clip channels unchanged. Apply the rule before spline interpolation so preview targets obey it too. Holding two targets fixed still lets the third affect the first interval’s tangent.
+
+Use the [recorded builds](../STATUS.md#handoff-guards) to reproduce the original comparisons. The refinement build accepts only the verified handoff recording for either limiter. Its first two arm targets already come from the script. C++ rejects a second tape. The earlier comparison supplied both tapes and checked that changing the script tail had no effect.
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, `paths` for scripted and learned arm trajectories, `preview` for first-interval swaps, `armhandoff` for three replans, `handoffcontact` for the transition to learned targets, `handoffimpulse` for CPU impulse checks, or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, `paths` for scripted and learned arm trajectories, `preview` for first-interval swaps, `armhandoff` for three replans, `handoffcontact` for the transition to learned targets, `handoffimpulse` for CPU impulse checks, `handoffguards` for arm and clip comparisons, or `reference` for the sphere drop |
 | `allow_comparison` | Enable `approachcheck` only if the allocation covers validation after continued training |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |
@@ -551,6 +575,8 @@ Check [rates](https://modal.com/pricing), eligible credits, storage and [workspa
 | `gpu_second`, `gpu_overhead`, `gpu_reserve` | All GPU phases. Rate for one accelerator, allowance for overhead and total reservation for one GPU job |
 
 Use nonnegative amounts in one currency. The launcher uses the larger of reported usage and its itemized sum. Both can lag or include unrelated work. Reconcile again after metering settles. Failed runs retain their reservations in `.private/ledger.jsonl`. Preserve the ledger across cycles. If a launch stops unexpectedly, check the worker and its lock before resuming.
+
+A private `settle` event can release unused reservations once for a completed phase with explicit approval. It lists the completed runs in order and accounts for all metered usage since the first reservation. The launcher rejects releases for failed, incomplete or active phases and keeps the original records.
 
 ## Native build
 
