@@ -1,5 +1,39 @@
 # Results
 
+## Paired validation
+
+**Neither π0.5 nor its one-step adapter engaged the ring on any of four held-out starts.** Both scored 0/4 with the baseline controller and 0/4 with the [demonstration tracker](#guarded-command-replay). The lower [training loss](#action-expert-lora) did not translate into a successful approach.
+
+| Start | Controller | Pretrained stop | Time (ms) | Adapted stop | Time (ms) | Calls (base / adapted) |
+|---|---|---|---:|---|---:|---:|
+| A1 | hold | Tool collision | 654.06 | Tool collision | 629.66 | 5 / 5 |
+| A2 | hold | Tool collision | 165.62 | Tool collision | 163.56 | 2 / 2 |
+| B1 | hold | Plate clearance | 19.00 | Plate clearance | 19.40 | 1 / 1 |
+| B2 | hold | Tool collision | 1277.12 | Tool collision | 951.09 | 10 / 8 |
+| A1 | primed | Slide limit | 1881.62 | Tool collision | 651.31 | 15 / 5 |
+| A2 | primed | Tool collision | 140.13 | Tool collision | 143.62 | 2 / 2 |
+| B1 | primed | Plate clearance | 18.56 | Plate clearance | 18.62 | 1 / 1 |
+| B2 | primed | Tool collision | 1491.36 | Tool collision | 1495.70 | 12 / 12 |
+
+Times are simulated. Eleven attempts ended in contact between the two tools, four lost plate clearance and one reached a slide limit. Twelve attempts used feedback after the first prediction. On B1, all four stopped during the first command. Peak pad load there reached 62.53 mN, but the picker never loaded its tip and heel together. All 128 groove probes remained occupied in every trial. No numerical guard fired.
+
+### What changed
+
+The adapter changed the first target on every start. The largest absolute change among the twelve arm joints ranged from 1.70 to 2.14 mrad across starts. Each model reproduced its own first prediction byte for byte across the two controllers. The tracker changed the outcome on A1 for the pretrained model. No prediction sequence reached the stationary span that enables the tracker's final smoothing stage.
+
+The pilot reserved two placements per plate. Start 1 uses a 17 µm shallow error and a +28 µm radial offset. Start 2 uses 25 µm and −15 µm. Each pair shared the initial images, joint state, prompt, preprocessing and noise draws. The initial observation matched the recorded pilot in every case. The [C++ simulator](src/simulation/policy.cpp) replayed all 16 attempts exactly from reset. These are four placements evaluated repeatedly. The final test placements and plate C remain sealed.
+
+The simulator pauses during inference. With the first call for each model on each worker excluded, median inference took 205 ms for pretrained π0.5 (44 calls) and 211 ms for the adapter (32 calls). All 76 calls exceeded the 133 ms between replans. These timings include input processing and decoding on shared workers. Real-time control remains unverified.
+
+### Side-by-side recordings
+
+| Plate | Baseline hold | Source | Demonstration tracker | Source |
+|---|---|---|---|---|
+| A | [A1 and A2](https://github.com/xeroxandrew/o-ring/releases/download/station-validation/hook-a-31015963e7f6.mp4) | [c468004](https://github.com/xeroxandrew/o-ring/commit/c468004190e433758d3124777cb8c9841d4ff8e5) | [A1 and A2](https://github.com/xeroxandrew/o-ring/releases/download/station-validation/hook-a-588925cda77b.mp4) | [502233c](https://github.com/xeroxandrew/o-ring/commit/502233c8e8c0b8f34bb45e566bd96ab8b0651f3c) |
+| B | [B1 and B2](https://github.com/xeroxandrew/o-ring/releases/download/station-validation/hook-b-7816d636259b.mp4) | [090f95b](https://github.com/xeroxandrew/o-ring/commit/090f95b8d2635a37cc9e533da8547ac270e5bfa3) | [B1 and B2](https://github.com/xeroxandrew/o-ring/releases/download/station-validation/hook-b-eb4cd4929ef3.mp4) | [cd37677](https://github.com/xeroxandrew/o-ring/commit/cd37677071f7a424a51b75deb58b27950c7892c0) |
+
+[Run both controllers](docs/cloud.md#paired-validation) · [Read the traces](ARTIFACTS.md#open-a-private-report)
+
 ## Action expert LoRA
 
 **One π0.5 update changed all ten predicted action chunks. A fresh worker reproduced every decoded target from the saved adapter.**
@@ -12,7 +46,7 @@ We drew one 16-action window from each of [ten scripted demonstrations](docs/dat
 | B | 5 | 0.161660 | 0.153651 | 4.95% |
 | Both | 10 | 0.178357 | 0.172913 | 3.05% |
 
-Every example contributed a nonzero gradient and its measured loss fell. The gradient norm after averaging was 0.05336. The update norm was 0.32972. These losses describe the training batch. We have no closed-loop result for this adapter yet.
+Every example contributed a nonzero gradient and its measured loss fell. The gradient norm after averaging was 0.05336. The update norm was 0.32972. These losses describe the training batch. See [paired validation](#paired-validation) for closed-loop performance.
 
 The rank-32 adapter started with its second factors at zero. Its initial predictions matched the [pretrained YAM checkpoint](https://huggingface.co/robocurve/pi0.5-yam/tree/ee17bb361e95eeba57853a2840480f5a1fc81a84) byte for byte. All five second-factor tensors changed. The first factors stayed fixed on this step, as expected with zero second factors. The hash of the frozen weights stayed unchanged.
 
