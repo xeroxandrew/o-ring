@@ -474,13 +474,43 @@ $ids = 'hook-a-6be77e412da8,hook-b-ec04c026202a'
 
 Keep the first 85,328 solves at 0.390625 µs. After frame zero change the step from 6.25 to 1.5625 µs. Preserve every command boundary, camera time, initial prediction and guard threshold. The retry checks the same first applied chunks and all scripted commands. Later states and policy predictions can differ. A complete retry takes 405,328 solves.
 
+### Handoff contact refinement
+
+[Issue #46](https://github.com/xeroxandrew/o-ring/issues/46) concerns the three overlap stops before the first replan. Use phase `handoffcontact` and a [draft release](#run-an-experiment). The launcher requires the two original recordings and the [finer retry](#retry-invalid-overlaps). The worker reads the same three held-out starts and the two existing adapters. It does no training.
+
+```powershell
+$ids = 'hook-a-6be77e412da8,hook-b-ec04c026202a'
+.\.venv\Scripts\python.exe -B -m cloud.launch run handoffseed --plate AB --tool hook --fixed-kernels --primed --replay-from $ids --video-draft $tag
+```
+
+The A100 worker gets 8 cores and 64 GiB for up to 40 minutes. Verify the reset image, joints, noise, prediction and applied command hashes. The [native selector](../src/simulation/preview.h) substitutes only the first two arm targets. Both grippers use the model throughout. Reproduce the recorded states on the original two grids through the first guard or frame 4 at 133.33125 ms. The runner stops before asking for another prediction.
+
+Use the verified `hook-ab-…` recording from that run as `$seed`. Each subsequent run gets 8 CPU cores and 16 GiB for up to an hour. Verify and commit each recording before starting the next. Set `$grid` to one row at a time.
+
+```powershell
+$grid = 'time'
+.\.venv\Scripts\python.exe -B -m cloud.launch run handoffcontact --plate AB --tool hook --fixed-kernels --primed --replay-from $seed --grid $grid --video-draft $tag
+```
+
+| Run | Ring nodes | Offset in edges | Steps after frame 0 (µs) |
+|---|---|---:|---|
+| Seed | 96 | 0 | 6.25, 1.5625 |
+| `time` | 96 | 0 | 3.125, 0.78125, 0.390625 |
+| `middle` | 144 | 0 | 1.5625, 0.78125, 0.390625 |
+| `dense` | 192 | 0 | 1.5625, 0.78125, 0.390625 |
+| `phase` | 96, 144, 192 | 0.5 | 0.390625 |
+
+Every replay starts with 85,328 solves at 0.390625 µs. Keep the original 30 Hz clock, reset pose, 16 targets and guard thresholds. Run the C++ replay twice. [Contact events](../src/simulation/contact_grid.h) use the start of the solve that produced the force. The stop time includes the last solve. First contact means an active constraint, which may carry zero force. Depth covers all active pairs. Tool and floor loads sum the normal forces on the ring. Peak pad load takes the largest of the four individual pads.
+
+[Compare](../cloud/handoff_contact.py) the common 25 µs samples from the earliest tool contact to the first stop. Sampling restarts at each camera tick. Keep event solves between samples for the onset, peak and guard measurements. Do not extend a stopped trace or infer convergence from two depths clipped by the same 5 µm limit.
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, `paths` for scripted and learned arm trajectories, `preview` for first-interval swaps, `armhandoff` for three replans, or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, `paths` for scripted and learned arm trajectories, `preview` for first-interval swaps, `armhandoff` for three replans, `handoffcontact` for the transition to learned targets, or `reference` for the sphere drop |
 | `allow_comparison` | Enable `approachcheck` only if the allocation covers validation after continued training |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |
@@ -489,7 +519,7 @@ Check [rates](https://modal.com/pricing), eligible credits, storage and [workspa
 | `cpu_second`, `gib_second` | Rates per physical core-second and GiB-second |
 | `overhead_reserve`, `per_run_reserve` | Allowance for builds, restarts, transfer and storage, then full reservation including worker time |
 | `max_runs` | Number of authorized launches |
-| `cpu_runs`, `gpu_runs` | Separate launch limits within the policy phase |
+| `cpu_runs`, `gpu_runs` | Separate launch limits within the `policy` and `handoffcontact` phases |
 | `gpu_second`, `gpu_overhead`, `gpu_reserve` | All GPU phases. Rate for one accelerator, allowance for overhead and total reservation for one GPU job |
 
 Use nonnegative amounts in one currency. The launcher uses the larger of reported usage and its itemized sum. Both can lag or include unrelated work. Reconcile again after metering settles. Failed runs retain their reservations in `.private/ledger.jsonl`. Preserve the ledger across cycles. If a launch stops unexpectedly, check the worker and its lock before resuming.

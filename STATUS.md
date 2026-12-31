@@ -41,6 +41,18 @@ All 29 traces, including seven script references, replayed exactly in C++. All t
 
 [Plate A](https://github.com/xeroxandrew/o-ring/releases/download/station-armhandoff/hook-a-6be77e412da8.mp4) · [3b37ad1](https://github.com/xeroxandrew/o-ring/commit/3b37ad1367920826e3725d301950b574d86d50f4) · [Plate B](https://github.com/xeroxandrew/o-ring/releases/download/station-armhandoff/hook-b-ec04c026202a.mp4) · [4534a82](https://github.com/xeroxandrew/o-ring/commit/4534a827dcef2cee8d41591b119c4718d855534c) · [Finer A/B steps](https://github.com/xeroxandrew/o-ring/releases/download/station-armhandoff/hook-ab-c86b31df1a35.mp4) · [388d9e6](https://github.com/xeroxandrew/o-ring/commit/388d9e602b3b764f1f265d7e7b9f682a3615e17e) · [Protocol](docs/cloud.md#two-target-arm-handoff)
 
+### Contact samples before the first replan
+
+The [original and finer recordings](#overlap-on-the-transition-to-learned-motion) have 200 µs path samples. At the timestamps shared by both recordings, each pair first shows a positive pad load at the same time. A1 has just three loaded samples before the original stop. A2 and B1 have two each.
+
+| Start | Shared samples | First positive pad sample (ms) | Last shared time (ms) | Peak sampled pad load at 6.25 / 1.5625 µs (mN) |
+|---|---:|---:|---:|---:|
+| A1 | 409 | 80.86875 | 81.26875 | 179.806 / 184.969 |
+| A2 | 215 | 42.33125 | 42.53125 | 6.159 / 6.107 |
+| B1 | 225 | 44.33125 | 44.53125 | 7.424 / 7.375 |
+
+These are maxima over shared timestamps only. The original recordings lack the depth and force on the intervening solves. [Issue #46](https://github.com/xeroxandrew/o-ring/issues/46) tracks the [finer contact replay](docs/cloud.md#handoff-contact-refinement). Keep all three transitions out of policy scoring until the timestep and mesh checks are complete.
+
 ## Arm target preview
 
 **Only the two combinations with scripted first and second arm targets cleared the first 33.331 ms on all four validation starts with both adapters.** We could leave the third target and both grippers under model control. With the continued adapter that left at least 71.29 µm of swept clearance.
