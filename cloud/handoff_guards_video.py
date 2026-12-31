@@ -10,6 +10,8 @@ from cloud.validation_video import INK, LINE, MUTED, _text
 
 VARIANTS = {"handoff": "Original handoff", "script": "Full script",
             "arms": "Scripted arms only", "clips": "Scripted clips only"}
+CONTROLS = {"half": "Left motion × 1/2", "quarter": "Left motion × 1/4",
+            "eighth": "Left motion × 1/8", "sixteenth": "Left motion × 1/16", "left": "Scripted left arm only"}
 
 
 def _groups(summary, traces):
@@ -91,7 +93,7 @@ def _card(group, grid):
         y, h = (a+b)//2, min(98, (b-a)//2-18)
         draw.line((40, a, 1880, a), fill=LINE, width=2)
         name = item["variant"]
-        _text(draw, 40, y-16, VARIANTS.get(name, name.replace("_", " ")), 24, bold=True)
+        _text(draw, 40, y-16, VARIANTS.get(name, CONTROLS.get(name, name)), 24, bold=True)
         phase = "aligned" if item["phase"] == "aligned" else "half shift"
         _text(draw, 40, y+16, f'{item["nodes"]}   /   {phase}   /   {6.25/item["factor"]:g} µs', 20, MUTED)
         tracks.append(_plot(draw, 412, y, h, rows, "end_s", "inner_m", end, slide, DEPTH))

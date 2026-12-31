@@ -6,6 +6,7 @@ from html import escape
 import json
 import math
 from pathlib import Path
+import struct
 
 from cloud import collection, handoff_contact as contact, handoff_guards_video, path_reference, pi05, policy, validation
 from cloud.handoff_impulse import DENSE, SEED
@@ -17,8 +18,10 @@ REFERENCE = "hook-ab-295b49091668"
 LEVELS = DENSE + [(n, 16, phase) for n in (96, 144) for phase in ("aligned", "half")]
 PRIMARY = (192, 16, "aligned")
 MASKS = {"handoff": "111", "script": "000", "arms": "011", "clips": "100"}
+DIVISORS = {"half": 2, "quarter": 4, "eighth": 8, "sixteenth": 16}
 GRIDS = {
     "isolate": [(case, PRIMARY, variant) for case in contact.CASES for variant in MASKS],
+    "correct": [(case, PRIMARY, variant) for case in contact.CASES for variant in (*DIVISORS, "left")],
 }
 COMPARE = ("states", "steps", "elapsed_s", "outcome", "guard_pair", "slide_stop", "peak_n", "gap_m",
            "overlap_m", "initial_sha256")
@@ -62,8 +65,18 @@ def _check_targets(variant, tape, script, handoff):
             channel = 1 if j == 6 else 2 if j == 13 else 0
             if not channel and i < 2 and script[slot] != handoff[slot]:
                 raise ValueError("Changed scripted arm prefix")
-            expected = handoff if MASKS[variant][channel] == "1" else script
-            if tape[slot] != expected[slot]:
+            if variant in MASKS:
+                expected = (handoff if MASKS[variant][channel] == "1" else script)[slot]
+            elif i < 2 or j >= 6:
+                expected = handoff[slot]
+            elif variant == "left":
+                expected = script[slot]
+            else:
+                # Verify the returned bytes independently of the C++ tracker.
+                anchor = struct.unpack_from("<f", handoff, (14+j)*4)[0]
+                value = struct.unpack("<f", handoff[slot])[0]
+                expected = struct.pack("<f", anchor+(value-anchor)/DIVISORS[variant])
+            if tape[slot] != expected:
                 raise ValueError("Changed arm or clip selection")
 
 
@@ -122,7 +135,7 @@ def evaluate(build, run, plate, source, execute, mark):
         ref = source["references"][_key(case, level)]
         matched = int(ref["steps"])
         item, tape, _ = contact._trial(build, scenes[case[0], level[0], level[2]], case, level,
-                                       scripts[case]+handoff, None, guards=(MASKS[variant], matched))
+                                       scripts[case]+handoff, None, guards=(MASKS.get(variant, variant), matched))
         _check_targets(variant, tape, scripts[case], handoff)
         if (item["initial"] != source["initial"][key]
                 or variant == "handoff" and any(item[k] != ref[k] for k in COMPARE)):
@@ -152,7 +165,8 @@ def evaluate(build, run, plate, source, execute, mark):
                     recording=SEED, reference=REFERENCE, controller="primed", progressive=True,
                     grid=grid, fps=30, chunk=16, window=4, horizon=4, first_dt_s=contact.BASE/16,
                     nodes=sorted({r["nodes"] for r in results}),
-                    masks=MASKS, channels=["arms", "left_clip", "right_clip"])
+                    masks=MASKS, left_divisors=DIVISORS, anchor_index=1,
+                    channels=["arms", "left_clip", "right_clip"])
     summary = dict(plate=plate, tool="hook", experiment="handoffguards", protocol=protocol, results=results,
                    frames=sum(r["frames"] for r in results), steps=sum(int(r["steps"]) for r in results),
                    duration_s=sum(r["elapsed_s"] for r in results), timestep_s=contact.BASE,
@@ -177,7 +191,8 @@ def render_report(run, tag):
 <title>Handoff guards</title><style>body{{font:16px system-ui;margin:3em;color:#18384a}}
 table{{border-collapse:collapse}}td,th{{text-align:right;padding:6px;border-bottom:1px solid #ccc}}
 pre{{white-space:pre-wrap;overflow-wrap:anywhere}}</style><h1>Left tool at the original stopping solve</h1>
-<p>Arms and clips identify the scripted channels. Dashes mark an earlier stop. Slide position and velocity
+<p>Arms, left and clips identify the scripted channels. Fractions scale the predicted left arm motion
+from the second target. Dashes mark an earlier stop. Slide position and velocity
 use solve end. Loads, bend and swept distances use solve start. A zero margin alone cannot prove a strike.</p>
 {player(run.name, tag)}<table><tr><th>Start</th><th>Variant</th><th>Nodes</th><th>Phase</th><th>Step (µs)</th>
 <th>Solve</th><th>Open (%)</th><th>Slide (µm)</th><th>Speed (mm/s)</th><th>Heel (mN)</th><th>Bend (µm)</th>

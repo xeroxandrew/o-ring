@@ -698,6 +698,7 @@ int main(int argc,char** argv) try {
   if(argc==2 && std::string_view(argv[1])=="--test") {
     test_clock();
     test_contact_grid();
+    test_guard_targets();
     test_guard_trace();
     test_impulse();
     test_floor_response();
@@ -753,7 +754,7 @@ int main(int argc,char** argv) try {
         throw std::runtime_error("Invalid guard reference");
       progressive_floor(m,6.25e-6/factor);
     }
-    std::vector<Chunk> tape{guards?slide_targets(std::cin,argv[10]):contact_targets(std::cin,!impulses && argc==11)};
+    std::vector<Chunk> tape{guards?guard_targets(std::cin,argv[10]):contact_targets(std::cin,!impulses && argc==11)};
     auto execute=[&] {
       return run(m,d.get(),nullptr,{},plate,"refined",4,seed,tape,nodes,factor,phase=="half",
                  false,placement,"primed","",nullptr,nullptr,SlideMode::off,{},{},true,impulses,matched);

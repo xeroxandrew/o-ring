@@ -1,6 +1,7 @@
 #pragma once
 #include "../physics/policy.h"
 #include "../robotics/policy.h"
+#include "slides.h"
 #include <algorithm>
 #include <array>
 #include <iomanip>
@@ -8,6 +9,30 @@
 #include <sstream>
 
 namespace oring::policy {
+
+// Scale left-arm displacement from the last scripted knot before the
+// tracker sees any preview. The recorded handoff already holds that knot.
+inline Chunk guard_targets(std::istream& in,std::string_view code) {
+  if(code=="111" || code=="011" || code=="100" || code=="000")
+    return slide_targets(in,code);
+  // A separate reference control uses the archived left arm only.
+  if(code=="left") {
+    const auto script=read_chunk(in);
+    auto targets=read_chunk(in);
+    if(in.peek()!=std::char_traits<char>::eof() || !in.eof() || in.bad())
+      throw std::runtime_error("Unexpected handoff data");
+    for(int i=2;i<16;++i) std::copy_n(script[i].begin(),6,targets[i].begin());
+    return targets;
+  }
+  const int divisor=code=="half"?2:code=="quarter"?4:code=="eighth"?8:code=="sixteenth"?16:0;
+  if(!divisor) throw std::runtime_error("Unknown handoff correction");
+  auto targets=slide_targets(in,"111");
+  for(int i=2;i<16;++i) for(int j=0;j<6;++j) {
+    const double anchor=targets[1][j];
+    targets[i][j]=static_cast<float>(anchor+(double(targets[i][j])-anchor)/divisor);
+  }
+  return targets;
+}
 
 struct GuardSample {
   struct Slide {
@@ -126,6 +151,42 @@ class GuardTrace {
 
   std::string finish() { return history.finish(); }
 };
+
+inline void test_guard_targets() {
+  Chunk script{},handoff{};
+  for(int i=0;i<16;++i) for(int j=0;j<14;++j) {
+    handoff[i][j]=(i%2?-1.f:1.f)*(i*14+j+1)/97.f;
+    script[i][j]=i<2?handoff[i][j]:0.f;
+  }
+  auto bytes=[&] {
+    std::string raw(reinterpret_cast<const char*>(&script),sizeof script);
+    raw.append(reinterpret_cast<const char*>(&handoff),sizeof handoff);
+    return raw;
+  };
+  for(auto mask:{"111","011","100","000"}) {
+    std::istringstream a(bytes()),b(bytes());
+    if(guard_targets(a,mask)!=slide_targets(b,mask))
+      throw std::runtime_error("Changed handoff control");
+  }
+  std::istringstream left(bytes());
+  const auto control=guard_targets(left,"left");
+  for(int i=0;i<16;++i) for(int j=0;j<14;++j)
+    if(control[i][j]!=(j<6?script:handoff)[i][j])
+      throw std::runtime_error("Changed left-only reference");
+  int divisor=1;
+  for(auto code:{"half","quarter","eighth","sixteenth"}) {
+    divisor*=2;
+    auto expected=handoff;
+    for(int i=2;i<16;++i) for(int j=0;j<6;++j)
+      expected[i][j]=static_cast<float>(((divisor-1)*double(handoff[1][j])+handoff[i][j])/divisor);
+    for(float future:{0.f,1.f}) {
+      for(int i=2;i<16;++i) script[i].fill(future);
+      std::istringstream in(bytes());
+      if(guard_targets(in,code)!=expected)
+        throw std::runtime_error("Incorrect left arm handoff displacement");
+    }
+  }
+}
 
 inline void test_guard_trace() {
   GuardHistory history;

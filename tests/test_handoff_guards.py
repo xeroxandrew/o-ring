@@ -26,6 +26,20 @@ class SettlementTests(unittest.TestCase):
 
 
 class GuardTests(unittest.TestCase):
+    def test_left_arm_controls_leave_clips_and_right_motion_intact(self):
+        pack = guards.collection.JOINTS.pack
+        prefix = pack(*([0.0]*14))+pack(*([1.0]*14))
+        script = prefix+pack(*([2.0]*14))*14
+        handoff = prefix+pack(*([17.0]*14))*14
+        for name, value in (("left", 2), ("half", 9), ("quarter", 5), ("eighth", 3), ("sixteenth", 2)):
+            target = prefix+pack(*([value]*6+[17]*8))*14
+            guards._check_targets(name, target, script, handoff)
+            for index in (0, 14, 28, 34, 35, 41, 223):
+                broken = bytearray(target)
+                broken[index*4] ^= 1
+                with self.assertRaises(ValueError):
+                    guards._check_targets(name, broken, script, handoff)
+
     def test_both_arms_and_grippers_are_selected_before_preview(self):
         script = bytes(16*14*4)
         handoff = bytearray([1]*len(script))
