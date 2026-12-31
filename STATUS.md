@@ -1,5 +1,46 @@
 # Results
 
+## Approach training
+
+**After 48 more LoRA updates, the model still failed to engage the ring on all four validation starts.** Training loss fell 85.3% on the approach windows. Three attempts stopped before the model could use a second observation. Only A2 reached a replan. Three starts reached that point with the [one-step adapter](#paired-validation).
+
+| Start | Pretrained | One step | Continued | Continued calls |
+|---|---|---|---|---:|
+| A1 | Slide limit at 1881.62 ms | Tool collision at 651.31 ms | Slide limit at 31.50 ms | 1 |
+| A2 | Tool collision at 140.13 ms | Tool collision at 143.62 ms | Tool collision at 997.48 ms | 8 |
+| B1 | Plate clearance at 18.56 ms | Plate clearance at 18.62 ms | Blade hit rim at 12.64 ms | 1 |
+| B2 | Tool collision at 1491.36 ms | Tool collision at 1495.70 ms | Blade hit rim at 10.39 ms | 1 |
+
+Times are simulated. On both B starts the right outer blade hit the rim before either picker pad registered load. The first right clip target increased from 4.1–4.5% of full opening with the one-step adapter to 48.4–67.5% after continued training. The arm targets also changed. To isolate the cause, replay the same arm commands while varying only the clip commands.
+
+On A1 the peak pad load reached 40.54 mN without simultaneous tip and heel engagement. The [guard](src/physics/policy.h) checks the slides separately, but the [joint observation](src/robotics/policy.h) reports their average. The trace cannot identify which slide reached its limit. On A2 the arms ran longer and still collided with all 128 groove probes occupied.
+
+Both policies used the [demonstration tracker](#guarded-command-replay) and fixed kernels. The first observations matched the pilot, and the noise draws matched for each pair. All four pretrained trajectories matched the earlier comparison exactly. C++ replayed all eight scored attempts exactly from reset. All 128 groove probes were occupied at every stop. No numerical guard fired. The interrupted B job contributed no score. The test placements and plate C remain sealed.
+
+Median warm inference took 204 ms for the pretrained model (28 calls) and 205 ms for the continued adapter (9 calls). All 37 warm calls exceeded the 133 ms between replans. Simulation paused during inference.
+
+### Training measurements
+
+The [one-step checkpoint](#action-expert-lora) reproduced the original ten predictions. It contained the LoRA weights without Adam state. We initialized Adam once and kept its state for 48 updates over [120 overlapping approach windows](docs/data.md#approach-windows) from the same ten demonstrations. The base weights stayed frozen. All ten LoRA tensors changed.
+
+| Training plate | Windows | One-step loss | Continued loss |
+|---|---:|---:|---:|
+| A | 60 | 0.08234 | 0.01267 |
+| B | 60 | 0.09999 | 0.01420 |
+| Both | 120 | 0.09117 | 0.01343 |
+
+Loss fell on all 120 windows with the same noise and time draws before and after training. This batch differs from the first ten-window experiment. At frames 0, 4 and 8, we also sampled 16 commands per demonstration from each model. Each entry below is the mean absolute error against the scripted commands over 30 predictions. Clip openings use a scale from 0 to 1.
+
+| Commands | Arm error (mrad), pretrained / one step / continued | Clip error, pretrained / one step / continued |
+|---|---:|---:|
+| First | 11.41 / 11.37 / 8.46 | 0.118 / 0.117 / 0.148 |
+| First four | 12.31 / 12.25 / 9.02 | 0.283 / 0.283 / 0.170 |
+| All 16 | 16.56 / 16.58 / 10.94 | 0.601 / 0.600 / 0.204 |
+
+Across the four commands before replanning, mean arm error fell 26% and clip error fell 40% relative to the one-step adapter. Across the three observation times, mean clip error on the first command rose from 0.117 to 0.148. The maximum rose from 0.248 to 0.737. Both the immediate and fresh-worker reloads reproduced all 6,720 decoded values from the continued adapter.
+
+[Watch A](https://github.com/xeroxandrew/o-ring/releases/download/station-approach/hook-a-8483d8aadc53.mp4) · [Watch B](https://github.com/xeroxandrew/o-ring/releases/download/station-approach/hook-b-fd3eb9dc6173.mp4) · Training, reload and A at [9248914](https://github.com/xeroxandrew/o-ring/commit/9248914f443ee6567eb40c98d1b12ab40fcc9256) · B at [34bbdc5](https://github.com/xeroxandrew/o-ring/commit/34bbdc5dab6298d71ab65f92a2703b3c6981e731) · [Run the comparison](docs/cloud.md#approach-training)
+
 ## Paired validation
 
 **Neither π0.5 nor its one-step adapter engaged the ring on any of four held-out starts.** Both scored 0/4 with the baseline controller and 0/4 with the [demonstration tracker](#guarded-command-replay). The lower [training loss](#action-expert-lora) did not translate into a successful approach.

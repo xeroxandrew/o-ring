@@ -385,13 +385,34 @@ The first two jobs use the [pretrained baseline controller](../src/robotics/poli
 
 Check the initial observation and noise hashes in the private reports. For each model and placement, compare the first predicted chunk across controllers. Check each final guard, occupied probe count and replay before counting a deposit. Each video holds a stopped trial at its terminal frame. [Paired results](../STATUS.md#paired-validation)
 
+### Approach training
+
+Start from the [verified one-step adapter](#action-expert-lora). Select phase `approach` in the [private limits](#private-limits). Each command reserves one A100 80 GB with eight CPU cores and 64 GiB of host memory for up to 40 minutes. Each job uses the existing private volume, fixed kernels and no external network. The first two commands produce no videos.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run approach --fixed-kernels
+.\.venv\Scripts\python.exe -B -m cloud.launch run approach --fixed-kernels --reload
+```
+
+The first command checks the earlier predictions, trains on the [approach windows](data.md#approach-windows), saves a separate adapter and reloads it. The second loads that adapter on a fresh worker and checks all 6,720 decoded values without training. The launcher rejects another completed training run for the same experiment.
+
+For an approved [paired comparison](#paired-validation), set `allow_comparison` to `true` and use a fresh GitHub draft. Review and commit the first video entry before launching the second plate.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run approachcheck --plate A --tool hook --fixed-kernels --primed --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run approachcheck --plate B --tool hook --fixed-kernels --primed --video-draft $tag
+```
+
+Both commands require a verified independent reload. They use the same four validation starts and demonstration tracker as the earlier comparison. Keep every early stop in the denominator. [Results and videos](../STATUS.md#approach-training)
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, or `reference` for the sphere drop |
+| `allow_comparison` | Enable `approachcheck` only if the allocation covers validation after continued training |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |
 | `allocation`, `lifetime_limit`, `verified_credit` | Approved amount, lifetime ceiling and eligible credit at baseline |
@@ -400,7 +421,7 @@ Check [rates](https://modal.com/pricing), eligible credits, storage and [workspa
 | `overhead_reserve`, `per_run_reserve` | Allowance for builds, restarts, transfer and storage, then full reservation including worker time |
 | `max_runs` | Number of authorized launches |
 | `cpu_runs`, `gpu_runs` | Separate launch limits within the policy phase |
-| `gpu_second`, `gpu_overhead`, `gpu_reserve` | Policy, adaptation and validation phases. Rate for one accelerator, allowance for overhead and total reservation for one GPU job |
+| `gpu_second`, `gpu_overhead`, `gpu_reserve` | All GPU phases. Rate for one accelerator, allowance for overhead and total reservation for one GPU job |
 
 Use nonnegative amounts in one currency. The launcher uses the larger of reported usage and its itemized sum. Both can lag or include unrelated work. Reconcile again after metering settles. Failed runs retain their reservations in `.private/ledger.jsonl`. Preserve the ledger across cycles. If a launch stops unexpectedly, check the worker and its lock before resuming.
 

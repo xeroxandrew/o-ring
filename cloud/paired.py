@@ -7,11 +7,15 @@ import re
 from cloud import adapt, episodes, pi05, policy, ten
 
 
-def _source(root, pins, key, summary):
+def _source(root, pins, key, summary, parent=None):
     if not re.fullmatch("art_[a-f0-9]{32}", key):
         raise ValueError("Unexpected training artifact")
     ten.validate(pins)
-    adapt.validate(summary, pins, summary["commit"])
+    if parent is None:
+        adapt.validate(summary, pins, summary["commit"])
+    else:
+        from cloud import approach
+        approach.validate(summary, pins, summary["commit"], parent)
     directory = root / "adapters" / key
     report = directory / "summary.json"
     path = directory / "expert.safetensors"
@@ -59,9 +63,9 @@ class _Client:
         return targets
 
 
-def models(root: Path, pins: dict, key: str, summary: dict, mark):
+def models(root: Path, pins: dict, key: str, summary: dict, mark, parent=None):
     mark("pair-provenance")
-    path = _source(root, pins, key, summary)
+    path = _source(root, pins, key, summary, parent)
     mark("pair-imports")
     pi05._select_kernels(True)
     import flax.nnx as nnx

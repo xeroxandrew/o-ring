@@ -38,12 +38,15 @@ STATION = (
 
 INFERENCE = ("pi05block", "pi05ring", "yamcheck", "pi05refined", "pi05repeat")
 POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE)
+TRAINING = ("lora", "approach")
+PAIRED = ("paired", "approachcheck")
+GPU = (*INFERENCE, *TRAINING, *PAIRED)
 PILOT = ("pilot", "holdout", "recovery", "stress")
 COLLECTION = ("collect", "control", "outward", "readback", *PILOT)
 
 
 def worker_cores(experiment):
-    if experiment in ("lora", "paired", "impact", "pi05refined", "pi05repeat", *COLLECTION):
+    if experiment in (*TRAINING, *PAIRED, "impact", "pi05refined", "pi05repeat", *COLLECTION):
         return 8
     if experiment in POLICY:
         return 4
@@ -53,7 +56,7 @@ def worker_cores(experiment):
 def worker_memory_gib(experiment):
     if experiment in COLLECTION:
         return 16
-    return 64 if experiment in ("lora", "paired", *INFERENCE) else 8
+    return 64 if experiment in GPU else 8
 
 
 def worker_timeout(experiment):
@@ -65,7 +68,7 @@ def worker_timeout(experiment):
         return 1500
     if experiment == "pi05repeat":
         return 940
-    if experiment in ("pi05refined", "paired"):
+    if experiment in ("pi05refined", "approach", *PAIRED):
         return 2400
     if experiment in POLICY:
         return 1500 if experiment in INFERENCE else 600
@@ -79,8 +82,10 @@ def _source_path(source):
     return path
 
 
-def make_adaptation_job(volume_name: str):
+def make_adaptation_job(volume_name: str, experiment: str = "lora"):
     """Use an existing private volume for the pilot episodes, YAM weights and adapter."""
+    if experiment not in TRAINING:
+        raise ValueError("Unknown adaptation experiment")
     import modal
     from cloud import episodes, pi05
 
@@ -96,21 +101,21 @@ def make_adaptation_job(volume_name: str):
         "from openpi.models import pi0, pi0_config, tokenizer; import optax, torch; "
         "assert torch.version.cuda is None'"
     )
-    for module in ("__init__", "adapt", "ten", "pi05", "corpus", "pilot", "collection", "episodes",
-                   "recorded", "policy", "scene", "station_report", "fixture"):
+    for module in ("__init__", "adapt", "approach", "paired", "ten", "pi05", "corpus", "pilot",
+                   "collection", "episodes", "recorded", "policy", "scene", "station_report", "fixture"):
         source = f"cloud/{module}.py"
         image = image.add_local_file(_source_path(source), f"/root/{source}")
 
-    app = modal.App("oring-lora", include_source=False)
+    app = modal.App("oring-" + experiment, include_source=False)
     volume = modal.Volume.from_name(volume_name, create_if_missing=False)
-    cores, memory = worker_cores("lora"), worker_memory_gib("lora") * 1024
+    cores, memory = worker_cores(experiment), worker_memory_gib(experiment) * 1024
 
     @app.function(
-        name="lora", image=image, volumes={"/artifacts": volume}, serialized=True, include_source=False,
+        name=experiment, image=image, volumes={"/artifacts": volume}, serialized=True, include_source=False,
         cpu=(cores, cores), memory=(memory, memory), gpu="A100-80GB", block_network=True,
-        max_containers=1, startup_timeout=120, timeout=worker_timeout("lora"), retries=0, scaledown_window=2,
+        max_containers=1, startup_timeout=120, timeout=worker_timeout(experiment), retries=0, scaledown_window=2,
     )
-    def adapt_job(key: str, commit: str, pins: dict, fixed_kernels=False, reload_from=None) -> dict:
+    def adapt_job(key: str, commit: str, source: dict, fixed_kernels=False, reload_from=None) -> dict:
         from pathlib import Path
         import re
         import traceback
@@ -125,20 +130,33 @@ def make_adaptation_job(volume_name: str):
 
         try:
             artifact = r"art_[0-9a-f]{32}"
-            if (fixed_kernels is not True or not pins or not isinstance(pins, dict)
-                    or not re.fullmatch(artifact, key) or not re.fullmatch(r"[0-9a-f]{40}", commit)
-                    or reload_from is not None and (reload_from == key or not re.fullmatch(artifact, reload_from))):
+            if (fixed_kernels is not True or not source or not isinstance(source, dict)
+                    or not re.fullmatch(artifact, key) or not re.fullmatch(r"[0-9a-f]{40}", commit)):
                 raise ValueError
-            mark("imports")
-            from cloud import adapt
-            summary = adapt.run(Path("/artifacts"), key, commit, pins, mark, reload_from)
+            if experiment == "approach":
+                from cloud import approach as adapter
+                if (source.keys() != {"pins", "key", "summary"} or not re.fullmatch(artifact, source["key"])
+                        or key == source["key"] or source["summary"]["updates"] != 1):
+                    raise ValueError
+                if reload_from is not None and (
+                        not isinstance(reload_from, dict) or reload_from.keys() != {"key", "summary"}
+                        or reload_from["summary"]["updates"] != adapter.UPDATES
+                        or not re.fullmatch(artifact, reload_from["key"]) or reload_from["key"] in (key, source["key"])):
+                    raise ValueError
+            else:
+                if reload_from is not None and (reload_from == key or not re.fullmatch(artifact, reload_from)):
+                    raise ValueError
+                mark("imports")
+                from cloud import adapt as adapter
+            summary = adapter.run(Path("/artifacts"), key, commit, source, mark, reload_from)
             mark("persistence")
             volume.commit()
             return {"summary": summary}
         except Exception as exc:
             # Dependency errors can include private paths or credentials.
             sites = [str(f.lineno) for f in traceback.extract_tb(exc.__traceback__)
-                     if Path(f.filename).name in ("adapt.py", "ten.py", "corpus.py", "pi05.py")]
+                     if Path(f.filename).name in ("approach.py", "paired.py", "adapt.py",
+                                                  "ten.py", "corpus.py", "pi05.py")]
             kind = type(exc).__name__
             if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,47}", kind):
                 kind = "Exception"
@@ -153,9 +171,9 @@ def make_job(volume_name: str, experiment: str):
     cores = worker_cores(experiment)
     memory = worker_memory_gib(experiment)*1024
     collection = experiment in COLLECTION
-    paired = experiment == "paired"
+    paired = experiment in PAIRED
     policy = paired or experiment in POLICY
-    gpu = paired or experiment in INFERENCE
+    gpu = experiment in GPU
     capture = experiment in DUAL_ARM
     deposit = experiment in DEPOSIT
     tray = experiment in TRAY or deposit
@@ -199,7 +217,7 @@ def make_job(volume_name: str, experiment: str):
     if paired:
         image = image.apt_install("fonts-dejavu-core").env({"HF_HUB_OFFLINE": "1"})
         extra = tuple(f"cloud/{name}.py" for name in
-                      ("validation", "validation_video", "paired", "adapt", "ten", "pilot", "corpus",
+                      ("validation", "validation_video", "paired", "adapt", "approach", "ten", "pilot", "corpus",
                        "collection", "episodes"))
     if collection:
         if experiment in ("collect", "readback", *PILOT):
@@ -261,9 +279,15 @@ def make_job(volume_name: str, experiment: str):
             if collection and (fixed_kernels is not True or tool != "hook" or plate not in ("A", "B")
                                or (experiment in ("control", "outward")) != bool(replay)):
                 raise ValueError
-            if paired and (fixed_kernels is not True or not replay or plate not in ("A", "B") or tool != "hook"):
+            if paired and (fixed_kernels is not True or not replay or plate not in ("A", "B") or tool != "hook"
+                           or (experiment == "approachcheck") != ("parent" in replay)):
                 raise ValueError
-            if fixed_kernels and experiment not in ("pi05ring", "pi05refined", "paired", *COLLECTION):
+            if experiment == "approachcheck":
+                from cloud.approach import UPDATES
+                if (replay["controller"] != "primed" or replay["parent"]["updates"] != 1
+                        or replay["summary"]["updates"] != UPDATES):
+                    raise ValueError
+            if fixed_kernels and experiment not in ("pi05ring", "pi05refined", *PAIRED, *COLLECTION):
                 raise ValueError
             if extraction and (plate not in ("A", "B") or tool not in ("hook", "probe")
                                or ((blades or experiment in ("flank", "seat", "clasp")) and tool != "hook")
@@ -504,6 +528,9 @@ def make_job(volume_name: str, experiment: str):
                 # Invalid simulations exit nonzero before reaching this point.
                 if summary["mujoco_version"] != version:
                     raise ValueError
+                if paired and (summary["experiment"] != experiment
+                               or summary["protocol"]["controller"] != replay["controller"]):
+                    raise ValueError
                 if extraction and (summary["experiment"] != experiment or type(summary["passed"]) is not bool):
                     raise ValueError
                 if experiment == "reference" and summary["passed"] is not True:
@@ -597,8 +624,9 @@ def make_job(volume_name: str, experiment: str):
             if collection or paired:
                 import traceback
                 sites = [str(f.lineno) for f in traceback.extract_tb(exc.__traceback__)
-                         if Path(f.filename).name in ("validation.py", "validation_video.py", "paired.py", "adapt.py",
-                                                      "collection.py", "episodes.py", "control.py", "outward.py",
+                         if Path(f.filename).name in ("validation.py", "validation_video.py", "paired.py",
+                                                      "adapt.py", "approach.py", "collection.py",
+                                                      "episodes.py", "control.py", "outward.py",
                                                       "pilot.py", "corpus.py", "teleop.py", "lerobot_dataset.py")]
                 detail += " lines " + " ".join(sites)
             return {"failure": stage, "detail": detail}

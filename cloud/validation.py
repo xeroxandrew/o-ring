@@ -111,7 +111,8 @@ def evaluate(build, run, plate, source, execute, mark):
     flag = {"hold": "--validation", "primed": "--validation-primed"}[controller]
     mark("validation-starts")
     starts = _starts(root, plate, source["pins"])
-    models = paired.models(root, source["pins"], source["key"], source["summary"], mark)
+    parent = source.get("parent")
+    models = paired.models(root, source["pins"], source["key"], source["summary"], mark, parent)
     mark("validation-scene")
     fixture, scene = build/"ring.xml", build/"station.xml"
     execute(build/"oring_fixture", plate, "96", "0.00000625", fixture)
@@ -171,14 +172,15 @@ def evaluate(build, run, plate, source, execute, mark):
     mark("validation-matching")
     pairs = [compare(results[i], results[i+1], states[i], states[i+1]) for i in (0, 2)]
     mark("validation-video")
-    count = validation_video.compose(build, plate, results, controller)
+    count = validation_video.compose(build, plate, results, controller, continued=parent is not None)
     protocol = dict(compiler_flag=pi05.FIXED_KERNELS, weights=pi05.REVISION, openpi=pi05.OPENPI,
                     adapter=source["summary"]["adapter"], split=source["summary"]["protocol"]["split"],
                     cameras=collection.CAMERAS, prompt=policy.PROMPTS["ring"], fps=30, denoising_steps=10,
                     chunk=16, window=WINDOW, controller=controller, horizon=141, first_ratio=16,
                     camera_stop_m=.001, nodes=96)
     collection._dump(run/"summary.json", dict(
-        plate=plate, tool="hook", experiment="paired", protocol=protocol, pairs=pairs, results=results,
+        plate=plate, tool="hook", experiment="approachcheck" if parent else "paired",
+        protocol=protocol, pairs=pairs, results=results,
         frames=sum(map(len, states)), video_frames=count, steps=sum(int(r["steps"]) for r in results),
         duration_s=sum(r["elapsed_s"] for r in results), timestep_s=6.25e-6, replay_identical=True,
         mujoco_version=results[0]["scene"]["mujoco_version"], passed=all(r["success"] for r in results)))
@@ -187,6 +189,8 @@ def evaluate(build, run, plate, source, execute, mark):
 def render_report(run, tag):
     data = json.loads((run/"summary.json").read_text())
     title = f'Validation on plate {data["plate"]} with the {data["protocol"]["controller"]} controller'
+    if data["experiment"] == "approachcheck":
+        title += " after 48 additional updates"
     columns = "mode label outcome elapsed_s engaged captured cleared deposited hits peak_n limited slewed".split()
     table = "<tr>"+"".join(f"<th>{k}</th>" for k in columns)+"</tr>"
     for r in data["results"]:
