@@ -225,6 +225,9 @@ class Extraction : public Sequence {
 
   std::array<double,2> margins() const { return {left.margin.value,right.margin.value}; }
 
+  const Margin& left_margin() const { return left.margin; }
+  const extraction::Deflection& left_bend() const { return left.deflection; }
+
   void write_margins(std::ostream& out) const {
     out<<"side,tip_m,shaft_m,allowance_m,margin_m,time_s\n"<<std::setprecision(17);
     left.margin.write(out,"left");

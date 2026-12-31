@@ -65,7 +65,7 @@ def estimate(cfg, experiment=None):
         experiment = "approach"
     if experiment is None and cfg.get("phase") == "handoffcontact":
         experiment = "handoffseed"
-    if experiment is None and cfg.get("phase") in (*DIAGNOSTICS, "handoffimpulse"):
+    if experiment is None and cfg.get("phase") in (*DIAGNOSTICS, *HANDOFF_SWEEPS):
         experiment = cfg["phase"]
     # A phase-wide estimate covers the widest sweep. Each reservation uses
     # the actual experiment's worker limits.
@@ -84,6 +84,41 @@ def estimate(cfg, experiment=None):
     # Reserve separately for image builds, transfers, storage and platform restarts.
     overhead = amount(cfg["gpu_overhead" if gpu else "overhead_reserve"])
     return rate * (timeout * 2 // 5), rate * (timeout + 120 + 2) + overhead
+
+
+def outstanding(rows, phase):
+    """Only settle unused headroom from a completed, previously approved phase."""
+    total = Decimal(0)
+    groups, complete, failed, settled = {}, set(), set(), set()
+    for row in rows:
+        event = row["event"]
+        if event == "reserve":
+            name = row.get("phase", "reference")
+            if name in settled:
+                raise Blocked("Reopened settled phase.")
+            groups.setdefault(name, []).append(row)
+            total += amount(row["amount"])
+        elif event in ("complete", "failed") and "artifact_id" in row:
+            (complete if event == "complete" else failed).add(row["artifact_id"])
+        elif event == "settle":
+            name = row["phase"]
+            runs = groups.get(name, [])
+            ids = [r["artifact_id"] for r in runs]
+            release = amount(row["release"])
+            if (name == phase or name in settled or not ids or ids != row["completed"]
+                    or len(set(ids)) != len(ids) or not set(ids) <= complete - failed
+                    or row["approved"] is not True or not release):
+                raise Blocked("Invalid reservation settlement.")
+            # Count even unrelated usage since the first reservation against
+            # this group. Never credit a failed or still running worker.
+            gross = amount(row["workspace_metered"])
+            start = amount(runs[0]["workspace_metered"])
+            if (gross < max(amount(r["workspace_metered"]) for r in runs)
+                    or release + gross - start > sum(amount(r["amount"]) for r in runs)):
+                raise Blocked("Settlement exceeds unused reservations.")
+            total -= release
+            settled.add(name)
+    return total
 
 
 def check(cfg, rows, metered, billed, experiment=None):
@@ -119,7 +154,7 @@ def check(cfg, rows, metered, billed, experiment=None):
             raise Blocked("Phase run limit reached for this worker type.")
     if len(runs) >= cfg["max_runs"]:
         raise Blocked("Phase run limit reached.")
-    if sum(amount(row["amount"]) for row in lifetime) + reserve > amount(cfg["lifetime_limit"]):
+    if outstanding(rows, phase) + reserve > amount(cfg["lifetime_limit"]):
         raise Blocked("Lifetime reservation limit reached.")
     reserved = sum(amount(row["amount"]) for row in runs)
     limit = min(amount(cfg[k]) for k in ("allocation", "lifetime_limit", "verified_credit"))
@@ -380,12 +415,15 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
     elif sweep:
         if not re.fullmatch(r"hook-ab-[0-9a-f]{12}", replay_from or ""):
             raise Blocked("Expected the combined handoff seed recording.")
-        if experiment == "handoffimpulse":
-            from cloud.handoff_impulse import GRIDS, SEED
-            if replay_from != SEED:
-                raise Blocked("Expected the original handoff seed for impulse checks.")
-        else:
+        if experiment == "handoffcontact":
             from cloud.handoff_contact import GRIDS
+        else:
+            if experiment == "handoffguards":
+                from cloud.handoff_guards import GRIDS, SEED
+            else:
+                from cloud.handoff_impulse import GRIDS, SEED
+            if replay_from != SEED:
+                raise Blocked("Expected the original handoff seed.")
         if grid not in GRIDS:
             raise Blocked("Expected a handoff contact grid.")
     elif plate not in ("A", "B"):
@@ -485,9 +523,14 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
         elif experiment == "paired":
             replay = dict(_validation_source(rows), controller="primed" if primed else "hold")
         elif sweep:
-            from cloud.handoff_contact import sweep_source
             try:
-                replay = dict(sweep_source(replay_from, lookup, volume_name()), grid=grid)
+                if experiment == "handoffguards":
+                    from cloud import handoff_guards
+                    replay = handoff_guards.source(replay_from, lookup, volume_name(), _validation_source(rows)["pins"])
+                else:
+                    from cloud.handoff_contact import sweep_source
+                    replay = sweep_source(replay_from, lookup, volume_name())
+                replay = dict(replay, grid=grid)
             except (IndexError, KeyError, OSError, TypeError, ValueError):
                 raise Blocked("Unable to verify the handoff seed.") from None
         elif experiment in (*DIAGNOSTICS, "handoffseed"):
@@ -636,7 +679,7 @@ def main():
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")
     run.add_argument("--replay-from", metavar="ID", help="Source recording or comma-separated A,B handoff recordings")
-    run.add_argument("--grid", help="Named grid for handoffcontact or handoffimpulse.")
+    run.add_argument("--grid", help="Named grid for a handoff sweep.")
     run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning.")
     run.add_argument("--reload", action="store_true", help="Recheck the private LoRA adapter without training.")
     run.add_argument("--primed", action="store_true", help="Run both policies with the demonstration tracker.")

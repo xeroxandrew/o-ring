@@ -212,27 +212,33 @@ def compare(items):
     return comparisons
 
 
-def _trial(build, scene, case, level, raw, checks, *, floor=None):
+def _trial(build, scene, case, level, raw, checks, *, floor=None, guards=None):
     p, mode, label = case
     nodes, factor, phase = level
     key = _key(*case)
     name = f"{key}-{nodes}-{factor}-{phase}"
     if floor is not None:
         name += f"-floor{floor}"
+    if guards:
+        name += f"-{guards[0]}"
     seed, = [c["seed"] for c, _ in validation.cases(p)[::2] if c["mode"] == mode]
     out = build/name
     out.mkdir()
     flag = "--impulse" if floor is not None else "--contact-grid"
+    if guards:
+        flag = "--handoff-guards"
     cmd = [build/"oring_policy", scene, out, p, flag, mode, str(seed), str(nodes), str(factor), phase]
     if floor is not None:
         cmd.append(str(floor))
+    if guards:
+        cmd.extend([guards[0], str(guards[1])])
     if checks:
         cmd.append("001")
     subprocess.run(cmd, input=raw, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     tape = (out/"targets.bin").read_bytes()
     if checks:
         preview.check_chunk("001", tape, raw[:len(tape)], raw[len(tape):])
-    elif tape != raw:
+    elif not guards and tape != raw:
         raise ValueError("C++ replay changed the recorded targets")
     result, = csv.reader((out/"result.csv").read_text().splitlines())
     item = policy.check(result, [None], "refined", 4, after_first=factor)

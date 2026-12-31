@@ -9,6 +9,7 @@
 #include "collection.h"
 #include "contact_grid.h"
 #include "floor_response.h"
+#include "handoff_guards.h"
 #include "impulse.h"
 #include "paths.h"
 #include "preview.h"
@@ -336,7 +337,7 @@ struct Result {
   int blend_start;
   std::string slides,extrema,paths,slide_stop;
   std::pair<std::string,std::string> contacts;
-  std::string impulse;
+  std::string impulse,guards;
   bool operator==(const Result&) const = default;
 };
 
@@ -361,7 +362,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
            const std::string& controller="hold",const std::string& model_label="",
            std::ostream* diagnostics=nullptr,
            std::ostream* margins=nullptr,SlideMode slide_mode=SlideMode::off,PathPlan paths={},
-           const PreviewPlan& isolation={},bool grid=false,bool integrate=false) {
+           const PreviewPlan& isolation={},bool grid=false,bool integrate=false,int matched_step=0) {
   const bool replay=task=="replay";
   const bool handoff=grid || isolation.frames==PreviewPlan::handoff_frames;
   const bool mixed=slide_mode==SlideMode::mixed;
@@ -389,6 +390,8 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   if(impact) hit.emplace(m,factor);
   std::optional<ContactGrid> contacts;
   if(grid) contacts.emplace(m);
+  std::optional<GuardTrace> guards;
+  if(matched_step) guards.emplace(m,matched_step);
   std::optional<ImpulseTrace> impulses;
   if(integrate) {
     // Cutoffs are common original camera-grid ticks, strictly before
@@ -542,6 +545,10 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
         contacts->sample(d,*seal,step+1,clock.time(step),(step-begin)%period==0 || step+1==last);
       }
       if(impulses) impulses->sample(d,*seal,step+1,clock.time(step));
+      if(guards) {
+        const int period=frame==0?256:16*factor;
+        guards->sample(d,*seal,drive,step+1,clock.time(step),(step-begin)%period==0 || step+1==last);
+      }
       if(paths.enabled && (paths.record(frame,step,begin,last,!stop.empty(),clock.subdivisions) ||
                            isolation.record(step+1))) {
         path<<step+1<<','<<clock.time(step);
@@ -617,7 +624,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
           slides?slides->trace():"",slides?slides->extrema(d,seal->stopped_slide):"",path.str(),
           (grid || isolation.enabled())?preview_stop(m,d,seal->stopped_slide):"",
           contacts?contacts->finish():std::pair<std::string,std::string>{},
-          impulses?impulses->finish():""};
+          impulses?impulses->finish():"",guards?guards->finish():""};
 }
 
 void save(const fs::path& dir,const Result& sample) {
@@ -645,6 +652,10 @@ void save(const fs::path& dir,const Result& sample) {
   if(!sample.impulse.empty()) {
     std::ofstream impulse(dir/"impulse.json");
     if(!(impulse<<sample.impulse)) throw std::runtime_error("Impulse output");
+  }
+  if(!sample.guards.empty()) {
+    std::ofstream guards(dir/"guards.csv");
+    if(!(guards<<sample.guards)) throw std::runtime_error("Guard output");
   }
 }
 
@@ -687,6 +698,8 @@ int main(int argc,char** argv) try {
   if(argc==2 && std::string_view(argv[1])=="--test") {
     test_clock();
     test_contact_grid();
+    test_guard_targets();
+    test_guard_trace();
     test_impulse();
     test_floor_response();
     test_contact_targets();
@@ -698,7 +711,8 @@ int main(int argc,char** argv) try {
   }
   const bool outward=(argc==8 || argc==9) && std::string_view(argv[4])=="--outward";
   const bool impulses=argc==11 && std::string_view(argv[4])=="--impulse";
-  const bool grid=impulses || ((argc==10 || argc==11) && std::string_view(argv[4])=="--contact-grid");
+  const bool guards=argc==12 && std::string_view(argv[4])=="--handoff-guards";
+  const bool grid=guards || impulses || ((argc==10 || argc==11) && std::string_view(argv[4])=="--contact-grid");
   const bool replay=argc>=7 && argc<=9 && std::string_view(argv[4])=="--replay";
   const bool script=argc==13 && std::string_view(argv[8])=="--paths-script";
   const bool isolate=(argc==11 || argc==12) && std::string_view(argv[8])=="--preview";
@@ -732,10 +746,18 @@ int main(int argc,char** argv) try {
       if(std::string_view(argv[10])=="progressive") progressive_floor(m,6.25e-6/factor);
       else configure_floor(m,choice(argv[10],{300,75,26,13}),6.25e-6/factor);
     }
-    std::vector<Chunk> tape{contact_targets(std::cin,!impulses && argc==11)};
+    int matched=0;
+    if(guards) {
+      matched=std::stoi(argv[11]);
+      if(factor<8 || seed==2008 || std::to_string(matched)!=argv[11] ||
+         matched<1 || matched>Clock::handoff(6.25e-6/factor,factor).boundary(4))
+        throw std::runtime_error("Invalid guard reference");
+      progressive_floor(m,6.25e-6/factor);
+    }
+    std::vector<Chunk> tape{guards?guard_targets(std::cin,argv[10]):contact_targets(std::cin,!impulses && argc==11)};
     auto execute=[&] {
       return run(m,d.get(),nullptr,{},plate,"refined",4,seed,tape,nodes,factor,phase=="half",
-                 false,placement,"primed","",nullptr,nullptr,SlideMode::off,{},{},true,impulses);
+                 false,placement,"primed","",nullptr,nullptr,SlideMode::off,{},{},true,impulses,matched);
     };
     const auto sample=execute();
     m->opt.timestep=6.25e-6;

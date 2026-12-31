@@ -185,7 +185,7 @@ class ArtifactTests(unittest.TestCase):
     def test_handoff_contact_recordings_require_both_plates(self):
         from cloud import launch
 
-        for experiment in ("handoffseed", "handoffcontact", "handoffimpulse"):
+        for experiment in ("handoffseed", "handoffcontact", "handoffimpulse", "handoffguards"):
             key = artifacts.new_id()
             run = self.root / key
             run.mkdir()

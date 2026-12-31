@@ -242,20 +242,20 @@ class LaunchTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(launch.Blocked):
                 launch.check(cfg, rows, 0, 0, name)
 
-    def test_handoff_impulse_uses_separate_cpu_reservations(self):
-        name = "handoffimpulse"
-        cfg = dict(self.cfg, phase=name, per_run_reserve=90000, max_runs=1, allocation=200000,
-                   lifetime_limit=800000, verified_credit=800000, workspace_limit=800000)
-        self.assertEqual(launch.estimate(cfg), (24*1440, 24*3722+50))
-        row = dict(event="reserve", phase="handoffcontact", experiment="handoffcontact", amount=90000)
-        self.assertEqual(launch.check(cfg, [row], 0, 0, name), 90000)
-        with self.assertRaisesRegex(launch.Blocked, "Phase run limit"):
-            launch.check(cfg, [dict(row, phase=name, experiment=name), {"event": "failed"}], 0, 0, name)
-        for other in ("handoffseed", "handoffcontact", "armhandoff", "lora", "pi05ring"):
-            with self.subTest(other=other), self.assertRaises(launch.Blocked):
-                launch.check(cfg, [], 0, 0, other)
-            with self.subTest(other=other), self.assertRaises(launch.Blocked):
-                launch.check(dict(cfg, phase=launch.PHASE[other]), [], 0, 0, name)
+    def test_handoff_sweeps_use_separate_cpu_reservations(self):
+        for name, prior in (("handoffimpulse", "handoffcontact"), ("handoffguards", "handoffimpulse")):
+            cfg = dict(self.cfg, phase=name, per_run_reserve=90000, max_runs=1, allocation=200000,
+                       lifetime_limit=800000, verified_credit=800000, workspace_limit=800000)
+            self.assertEqual(launch.estimate(cfg), (24*1440, 24*3722+50))
+            row = dict(event="reserve", phase=prior, experiment=prior, amount=90000)
+            self.assertEqual(launch.check(cfg, [row], 0, 0, name), 90000)
+            with self.assertRaisesRegex(launch.Blocked, "Phase run limit"):
+                launch.check(cfg, [dict(row, phase=name, experiment=name), {"event": "failed"}], 0, 0, name)
+            for other in ("handoffseed", prior, "armhandoff", "lora", "pi05ring"):
+                with self.subTest(name=name, other=other), self.assertRaises(launch.Blocked):
+                    launch.check(cfg, [], 0, 0, other)
+                with self.subTest(name=name, other=other), self.assertRaises(launch.Blocked):
+                    launch.check(dict(cfg, phase=launch.PHASE[other]), [], 0, 0, name)
 
     def test_impulse_sweeps_pin_the_contact_seed(self):
         name = "handoffimpulse"
@@ -276,6 +276,36 @@ class LaunchTests(unittest.TestCase):
                 with self.subTest(grid=grid), self.assertRaises(StopIteration):
                     launch.launch(dict(phase=name), name, **dict(opts, grid=grid))
                 source.assert_called_once_with(seed, launch.lookup, "example")
+                source.reset_mock()
+
+    def test_guard_sweeps_pin_the_contact_seed_and_references_before_reserving(self):
+        from cloud.handoff_guards import GRIDS
+        name = "handoffguards"
+        seed = "hook-ab-b4cc95342606"
+        pins = {"sources": ["example"]}
+        opts = dict(plate="AB", tool="hook", video_draft="station-example", replay_from=seed,
+                    fixed_kernels=True, primed=True, grid="isolate")
+        with (tempfile.TemporaryDirectory() as folder, patch.object(launch, "PRIVATE", Path(folder)),
+              patch.object(launch, "LEDGER", Path(folder)/"ledger"), patch.object(launch, "draft_id"),
+              patch.object(launch, "current_source"), patch.object(launch, "volume_name", return_value="example"),
+              patch.object(launch, "_validation_source", return_value=dict(pins=pins)) as validation,
+              patch("cloud.handoff_guards.source", return_value=dict(controller="primed", recording=seed)) as source,
+              patch.object(launch, "usage", side_effect=StopIteration) as usage):
+            for change in (dict(plate="B"), dict(tool="probe"), dict(fixed_kernels=False), dict(primed=False),
+                           dict(replay_from="hook-ab-"+"a"*12), dict(grid=None), dict(grid="floor")):
+                with self.subTest(change=change), self.assertRaises(launch.Blocked):
+                    launch.launch(dict(phase=name), name, **dict(opts, **change))
+            validation.assert_not_called()
+            source.assert_not_called()
+            source.side_effect = ValueError
+            with self.assertRaises(launch.Blocked):
+                launch.launch(dict(phase=name), name, **opts)
+            usage.assert_not_called()
+            source.reset_mock(side_effect=True)
+            for grid in GRIDS:
+                with self.subTest(grid=grid), self.assertRaises(StopIteration):
+                    launch.launch(dict(phase=name), name, **dict(opts, grid=grid))
+                source.assert_called_once_with(seed, launch.lookup, "example", pins)
                 source.reset_mock()
 
     def test_handoff_contact_verifies_sources_before_reserving(self):
@@ -317,7 +347,7 @@ class LaunchTests(unittest.TestCase):
         from cloud.worker import make_job
         jobs = {}
         for name, memory, timeout in (("handoffseed", 65536, 2400), ("handoffcontact", 16384, 3600),
-                                      ("handoffimpulse", 16384, 3600)):
+                                      ("handoffimpulse", 16384, 3600), ("handoffguards", 16384, 3600)):
             sdk = self.mock_modal()
             with patch.dict("sys.modules", {"modal": sdk}):
                 app, jobs[name] = make_job("example", name)
@@ -330,8 +360,11 @@ class LaunchTests(unittest.TestCase):
             sources = {call.args[1] for call in image.add_local_file.call_args_list}
             for path in ("src/simulation/contact_grid.h", "cloud/handoff_contact.py", "cloud/handoff_contact_video.py"):
                 self.assertIn("/root/"+path, sources)
-            if name == "handoffimpulse":
+            if name in ("handoffimpulse", "handoffguards"):
                 for path in ("src/simulation/floor_response.h", "src/simulation/impulse.h", "cloud/handoff_impulse.py"):
+                    self.assertIn("/root/"+path, sources)
+            if name == "handoffguards":
+                for path in ("src/simulation/handoff_guards.h", "cloud/handoff_guards.py", "cloud/handoff_guards_video.py"):
                     self.assertIn("/root/"+path, sources)
             if name == "handoffseed":
                 self.assertEqual(limits["gpu"], "A100-80GB")
@@ -340,17 +373,18 @@ class LaunchTests(unittest.TestCase):
                 image.pip_install.assert_called_once_with("pillow==11.2.1")
         seed = "hook-ab-b4cc95342606"
         for name, module, grid in (("handoffcontact", "cloud.handoff_contact", "time"),
-                                   ("handoffimpulse", "cloud.handoff_impulse", "floor")):
+                                   ("handoffimpulse", "cloud.handoff_impulse", "floor"),
+                                   ("handoffguards", "cloud.handoff_guards", "isolate")):
             job = jobs[name]
             replay = dict(controller="primed", grid=grid, recording=seed, inputs={}, initial={})
             opts = dict(plate="AB", tool="hook", fixed_kernels=True, video_draft="station-example", replay=replay)
             execute.reset_mock()
             execute.side_effect = AssertionError
-            for change in (dict(plate="A"), dict(fixed_kernels=False), dict(video_draft=None),
+            for change in (dict(plate="A"), dict(tool="probe"), dict(fixed_kernels=False), dict(video_draft=None),
                            dict(replay=dict(replay, grid="other")), dict(replay=dict(replay, controller="hold"))):
                 result = job("art_"+"1"*32, "a"*40, **dict(opts, **change))
                 self.assertEqual(result["failure"], "inputs")
-            if name == "handoffimpulse":
+            if name in ("handoffimpulse", "handoffguards"):
                 wrong = dict(opts, replay=dict(replay, recording="hook-ab-"+"a"*12))
                 self.assertEqual(job("art_"+"1"*32, "a"*40, **wrong)["failure"], "inputs")
             execute.assert_not_called()

@@ -1,5 +1,66 @@
 # Results
 
+## Handoff guards
+
+**Bounding motion on both arms brought all 24 replays to the first replan at 133.33125 ms.** None engaged the ring. The check ends before the next prediction. It covers three validation starts across eight grids each.
+
+The [C++ controller](src/simulation/handoff_guards.h) keeps the original two scripted arm targets and both predicted clip channels. It continues each arm’s initial change in joint angles and limits the model’s correction to half the length of that change. Each arm has its own limit. The [progressive floor](#handoff-impulse-and-floor-response), 5 µm overlap guard and slide limits stay fixed.
+
+| Start | Reached replan | Minimum clearance across both tools (µm) | Peak left inner slide position (µm) | Maximum overlap (µm) |
+|---|---:|---:|---:|---:|
+| A1 | 8/8 | 266.220 | 113.450 | 0.778 |
+| A2 | 8/8 | 205.922 | 6.773 | 1.229 |
+| B1 | 8/8 | 277.286 | 15.901 | 0.310 |
+
+### Which commands triggered the stops
+
+At 192 aligned nodes and 0.390625 µs, the original handoff reproduced all three [progressive floor](#handoff-impulse-and-floor-response) outcomes and state hashes. A1 and A2 use the 49-update adapter. B1 uses the one-update adapter. Each substitution changes the selected channels before interpolation.
+
+| Start | Original handoff | Scripted clips only | Scripted arms only | Full script |
+|---|---|---|---|---|
+| A1 | Left inner limit at 88.3715 ms | Same limit at 88.1012 ms | Replan | Replan |
+| A2 | Replan | Replan | Replan | Replan |
+| B1 | Left clearance at 47.5930 ms | Same guard at 43.0980 ms | Replan | Replan |
+
+**A1, solve 226,231.** The left inner slide moved from 409.996 to 410.020 µm across the 410 µm limit. The opening command was only 0.2994% of full stroke. With both arms following the script and the same clip command, heel load and slide speed fell sharply at that solve.
+
+| A1 at 88.3715 ms | Slide (µm) | Speed (mm/s) | Heel load (mN) | Inner blade bend (µm) |
+|---|---:|---:|---:|---:|
+| Handoff | 410.020 | +61.08 | 122.91 | 19.33 |
+| Scripted arms | 74.980 | +1.95 | 7.66 | 2.77 |
+| Full script | 279.993 | <0.001 | 0 | <0.001 |
+
+**B1, solve 121,838.** The swept tip minimum was 301.401 µm. The shaft minimum was 1.175 µm. Subtracting the 1.195 µm allowance for peak blade bend exhausted the margin by 0.0195 µm. The scripted arms left 292.006 µm at that solve and the full script left 62.548 µm. The simulator recorded no rigid strike. The shaft bound covers all tracked parts other than the terminal sphere.
+
+The clips-only controls stopped before either original guard. At their last shared samples, scripted clips increased A1 slide travel from 391.68 to 408.51 µm (solve 225,457) and cut B1’s left clearance from 217.17 to 2.54 µm (solve 110,161).
+
+### Why limit both arms
+
+Halving the left arm displacement delayed the A1 slide stop to 96.921 ms. At 1/4, 1/8 and 1/16, clearance ran out instead. None of those gains cleared B1. Scripting only the left arm kept 290.028 µm of left clearance on B1, but the **right** margin reached zero at 62.639 ms.
+
+We compared two ways to limit both arms. The step limit caps the distance each arm can move toward the prediction. The tangent limit caps how far the prediction can steer the arm away from its incoming motion. Both reached the first replan on all three starts.
+
+We chose the tangent limit because it brought the left pads closer to the script on all three starts. The table compares pad midpoints at the start of the last solve on 192 aligned nodes. These are the same starts used to choose the rule.
+
+| Distance to script (mm) | A1 | A2 | B1 |
+|---|---:|---:|---:|
+| Step limit | 0.447 | 0.849 | 0.628 |
+| Tangent limit | 0.210 | 0.383 | 0.292 |
+
+### Replays
+
+| Recording | Build | Trials |
+|---|---|---:|
+| [Arm and clip swaps](https://github.com/xeroxandrew/o-ring/releases/download/station-handoff-guards/hook-ab-96273fd0432e.mp4) | [4d9d8a4](https://github.com/xeroxandrew/o-ring/commit/4d9d8a467928218a9180b1dd9ca366f585e5f9dd) | 12 |
+| [Left arm only](https://github.com/xeroxandrew/o-ring/releases/download/station-handoff-guards/hook-ab-b34b196e6c20.mp4) | [84841ce](https://github.com/xeroxandrew/o-ring/commit/84841ce4bf4d5f7b55986f9ef936313a179c68c1) | 15 |
+| [Two arm limits](https://github.com/xeroxandrew/o-ring/releases/download/station-handoff-guards/hook-ab-fecbfcd87dea.mp4) | [fa6b799](https://github.com/xeroxandrew/o-ring/commit/fa6b799e4904b2b8165f8ba623797626ffa2a718) | 6 |
+| [192 nodes](https://github.com/xeroxandrew/o-ring/releases/download/station-handoff-guards/hook-ab-940234460b43.mp4) | [f3904a3](https://github.com/xeroxandrew/o-ring/commit/f3904a347f130c49f730e938b83b8b37a693be79) | 12 |
+| [96 and 144 nodes](https://github.com/xeroxandrew/o-ring/releases/download/station-handoff-guards/hook-ab-e46a8ba37185.mp4) | [a9cfe2b](https://github.com/xeroxandrew/o-ring/commit/a9cfe2b52a015d996d92832d6198a6f614d73ac5) | 12 |
+
+All 57 trials replayed exactly, with 16,718,011 solves before repeats. Each worker passed 19 native tests. In the two refinement runs, the limiter saw only the recorded handoff. The three shared runs reproduced the earlier target and state hashes. Peak loads still depend on the mesh and timestep. Test the next prediction with fresh observations before further training.
+
+[Protocol and commands](docs/cloud.md#handoff-guards) · [Issue #50](https://github.com/xeroxandrew/o-ring/issues/50)
+
 ## Handoff impulse and floor response
 
 **The A1 ring stays below the 5 µm overlap limit on all eight grids. The left inner slide reaches its upper stop next.** The 24 corrected replays use the [same three predictions](#handoff-contact-refinement) and the same floor response on both plates. Each start has two alignments on 96, 144 and 192 nodes at 0.390625 µs, plus both alignments on 192 nodes at 0.78125 µs.
@@ -30,7 +91,7 @@ On A1, the aligned fine run measured 105.35 µN·s downward from the heel includ
 
 On B1 the aligned fine run peaked at 18.27 mN on edges 95 and 96. When edge 96 unloaded at 44.92422 ms the force fell by 9.70 mN in one solve. With the mesh shifted by half an edge, the peak was 9.71 mN while impulse changed by 1.26%. At the largest drops on aligned A1 and A2, edge 92 under the heel and edge 95 under the terminal respectively lost load. Jumps also occur with the same loaded edges. A switch alone does not explain every spike.
 
-Halving the timestep at 192 nodes changed pad impulse by less than 1% on each alignment. **A1 impulse still depends on mesh resolution.** At the finer step the shifted mesh gives 132.22, 103.45 and 92.93 µN·s at 96, 144 and 192 nodes. Keep forces and impulses out of the training targets. The slide and clearance stops remain unresolved. These replays end before a new prediction.
+Halving the timestep at 192 nodes changed pad impulse by less than 1% on each alignment. **A1 impulse still depends on mesh resolution.** At the finer step the shifted mesh gives 132.22, 103.45 and 92.93 µN·s at 96, 144 and 192 nodes. Keep forces and impulses out of the training targets. The [arm correction](#handoff-guards) addresses the two remaining stops. These replays end before a new prediction.
 
 | Recording | Build | Trials |
 |---|---|---:|

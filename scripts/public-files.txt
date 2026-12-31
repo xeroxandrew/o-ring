@@ -36,6 +36,8 @@ cloud/gate.py
 cloud/handoff.py
 cloud/handoff_contact.py
 cloud/handoff_contact_video.py
+cloud/handoff_guards.py
+cloud/handoff_guards_video.py
 cloud/handoff_impulse.py
 cloud/handoff_video.py
 cloud/launch.py
@@ -103,6 +105,7 @@ src/simulation/contact.cpp
 src/simulation/contact_grid.h
 src/simulation/extraction.cpp
 src/simulation/floor_response.h
+src/simulation/handoff_guards.h
 src/simulation/impulse.h
 src/simulation/paths.h
 src/simulation/policy.cpp
@@ -130,6 +133,8 @@ tests/test_gate.py
 tests/test_handoff.py
 tests/test_handoff_contact.py
 tests/test_handoff_contact_video.py
+tests/test_handoff_guards.py
+tests/test_handoff_guards_video.py
 tests/test_handoff_impulse.py
 tests/test_handoff_video.py
 tests/test_launch.py
