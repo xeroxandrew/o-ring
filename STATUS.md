@@ -1,5 +1,32 @@
 # Results
 
+## Clip slide isolation
+
+**Arm commands determined whether A1 hit the slide limit. On B, changing the right clip command changed which guard stopped the approach.** All eight combinations stopped early on B1.
+
+We [swapped commands in C++](src/simulation/slides.h) between the one-step and 49-update adapters. Read the three digits as arms, left clip and right clip. Each `0` selects the one-step adapter and each `1` selects the continued adapter. Each swap includes all 16 predicted targets so the tracker sees the matching preview.
+
+| Sources | A1 | A2 | B1 | B2 |
+|---|---|---|---|---|
+| `000` | Replan | Replan | Clearance 18.617 | Replan |
+| `001` | Replan | Replan | Rim 17.610 | Clearance 14.929 |
+| `010` | Replan | Replan | Clearance 14.834 | Replan |
+| `011` | Replan | Replan | Clearance 14.834 | Clearance 14.929 |
+| `100` | Slide 31.457 | Replan | Clearance 16.240 | Clearance 17.800 |
+| `101` | Slide 31.457 | Replan | Rim 12.644 | Rim 10.389 |
+| `110` | Slide 31.502 | Replan | Clearance 16.240 | Clearance 17.800 |
+| `111` | Slide 31.502 | Replan | Rim 12.644 | Rim 10.389 |
+
+Times are milliseconds from reset. Replan means the trial reached 133.331 ms and stopped before the next inference call. Slide means the left outer slide reached its upper bound. Rim means the right outer blade hit the rim. Clearance means the measured plate gap reached zero or below. Only the first stop is observable.
+
+- **A1.** With continued arm commands, all four combinations stopped at the 410 µm bound. With one-step arm commands, the left outer slide stayed below 39 µm. In `111` the outer slide reached 410.00 µm while the inner slide was at 7.38 µm. Both received the same opening reference, which stayed below 1.86% of full travel. The left tip carried load while the heel remained unloaded in the samples.
+- **A2.** All eight combinations reached the boundary. The continued live rollout collided at 997.48 ms, after seven replans. This test does not isolate the cause of that later collision.
+- **B1 and B2.** Switching only the right clip from `111` to `110` replaced both strikes with clearance stops. At those stops the right inner slide had moved 261.11 and 178.78 µm respectively. Changing only the left clip to `101` left both strike times unchanged. On B2 only the combinations with one-step arms and a one-step right clip reached the boundary.
+
+The eight live runs reproduced their previous inference calls and state histories with fixed kernels. All eight unchanged prefixes matched the live traces. All 40 trials replayed exactly from reset. The 32 short trials use four validation starts and do not measure extraction success. Both adapters, the controller and the physical limits stayed fixed. [Reproduce the comparison](docs/cloud.md#clip-slide-isolation).
+
+[A video](https://github.com/xeroxandrew/o-ring/releases/download/station-slides/hook-a-0b9b33ad69ca.mp4) · [7d0c339](https://github.com/xeroxandrew/o-ring/commit/7d0c339f2189af4fc3ff50c3223b0b3e9f1c76e9) · [B video](https://github.com/xeroxandrew/o-ring/releases/download/station-slides/hook-b-541e41533acb.mp4) · [d3b5495](https://github.com/xeroxandrew/o-ring/commit/d3b54950167773815ed1805094dba7d579756c59)
+
 ## Approach training
 
 **After 48 more LoRA updates, the model still failed to engage the ring on all four validation starts.** Training loss fell 85.3% on the approach windows. Three attempts stopped before the model could use a second observation. Only A2 reached a replan. Three starts reached that point with the [one-step adapter](#paired-validation).
@@ -11,9 +38,9 @@
 | B1 | Plate clearance at 18.56 ms | Plate clearance at 18.62 ms | Blade hit rim at 12.64 ms | 1 |
 | B2 | Tool collision at 1491.36 ms | Tool collision at 1495.70 ms | Blade hit rim at 10.39 ms | 1 |
 
-Times are simulated. On both B starts the right outer blade hit the rim before either picker pad registered load. The first right clip target increased from 4.1–4.5% of full opening with the one-step adapter to 48.4–67.5% after continued training. The arm targets also changed. To isolate the cause, replay the same arm commands while varying only the clip commands.
+Times are simulated. On both B starts the right outer blade hit the rim before either picker pad registered load. The first right clip target increased from 4.1–4.5% of full opening with the one-step adapter to 48.4–67.5% after continued training. The arm targets also changed. The [command swaps](#clip-slide-isolation) separate these effects.
 
-On A1 the peak pad load reached 40.54 mN without simultaneous tip and heel engagement. The [guard](src/physics/policy.h) checks the slides separately, but the [joint observation](src/robotics/policy.h) reports their average. The trace cannot identify which slide reached its limit. On A2 the arms ran longer and still collided with all 128 groove probes occupied.
+On A1 the peak pad load reached 40.54 mN without simultaneous tip and heel engagement. The [guard](src/physics/policy.h) checks the slides separately, but the [joint observation](src/robotics/policy.h) reports their average. The original trace could not identify which slide reached its limit. On A2 the arms ran longer and still collided with all 128 groove probes occupied.
 
 Both policies used the [demonstration tracker](#guarded-command-replay) and fixed kernels. The first observations matched the pilot, and the noise draws matched for each pair. All four pretrained trajectories matched the earlier comparison exactly. C++ replayed all eight scored attempts exactly from reset. All 128 groove probes were occupied at every stop. No numerical guard fired. The interrupted B job contributed no score. The test placements and plate C remain sealed.
 

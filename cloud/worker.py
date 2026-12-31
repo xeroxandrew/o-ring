@@ -33,13 +33,14 @@ STATION = (
     "src/physics/deposit.h", "cloud/deposit_report.py",
     "src/robotics/policy.h", "src/rendering/policy.h", "src/physics/policy.h",
     "src/physics/impact.h", "src/physics/variation.h", "src/physics/calibration.h", "src/rendering/calibration.h",
-    "src/simulation/policy.cpp", "cloud/policy.py", "cloud/pi05.py", "cloud/recorded.py", "cloud/repeat.py",
+    "src/simulation/policy.cpp", "src/simulation/slides.h",
+    "cloud/policy.py", "cloud/pi05.py", "cloud/recorded.py", "cloud/repeat.py",
 )
 
 INFERENCE = ("pi05block", "pi05ring", "yamcheck", "pi05refined", "pi05repeat")
 POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE)
 TRAINING = ("lora", "approach")
-PAIRED = ("paired", "approachcheck")
+PAIRED = ("paired", "approachcheck", "slides")
 GPU = (*INFERENCE, *TRAINING, *PAIRED)
 PILOT = ("pilot", "holdout", "recovery", "stress")
 COLLECTION = ("collect", "control", "outward", "readback", *PILOT)
@@ -219,6 +220,8 @@ def make_job(volume_name: str, experiment: str):
         extra = tuple(f"cloud/{name}.py" for name in
                       ("validation", "validation_video", "paired", "adapt", "approach", "ten", "pilot", "corpus",
                        "collection", "episodes"))
+        if experiment == "slides":
+            extra += ("cloud/slides.py", "cloud/slide_video.py")
     if collection:
         if experiment in ("collect", "readback", *PILOT):
             from cloud.episodes import configure
@@ -280,9 +283,9 @@ def make_job(volume_name: str, experiment: str):
                                or (experiment in ("control", "outward")) != bool(replay)):
                 raise ValueError
             if paired and (fixed_kernels is not True or not replay or plate not in ("A", "B") or tool != "hook"
-                           or (experiment == "approachcheck") != ("parent" in replay)):
+                           or (experiment != "paired") != ("parent" in replay)):
                 raise ValueError
-            if experiment == "approachcheck":
+            if experiment in ("approachcheck", "slides"):
                 from cloud.approach import UPDATES
                 if (replay["controller"] != "primed" or replay["parent"]["updates"] != 1
                         or replay["summary"]["updates"] != UPDATES):
@@ -478,7 +481,10 @@ def make_job(volume_name: str, experiment: str):
                     nonlocal stage
                     stage = label
 
-                if paired:
+                if experiment == "slides":
+                    from cloud.slides import evaluate, render_report
+                    evaluate(build, run, plate, replay, execute, mark)
+                elif paired:
                     from cloud.validation import evaluate, render_report
                     evaluate(build, run, plate, replay, execute, mark)
                 elif experiment == "outward":
@@ -624,7 +630,8 @@ def make_job(volume_name: str, experiment: str):
             if collection or paired:
                 import traceback
                 sites = [str(f.lineno) for f in traceback.extract_tb(exc.__traceback__)
-                         if Path(f.filename).name in ("validation.py", "validation_video.py", "paired.py",
+                         if Path(f.filename).name in ("slides.py", "slide_video.py",
+                                                      "validation.py", "validation_video.py", "paired.py",
                                                       "adapt.py", "approach.py", "collection.py",
                                                       "episodes.py", "control.py", "outward.py",
                                                       "pilot.py", "corpus.py", "teleop.py", "lerobot_dataset.py")]

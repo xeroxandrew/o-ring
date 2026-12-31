@@ -405,13 +405,26 @@ For an approved [paired comparison](#paired-validation), set `allow_comparison` 
 
 Both commands require a verified independent reload. They use the same four validation starts and demonstration tracker as the earlier comparison. Keep every early stop in the denominator. [Results and videos](../STATUS.md#approach-training)
 
+### Clip slide isolation
+
+Use phase `slides` with both [adapters](#approach-training), their independent reload checks and the original primed validation recordings. The launcher checks the private inventories and histories before reserving one A100 80 GB per plate. Each worker has eight CPU cores, 64 GiB of host memory, no external network and a 40 minute limit. Use a fresh [GitHub draft](#run-an-experiment). Check and commit the A entry before running B.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run slides --plate A --tool hook --fixed-kernels --primed --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run slides --plate B --tool hook --fixed-kernels --primed --video-draft $tag
+```
+
+The worker replays the two live adapters from both validation starts. Each inference call and the full C++ state history must match the previous recording. The [native runner](../src/simulation/slides.h) takes the first two predictions for a start, one from each adapter. It selects all twelve arm targets together and each clip independently across all 16 knots, including the preview. A code such as `101` selects the continued arm and right clip commands with the one-step left clip. The `000` and `111` controls must reproduce the corresponding live histories through the first four commands or an earlier stop.
+
+The private trajectory records reset, first solve, frame boundaries, terminal state and samples every 200 µs through the first four commands, then every millisecond for longer live runs. Positions and velocities follow each sampled solve. The applied opening, motor forces and pad loads belong to that solve. Reset has zero force samples. Extrema and guard checks run at every physics step. Each trace must replay exactly from reset. [Results and video](../STATUS.md#clip-slide-isolation)
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, or `reference` for the sphere drop |
 | `allow_comparison` | Enable `approachcheck` only if the allocation covers validation after continued training |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |

@@ -38,6 +38,7 @@ class _Client:
         self.key = jax.random.key(seed)
         self.trace = []
         self.commands = []
+        self.first_chunk = None
 
     def infer(self, images, state, prompt):
         import jax
@@ -57,13 +58,15 @@ class _Client:
         self.key, draw = jax.random.split(self.key)
         noise = jax.random.normal(draw, (1, 16, 32))
         targets = self.predict(obs, jax.random.fold_in(draw, 0), noise)
+        if self.first_chunk is None:
+            self.first_chunk = targets
         self.commands.extend(targets[:4])
         self.trace.append(dict(observation=raw, inputs=inputs, noise=pi05._digest(noise),
                                targets=pi05._digest(targets)))
         return targets
 
 
-def models(root: Path, pins: dict, key: str, summary: dict, mark, parent=None):
+def models(root: Path, pins: dict, key: str, summary: dict, mark, parent=None, prior_key=None):
     mark("pair-provenance")
     path = _source(root, pins, key, summary, parent)
     mark("pair-imports")
@@ -127,4 +130,9 @@ def models(root: Path, pins: dict, key: str, summary: dict, mark, parent=None):
             return adapt._predict(sample, adapter, fixed, batch, decode)[0]
         return _Client(prepare, predict)
 
+    if prior_key is not None:
+        if parent is None or prior_key == key or parent["frozen_before"] != summary["frozen_before"]:
+            raise ValueError("Expected two adapters on the same checkpoint")
+        prior = adapt._restore(_source(root, pins, prior_key, parent), template, parent)
+        return dict(one=client(adapted, prior, frozen), continued=client(adapted, factors, frozen))
     return dict(pretrained=client(pretrained, None, base), adapted=client(adapted, factors, frozen))

@@ -2,6 +2,7 @@
 #include "clearance.h"
 #include "deposit.h"
 #include "../robotics/contact.h"
+#include <array>
 #include <deque>
 #include <iomanip>
 #include <ostream>
@@ -134,11 +135,14 @@ class Extraction : public Sequence {
       return margin.observe(sweep.tip,sweep.shaft,deflection.maximum(),t);
     }
 
-    std::string guard(const mjModel* m,const mjData* d) const {
+    std::string guard(const mjModel* m,const mjData* d,int& stopped_slide) const {
       if (deflection.maximum()>=.035*extraction::Beam::arm) return "invalid_bend";
       for (int j:slides) {
         const double q=d->qpos[m->jnt_qposadr[j]];
-        if (!(q>m->jnt_range[2*j] && q<m->jnt_range[2*j+1])) return "slide_limit";
+        if (!(q>m->jnt_range[2*j] && q<m->jnt_range[2*j+1])) {
+          stopped_slide=j;
+          return "slide_limit";
+        }
       }
       if (std::abs(d->qpos[fingers[0]]-d->qpos[fingers[1]])>.0015) return "finger_mismatch";
       for (int j:joints) {
@@ -161,6 +165,8 @@ class Extraction : public Sequence {
 
  public:
   int hits=0;
+  int stopped_slide=-1;
+  std::array<double,4> pad_loads{};
   double peak_n=0, overlap=0, gap=1;
 
   Extraction(mjModel* model,mjData* d,const std::string& plate,int factor,int n=96,bool shifted=false,
@@ -224,11 +230,13 @@ class Extraction : public Sequence {
 
   void sample(mjData* d,double t) {
     deposited=false;
+    pad_loads={};
     if (!stop.empty()) return;
     for (const auto& w:d->warning) if (w.number) { stop="invalid_solver"; return; }
     left.clearance.sample(m,d,t);
     right.clearance.sample(m,d,t);
     const auto l=left.pads.measure(m,d,&right.pads,base), r=right.pads.measure(m,d,&left.pads,base);
+    pad_loads={l.tip,l.heel,r.tip,r.heel};
     const double force=std::max({l.tip,l.heel,r.tip,r.heel});
     peak_n=std::max(peak_n,force);
     overlap=std::max(overlap,l.overlap);
@@ -243,7 +251,7 @@ class Extraction : public Sequence {
       }
     }
     for (auto* side:{&left,&right}) {
-      stop=side->guard(m,d);
+      stop=side->guard(m,d,stopped_slide);
       if (!stop.empty()) return;
     }
     const auto* v=d->flexvert_xpos;
