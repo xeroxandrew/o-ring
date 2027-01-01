@@ -70,12 +70,14 @@ struct PreviewPlan {
   // The live controller gets just two rows of the verified handoff.
   // The separate script client supplies all of its own requests.
   static PreviewPlan bounded(std::string_view code,std::istream* in,std::string_view mode="--bounded") {
-    const bool saved=mode=="--replan",live=mode=="--steer";
+    const bool full=mode=="--replan-full";
+    const bool saved=mode=="--replan" || full,live=mode=="--steer";
     if(!saved && !live && mode!="--bounded") throw std::runtime_error("Unknown handoff mode");
-    PreviewPlan result{code,{},saved?replan_frames:handoff_frames,{},saved || live};
+    PreviewPlan result{code,{},saved && !full?replan_frames:handoff_frames,{},saved || live};
     if(!saved && code=="script" && !in) return result;
-    const bool candidate=code=="axis" || code=="tube";
-    const bool control=code=="tangent" || code=="fresh" || code=="carry" || code=="raw";
+    const bool candidate=code=="axis" || code=="tube" || code=="reach" || code=="seat";
+    const bool control=full ? code=="edge" || code=="cap" || code=="joint" :
+                       code=="tangent" || code=="fresh" || code=="carry" || code=="raw";
     if(!in || (saved && !candidate && !control) || (live && !candidate) ||
        (mode=="--bounded" && code!="original" && code!="tangent"))
       throw std::runtime_error("Invalid bounded handoff");
@@ -107,8 +109,21 @@ struct PreviewPlan {
         const auto& q=frame?(*previous)[4+i]:(*start)[i];
         std::copy_n(q.begin()+arm,6,prediction[i].begin()+arm);
       }
-      if(code=="axis" || code=="tube") steer_arms(prediction,*start,frame,code=="axis");
-      else if(code!="original" && !(frame && code=="carry")) limit_strides(prediction,true,*start);
+      constexpr float opening=280.f/380.f;
+      if(code=="reach" || code=="seat") {
+        seat_arms(prediction,*start,frame,previous,code=="seat");
+        if(code=="reach") for(auto& q:prediction)
+          for(int j:{6,13}) q[j]=std::min(q[j],opening);
+      } else if(code=="axis" || code=="tube" || code=="edge" || code=="cap" || code=="joint") {
+        steer_arms(prediction,*start,frame,code!="tube");
+        // Replay the frame-12 right clip edge with identical arms and left clip.
+        if(frame==12) {
+          if(code=="edge" || code=="joint")
+            for(int i=0;i<2;++i) prediction[i][13]=(*previous)[4+i][13];
+          if(code=="cap" || code=="joint")
+            for(auto& q:prediction) q[13]=std::min(q[13],opening);
+        }
+      } else if(code!="original" && !(frame && code=="carry")) limit_strides(prediction,true,*start);
       return;
     }
     if(frame==0 && start) replace_arms(*start,prediction);
@@ -201,6 +216,7 @@ inline void test_bounded_handoff() {
 }
 
 inline void test_replans() {
+  test_seat_arms();
   Chunk prefix{},raw{};
   prefix[1][0]=1;
   prefix[1][7]=-2;
@@ -212,6 +228,18 @@ inline void test_replans() {
   };
   auto first=raw;
   plan("tangent","--bounded").apply(0,first);
+  for(std::string_view code:{"axis","edge","cap","joint"}) {
+    auto clip=raw;
+    for(auto& q:clip) q[13]=1;
+    first[4][13]=.5f;
+    first[5][13]=.25f;
+    plan(code,"--replan-full").apply(12,clip,&first);
+    const bool carry=code=="edge" || code=="joint";
+    const float upper=(code=="cap" || code=="joint")?280.f/380.f:1;
+    if(clip[0][13]!=(carry?.5f:upper) || clip[1][13]!=(carry?.25f:upper) || clip[2][13]!=upper)
+      throw std::runtime_error("Changed right clip control");
+  }
+  first[4][13]=first[5][13]=0;
   for(std::string_view code:{"tangent","fresh","carry","raw"}) {
     auto control=plan(code);
     auto initial=raw;

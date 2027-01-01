@@ -53,6 +53,36 @@ class ReplanTests(unittest.TestCase):
                     r._audit(v, 0, raw, bad, initial, None)
             r._audit(v, 0, raw, knot(0, .25)*16, knot(0)*2, None)
 
+    def test_right_clip_controls_only_use_the_available_fourth_call(self):
+        self.assertFalse(r.valid_grid("A", "replan", "clip"))
+        self.assertEqual([c[2] for c in r._plan("B", "replan", "clip")], list(r.CLIP))
+        pair = knot(0)*2
+        prev = knot(0, .25)*16
+        raw = knot(0, 0.)*16
+        for v in r.CLIP:
+            targets = bytearray(raw)
+            for j in range(16):
+                value = .75 if j < 2 and v in ("edge", "joint") else 1.
+                if v in ("cap", "joint"):
+                    value = min(value, 280/380)
+                r.struct.pack_into("<f", targets, j*r.WIDTH+52, value)
+            r._audit(v, 12, raw, targets, pair, prev)
+            r.struct.pack_into("<f", targets, 24, .6)
+            with self.assertRaises(ValueError):
+                r._audit(v, 12, raw, targets, pair, prev)
+
+    def test_seated_clip_cannot_reopen_at_a_replan(self):
+        start, stride = (0.,)*14, [1, 0, 0, 0, 0, 0]
+        previous = knot(0)*3+knot(17.73, .7)+knot(0)*12
+        def check(first):
+            rows = list(r.collection.JOINTS.iter_unpack(knot(17.73, first)+knot(17.73, 0.)))
+            raw = list(r.collection.JOINTS.iter_unpack(knot(99, 1.)*2))
+            for i in range(2):
+                r._check_seat("seat", previous, rows, raw, i, 0, start, stride)
+        check(.35)
+        with self.assertRaises(ValueError):
+            check(.7)
+
     def test_saved_replies_do_not_advance_to_an_unrecorded_seed(self):
         client = r._Recorded(dict(seed=1007))
         with self.assertRaises(ValueError):

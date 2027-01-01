@@ -804,7 +804,7 @@ int main(int argc,char** argv) try {
   const bool script=argc==13 && std::string_view(argv[8])=="--paths-script";
   const bool isolate=(argc==11 || argc==12) && std::string_view(argv[8])=="--preview";
   const auto variant=(argc==11 || argc==12)?std::string_view(argv[8]):std::string_view{};
-  const bool bounded=variant=="--bounded" || variant=="--replan" || variant=="--steer";
+  const bool bounded=variant=="--bounded" || variant=="--replan" || variant=="--replan-full" || variant=="--steer";
   const int handoff=bounded?16:variant=="--handoff-fine"?4:variant=="--handoff"?1:0;
   if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11 && !script && !isolate && !handoff && !grid)
     throw std::runtime_error("Invalid policy arguments");
@@ -912,7 +912,8 @@ int main(int argc,char** argv) try {
   // oring_policy scene output frames plate refined 4 seed --bounded mode tangent|original prefix.bin
   // oring_policy scene output frames plate refined 4 seed --bounded mode script
   // oring_policy scene output frames plate refined 4 seed --replan mode tangent|fresh|carry|raw|axis|tube prefix.bin
-  // oring_policy scene output frames plate refined 4 seed --steer mode axis|tube prefix.bin
+  // oring_policy scene output frames plate refined 4 seed --replan-full mode axis|edge|cap|joint|reach|seat prefix.bin
+  // oring_policy scene output frames plate refined 4 seed --steer mode axis|tube|reach|seat prefix.bin
   // oring_policy scene output frames plate refined 4 seed --steer mode script
   const auto counts=argc==12?std::optional<std::string_view>(argv[11]):std::nullopt;
   PreviewPlan isolation;

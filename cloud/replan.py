@@ -6,6 +6,7 @@ from html import escape
 import json
 import math
 from pathlib import Path
+import struct
 
 from cloud import adapt, bounded, collection, handoff, paired, path_reference, paths, pi05, policy, validation
 from cloud.scene import make_station
@@ -13,10 +14,15 @@ from cloud.station_report import _policy, player
 
 
 RECORDINGS = {"A": "hook-a-5aca65bd141d", "B": "hook-b-b5a19f6f7ee5"}
+FOURTH = "hook-b-f490e9911a77"
 ISOLATE = ("tangent", "fresh", "carry", "raw")
 CORRECTIONS = ("axis", "tube")
+CLIP = ("axis", "edge", "cap", "joint")
+SEATING = ("reach", "seat")
 TITLES = {"tangent": "Carry + stride", "fresh": "Stride only", "carry": "Carry only", "raw": "Neither",
-          "axis": "Along axis", "tube": "Bounded drift", "script": "Script"}
+          "axis": "Along axis", "tube": "Bounded drift", "script": "Script",
+          "edge": "Carry right clip", "cap": "Cap right clip", "joint": "Carry + cap",
+          "reach": "Depth limit", "seat": "Depth + grip"}
 LOADS = ("left_longest_s", "left_final_s", "both_longest_s", "both_final_s")
 WIDTH = collection.JOINTS.size
 CHUNK = handoff.CHUNK_BYTES
@@ -26,8 +32,9 @@ def valid_grid(plate, experiment, grid):
     if plate not in RECORDINGS:
         return False
     if experiment == "steer":
-        return grid in CORRECTIONS
-    return experiment == "replan" and (grid in ("isolate1", "compare") or plate == "A" and grid == "isolate2")
+        return grid in (*CORRECTIONS, *SEATING)
+    return experiment == "replan" and (grid in ("isolate1", "compare", "fit") or plate == "A" and grid == "isolate2"
+                                       or plate == "B" and grid == "clip")
 
 
 def _plan(plate, experiment, grid):
@@ -37,6 +44,8 @@ def _plan(plate, experiment, grid):
     if grid.startswith("isolate"):
         cases = [c for c in cases if c[0] == "valid"+grid[-1]]
         variants = ISOLATE
+    elif grid in ("clip", "fit"):
+        variants = CLIP if grid == "clip" else SEATING
     else:
         variants = ("script", grid) if experiment == "steer" else CORRECTIONS
     return [(mode, label, variant) for mode, label in cases for variant in variants]
@@ -71,7 +80,23 @@ def source(plate, replay, lookup, volume, experiment, grid):
         pin.update(saved=r["raw"], noise=[c["noise"] for c in r["calls"]], observation=r["calls"][0]["observation"],
                    state=r["states"][0][5:19], expected=adapt.digest(r["states"]), applied=r["applied"],
                    steps=r["steps"], terminal=r["terminal"], seed=r["seed"])
-    return dict(data, grid=grid, experiment=experiment, recording=RECORDINGS[plate])
+    recording = RECORDINGS[plate]
+    if plate == "B" and grid in ("clip", "fit"):
+        # Only this live branch reached frame 12. Never fill a missing reply.
+        recording = FOURTH
+        old = bounded.contact._report(recording, lookup, volume)
+        p = old["protocol"]
+        r, = [v for v in old["results"] if v["variant"] == "axis"]
+        pin = data["starts"]["valid1"]
+        if (old["experiment"] != "steer" or old["plate"] != plate or r["seed"] != pin["seed"]
+                or p["recording"] != RECORDINGS[plate] or p["adapters"] != previous["protocol"]["adapters"]
+                or p["grid"] != "axis" or not p["live"] or p["horizon"] != 16
+                or r["steps"] != 1034981 or r["outcome"] != "plate_clearance"
+                or r["raw"][0] != pin["saved"][0] or len(r["raw"]) != 4 or len(r["calls"]) != 4):
+            raise ValueError("Missing live B1 control")
+        pin.update(saved=r["raw"], expected=adapt.digest(r["states"]), applied=r["applied"],
+                   steps=r["steps"], terminal=r["terminal"], before=adapt.digest(r["states"][:12]))
+    return dict(data, grid=grid, experiment=experiment, recording=recording)
 
 
 class _Recorded:
@@ -100,7 +125,7 @@ class _Recorded:
 
 def _audit(variant, frame, raw, applied, initial, previous):
     """Check native selection, clips and projection geometry independently."""
-    if (variant not in (*ISOLATE, *CORRECTIONS) or len(raw) != CHUNK or len(applied) != CHUNK
+    if (variant not in (*ISOLATE, *CORRECTIONS, *CLIP, *SEATING) or len(raw) != CHUNK or len(applied) != CHUNK
             or len(initial) != 2*WIDTH or frame not in (0, 4, 8, 12)
             or (previous is None) != (frame == 0) or frame and len(previous) != CHUNK):
         raise ValueError("Invalid correction history")
@@ -121,7 +146,17 @@ def _audit(variant, frame, raw, applied, initial, previous):
         stride = math.hypot(*d)
         for i, q in enumerate(actual):
             index = i*WIDTH+4*arm
-            if applied[index+24:index+28] != raw[index+24:index+28]:
+            if variant in SEATING:
+                _check_seat(variant, previous, actual, predicted, i, arm, start, d)
+            elif frame == 12 and arm == 7 and variant in CLIP[1:]:
+                opening = predicted[i][13]
+                if i < 2 and variant in ("edge", "joint"):
+                    opening = collection.JOINTS.unpack_from(previous, (4+i)*WIDTH)[13]
+                if variant in ("cap", "joint"):
+                    opening = min(opening, 280/380)
+                if struct.pack("<f", opening) != applied[index+24:index+28]:
+                    raise ValueError("Changed frame-12 intervention")
+            elif applied[index+24:index+28] != raw[index+24:index+28]:
                 raise ValueError("Modified clip prediction")
             if carry and i < 2 or variant == "carry":
                 ref = anchor if i < 2 else raw
@@ -130,7 +165,9 @@ def _audit(variant, frame, raw, applied, initial, previous):
                 continue
             prev = (actual[i-1] if i else collection.JOINTS.unpack_from(previous, 3*WIDTH))[selection]
             point = predicted[i][selection]
-            if variant == "axis":
+            if variant in SEATING:
+                continue
+            if variant in CLIP:
                 speed = sum((x-p)*s for x, p, s in zip(point, prev, d))/stride**2 if stride else 0
                 expected = [p+min(1.1, max(.9, speed))*s for p, s in zip(prev, d)]
             else:
@@ -141,6 +178,40 @@ def _audit(variant, frame, raw, applied, initial, previous):
                     expected = _project(expected, line, stride/8)
             if any(not math.isclose(x, y, rel_tol=6e-8, abs_tol=1e-14) for x, y in zip(q[selection], expected)):
                 raise ValueError("Off-axis or unbounded arm target")
+
+
+def _check_seat(variant, previous, actual, predicted, index, arm, start, stride):
+    """Check depth, free opening request and passive closure across a replan."""
+    base = start[arm:arm+6]
+    squared = sum(x*x for x in stride)
+    goal = struct.pack("<6f", *(x+17.73*y for x, y in zip(base, stride)))
+
+    def position(q):
+        return sum((x-b)*d for x, b, d in zip(q[arm:arm+6], base, stride))/squared if squared else 0
+
+    def seated(q):
+        return squared and struct.pack("<6f", *q[arm:arm+6]) == goal
+
+    def history(j):
+        return actual[j] if j >= 0 else collection.JOINTS.unpack_from(previous, (4+j)*WIDTH)
+
+    q, raw = actual[index], predicted[index]
+    if index >= 2:
+        prev = actual[index-1]
+        speed = min(1.85, max(1.7, position(raw)-position(prev)))
+        depth = 17.73 if seated(prev) else min(17.73, position(prev)+speed)
+        if any(not math.isclose(x, b+depth*d, rel_tol=6e-8, abs_tol=1e-14)
+               for x, b, d in zip(q[arm:arm+6], base, stride)):
+            raise ValueError("Incorrect insertion depth")
+    clip = arm+6
+    opening = min(raw[clip], 280/380)
+    if variant == "seat":
+        u = min(1., max(0., position(q)/2.5))
+        opening = max(opening, 260*u*u*(3-2*u)/380)
+        if (index >= 2 or previous is not None) and seated(history(index-1)):
+            opening = 0 if seated(history(index-2)) else history(index-1)[clip]/2
+    if struct.pack("<f", opening) != struct.pack("<f", q[clip]):
+        raise ValueError("Incorrect seating aperture")
 
 
 def _project(point, center, radius):
@@ -169,7 +240,10 @@ def _verify(item, client, tape, pin):
         item.update(calls=client.trace, camera_sha256=client.images, replan_count=n-1)
     if variant in ISOLATE and adapt.digest(item["states"][:4]) != pin["tangent"]["states"]:
         raise ValueError("Changed opening window")
-    if variant == "tangent" and (adapt.digest(item["states"]) != pin["expected"] or tape.hex() != pin["applied"]
+    if "before" in pin and variant in CLIP and adapt.digest(item["states"][:12]) != pin["before"]:
+        raise ValueError("Changed opening before clip intervention")
+    if (variant == "tangent" or "before" in pin and variant == "axis") and (
+                                 adapt.digest(item["states"]) != pin["expected"] or tape.hex() != pin["applied"]
                                  or item["terminal"] != pin["terminal"] or item["steps"] != pin["steps"]
                                  or item["outcome"] != "plate_clearance"):
         raise ValueError("Could not reproduce bounded stop")
@@ -185,7 +259,7 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
     experiment, grid = source["experiment"], source["grid"]
     plan = _plan(plate, experiment, grid)
     live = experiment == "steer"
-    horizon = 16 if live else 12
+    horizon = 16 if live or source["recording"] == FOURTH else 12
     root = Path("/artifacts")
     mark("replan-fixtures")
     fixture, scene = build/"ring.xml", build/"station.xml"
@@ -209,7 +283,7 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
         out.mkdir(parents=True)
         frames.mkdir()
         cmd = [build/"oring_policy", scene, out, frames, plate, "refined", "4", str(seed),
-               "--"+experiment, mode, variant]
+               "--replan-full" if horizon == 16 and not live else "--"+experiment, mode, variant]
         if variant == "script":
             client, _, rec = path_reference.reference(root, plate, source["pins"], case)
             client.refine_after_first = True
@@ -233,7 +307,7 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
                     mujoco_version=meta["mujoco_version"])
         if (len(states) > horizon or item["success"] or item["deposited"] or item["dt_s"] != 6.25e-6/16
                 or item["outcome"] in ("invalid_warning", "invalid_solver")
-                or item["outcome"] == "prefix" and (len(states) != horizon or item["steps"] != (1365328 if live else 1024000))
+                or item["outcome"] == "prefix" and (len(states) != horizon or item["steps"] != (1365328 if horizon == 16 else 1024000))
                 or (item["slide_stop"] != "none") != (item["outcome"] == "slide_limit")
                 or not 0 <= loads[3] <= loads[1] <= loads[0] <= item["elapsed_s"]+1e-9
                 or not loads[3] <= loads[2] <= loads[0] or bool(loads[0]) != bool(item["engaged"])
@@ -266,7 +340,8 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
     protocol = dict(compiler_flag=pi05.FIXED_KERNELS, weights=pi05.REVISION, openpi=pi05.OPENPI,
                     controller="primed", split=adapt.digest(source["pins"]), grid=grid, live=live,
                     adapters=[source[k]["adapter"] for k in ("parent", "summary")],
-                    recording=source["recording"], progressive=True, nodes=96, learned_grippers=True,
+                    recording=source["recording"], progressive=True, nodes=96,
+                    learned_grippers=grid not in ("clip", "fit", *SEATING), clip_mode=grid,
                     horizon=horizon, fps=30, chunk=16, window=4, after_first=16, prompt=policy.PROMPTS["ring"])
     collection._dump(run/"summary.json", dict(
         plate=plate, tool="hook", experiment=experiment, protocol=protocol, results=results,
