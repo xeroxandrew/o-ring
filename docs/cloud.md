@@ -658,6 +658,25 @@ This command reserves one worker and runs the three starts in parallel. The [wor
 
 The [stride check](../src/simulation/stride_check.cpp) takes the componentwise median of the first six-joint displacement on each arm from training episodes 1–5 of the same plate. Starting from the measured reset joints, generate the fixed midpoint commands before reading the archived tape. Compare all 64 rows across the four previews, including 16 executed targets. The check leaves the fixture reset unchanged.
 
+### Lift after seating
+
+Use phase `retention` with the private pilot index and the seven [seating recordings](../STATUS.md#arm-and-clip-contributions). Set `$tag` to a fresh draft release. The launcher checks all inputs and reserves six CPU workers before starting them together.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run retention --plate AB --grid all --tool hook --fixed-kernels --primed --video-draft $tag
+```
+
+Each worker runs four approaches and their independent replays on eight cores with 16 GiB of memory. The batch has a one-hour deadline. Only GitHub retains the videos. To run a subset, select `--plate AB --grid core` or `--plate AB --grid mix`. Retry a single comparison with its plate and start number, such as `--plate A --grid mix2`.
+
+| Group | Approaches at each of A1, A2 and B1 |
+|---|---|
+| `core` | Fixed speed, repeated first reply, recorded π0.5 commands, measured starting joints with a training-derived stride |
+| `mix` | Replace only the arms or only the clips of each of the first two approaches with the corresponding recorded π0.5 commands |
+
+The [input checks](../cloud/replan.py) compare all four original chunks and the first 16 state rows against the archived seat. No inference runs during the comparison. The [C++ controller](../src/simulation/policy.cpp) keeps the receiver still and both clips closed. It raises the picker target 1.50 mm at fixed orientation. Targets 16–18 preserve the preview from seating. Targets 19–21 move upward and target 22 reaches the commanded height. The scored hold starts at command 24 and ends after command 27. Indices start at zero.
+
+The [score](../src/physics/policy.h) follows the same ring node from the first solve after seating, measuring rise above the seated centerline. Each pad must stay above 0.1 µN on every accepted solve from command 16 onward. The node must stay at least 0.50 mm high throughout the scored hold and for at least 100 ms. Downward slip relative to the picker must stay within 100 µm from both the first loaded crossing and the start of the hold. An early stop or a single interrupted grip fails retention. Read `lift.passed` in each result or `lift_passed` in the validation table. Full-task success still requires deposit.
+
 ### Speed and clip limits
 
 To count how often speed limits bound the live run, use `raw` and `applied` in the private `seat` results. For each arm, let `d` equal the second applied arm target minus the first. For executed targets 2–10 use chunk `(k - 2) // 4`, row `2 + (k - 2) % 4`, accounting for the two carried arm targets. Project the raw request minus the preceding applied target onto `d` and divide the dot product by `dot(d,d)`. Count values below 1.70 and above 1.85 separately. Target 11 reaches the depth cap. For clips, compare raw channels 6 and 13 times 380 µm with the 260–280 µm band at targets 2–11, using chunk `k // 4` and row `k % 4`. Exclude the opening ramp and commanded closure.
