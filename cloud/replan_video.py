@@ -1,0 +1,157 @@
+"""Review bounded replans, archived replies and pad loading on the same clock."""
+
+from bisect import bisect_right
+from functools import lru_cache
+import math
+import os
+
+from cloud.handoff_video import _exposure
+from cloud.slide_video import SOURCES, _page, _verdict
+from cloud.validation_video import INK, LINE, MUTED, _text
+
+
+SIDES = (("left", "#5ce0bf"), ("right", "#84bbff"))
+
+
+def _clock(horizon):
+    # The native tracker rounds on the original grid before subdivision.
+    return [round(i/(30*6.25e-6))*6.25e-6 for i in range(horizon+1)]
+
+
+def _groups(plate, items):
+    modes = {"A": ("valid1", "valid2"), "B": ("valid1",)}.get(plate)
+    if not modes or not items or len({c["case"] for c in items}) != len(items):
+        raise ValueError("Expected distinct replan trials")
+    groups = {}
+    for c in items:
+        if c["plate"] != plate or c["mode"] not in modes or c["horizon"] not in (12, 16):
+            raise ValueError("Unexpected replan start or horizon")
+        groups.setdefault(c["mode"], []).append(c)
+    for group in groups.values():
+        if len(group) > 4:
+            raise ValueError("Too many replan panels")
+        clock = _clock(group[0]["horizon"])
+        for c in group:
+            starts = c["frame_starts_s"]
+            n = len(starts)
+            times = [r["t_s"] for r in c["trace"]]
+            if (c["horizon"] != len(clock)-1 or not 1 <= n < len(clock) or c["frames"] != n
+                    or any(abs(t-u) > 1e-12 for t, u in zip(starts, clock)) or starts[0] != 0
+                    or not starts[-1] < c["elapsed_s"] <= clock[n]+1e-12
+                    or c["outcome"] == "prefix" and abs(c["elapsed_s"]-clock[-1]) > 1e-12
+                    or c["live"] and c["variant"] != "script" and c["replan_count"] != (n-1)//4
+                    or not times or times[0] != 0 or times[-1] >= c["elapsed_s"]
+                    or not set(starts) <= set(times) or any(a >= b for a, b in zip(times, times[1:]))):
+                raise ValueError("Mismatched camera, replan or solve clock")
+            for prefix in ("left", "both"):
+                if not 0 <= c[prefix+"_final_s"] <= c[prefix+"_longest_s"] <= c["elapsed_s"]+1e-9:
+                    raise ValueError("Invalid consecutive load duration")
+        yield group, clock
+
+
+@lru_cache(maxsize=4)
+def _camera(path, width):
+    from PIL import Image
+
+    with Image.open(path) as src:
+        if src.size != (1280, 720) or src.mode != "RGB":
+            raise ValueError("Expected the native four-camera mosaic")
+        # Strip the native captions above both pairs of camera tiles.
+        image = Image.new("RGB", (1280, 672))
+        image.paste(src.crop((0, 24, 1280, 360)))
+        image.paste(src.crop((0, 384, 1280, 720)), (0, 336))
+        return image.resize((width, round(width*672/1280)), Image.Resampling.LANCZOS)
+
+
+def _chart(draw, x, width, rows, clock, span, top):
+    left, right = x+60, x+width-4
+    lo, hi = span
+    end = clock[-1]
+
+    def u(time):
+        return left+round((right-left)*time/end)
+
+    def v(value):
+        return 775-round((775-top)*(value-lo)/(hi-lo))
+
+    for y in (lo, hi):
+        _text(draw, left-9, v(y), str(y), 18, MUTED, right=True)
+        draw.line((left, v(y), right, v(y)), fill=LINE, width=2)
+    for event in clock[4:-1:4]:
+        draw.line((u(event), top, u(event), 775), fill=LINE, width=2)
+    _text(draw, left, 798, "0 ms", 18, MUTED)
+    _text(draw, right, 798, f"{end*1000:.3f} ms", 18, MUTED, right=True)
+    for i, (side, color) in enumerate(SIDES):
+        key = side+"_margin_m"
+        value = rows[-1][key]*1e6
+        _text(draw, x+i*(width//2), top-34, f"{side.title()}   {value:.3f} µm", 20, color, bold=True)
+        points = [(u(r["t_s"]), v(r[key]*1e6)) for r in rows]
+        if len(points) > 1:
+            draw.line(points, fill=color, width=3)
+        a, b = points[-1]
+        draw.ellipse((a-4, b-4, a+4, b+4), fill=color)
+
+
+def _frame(build, group, times, clock, span, t):
+    item = group[0]
+    model = SOURCES[item["plate"] == "A"][0]
+    canvas, draw = _page(item["plate"], item["mode"][-1], f"π0.5   /   {model}",
+                         f"Simulation   {1000*t:.4f} ms     ·     Cameras at 30 Hz")
+    width = min(760, (1840-24*(len(group)-1))//len(group))
+    start = (1920-(width+24)*len(group)+24)//2
+    for i, (c, grid) in enumerate(zip(group, times)):
+        x = start+i*(width+24)
+        frame, exposure, replans, ended = _exposure(c, t)
+        if c["variant"] == "script":
+            source = "Scripted commands"
+        elif c["live"]:
+            source = f"Live replans   {replans} / {c['horizon']//4-1}"
+        else:
+            source = "Archived replies"
+        _text(draw, x, 119, c["title"], min(27, int(width/(.76*max(1, len(c["title"]))))), bold=True)
+        _text(draw, x, 154, source, 21, MUTED)
+        _text(draw, x+width, 154, f"{1000*exposure:.4f} ms", 21, MUTED, right=True)
+        canvas.paste(_camera(build/c["case"]/"frames"/f"{frame}.ppm", width), (x, 178))
+        y = 204+round(width*672/1280)
+        verdict, color = "Running", INK
+        if ended:
+            verdict, color = (f'{c["horizon"]} commands complete', INK) if c["outcome"] == "prefix" else _verdict(c)
+        _text(draw, x, y, verdict, min(23, int(width/(.72*len(verdict)))), color, bold=True)
+        _chart(draw, x, width, c["trace"][:bisect_right(grid, t)], clock, span, y+71)
+        _text(draw, x, 838, "Load (ms)", 20, MUTED)
+        for j, (prefix, caption) in enumerate((("left", "Left"), ("both", "Both arms"))):
+            _text(draw, x, 875+36*j, caption, 21)
+        for column, heading, field in ((.62, "Longest", "longest"), (1, "At end", "final")):
+            right = x+round(width*column)
+            _text(draw, right, 838, heading, 20, MUTED, right=True)
+            for j, prefix in enumerate(("left", "both")):
+                duration = f"{1000*c[prefix+'_'+field+'_s']:.4f}" if ended else "—"
+                _text(draw, right, 875+36*j, duration, 22, right=True)
+    draw.line((40, 947, 1880, 947), fill=LINE, width=2)
+    _text(draw, 40, 978, "Overhead and station views above both wrists. Each camera freezes at its final exposure.", 23)
+    _text(draw, 40, 1016, "Lines show swept clearance by arm. Vertical marks indicate scheduled updates, including those beyond a stop.", 23, MUTED)
+    _text(draw, 40, 1054, "Load requires each pad on the indicated arm or arms to exceed 0.1 µN. Durations end at the last valid solve.", 23, MUTED)
+    return canvas
+
+
+def compose(build, plate, items):
+    """Five seconds per comparison, then three seconds on the terminal views."""
+    groups = list(_groups(plate, items))
+    frames = build/"frames"
+    frames.mkdir()
+    count = 0
+    for group, clock in groups:
+        times = [[r["t_s"] for r in c["trace"]] for c in group]
+        end = max(c["elapsed_s"] for c in group)
+        values = [r[s+"_margin_m"]*1e6 for c in group for r in c["trace"] for s, _ in SIDES]
+        span = min(0, math.floor(min(values))), max(1, math.ceil(max(values)))
+        for j in range(151):
+            t = end*j/150 if j < 150 else end
+            path = frames/f"{count}.ppm"
+            _frame(build, group, times, clock, span, t).save(path)
+            count += 1
+        for _ in range(89):
+            os.link(path, frames/f"{count}.ppm")
+            count += 1
+    _camera.cache_clear()
+    return count

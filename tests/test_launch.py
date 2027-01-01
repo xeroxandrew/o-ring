@@ -117,6 +117,106 @@ class LaunchTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(launch.Blocked):
                 launch.check(dict(cfg, phase=launch.PHASE[name]), [], 0, 0, "bounded")
 
+    def test_replan_limits_cpu_and_gpu_separately_within_one_phase(self):
+        cfg = dict(self.cfg, phase="replan", gpu_second=2, gpu_overhead=7, per_run_reserve=90000,
+                   gpu_reserve=280000, cpu_runs=10, gpu_runs=3, max_runs=13, allocation=1740000,
+                   lifetime_limit=2000000, verified_credit=2000000, workspace_limit=2000000)
+        self.assertEqual(launch.estimate(cfg, "replan"), (24*1440, 24*3722+50))
+        self.assertEqual(launch.estimate(cfg, "steer"), (74*1440, 74*3722+7))
+        self.assertEqual(launch.estimate(cfg), launch.estimate(cfg, "steer"))
+        cpu = dict(event="reserve", phase="replan", experiment="replan", amount=90000)
+        gpu = dict(event="reserve", phase="replan", experiment="steer", amount=280000)
+        for slot, full, other in [(cpu, [cpu]*10, [gpu]*3), (gpu, [gpu]*3, [cpu]*10)]:
+            name = slot["experiment"]
+            self.assertEqual(launch.PHASE[name], "replan")
+            self.assertEqual(launch.check(cfg, full[:-1]+other, 0, 0, name), slot["amount"])
+            with self.assertRaisesRegex(launch.Blocked, "worker type"):
+                launch.check(cfg, full, 0, 0, name)
+            with self.assertRaises(launch.Blocked):
+                launch.check(dict(cfg, phase="bounded"), [], 0, 0, name)
+        for name in ("bounded", "handoffguards", "lora", "approachcheck"):
+            with self.subTest(name=name), self.assertRaises(launch.Blocked):
+                launch.check(cfg, [], 0, 0, name)
+
+    def test_replan_checks_the_grid_and_records_the_pinned_selection(self):
+        cfg = dict(phase="replan")
+        app, job = Mock(), Mock()
+        app.run.return_value = contextlib.nullcontext()
+        with (tempfile.TemporaryDirectory() as folder, patch.object(launch, "PRIVATE", Path(folder)),
+              patch.object(launch, "LEDGER", Path(folder)/"ledger"), patch.object(launch, "draft_id") as draft,
+              patch.object(launch, "current_source"), patch.object(launch, "volume_name", return_value="example"),
+              patch.object(launch, "_approach_source", return_value=({}, None)),
+              patch.object(launch, "_validation_source", return_value={}), patch("cloud.slides.source") as slides,
+              patch("cloud.replan.source") as source, patch.object(launch, "usage", return_value=(0, 0, 0, 0)) as usage,
+              patch.object(launch, "check"), patch.object(launch, "record") as record, patch.object(launch, "reconcile"),
+              patch("cloud.worker.make_job", return_value=(app, job)), patch("builtins.print"),
+              patch.object(launch, "_bounded_call", return_value=dict(failure="simulation", detail="mock")) as run):
+            for name, grid in (("replan", "isolate1"), ("steer", "axis")):
+                opts = dict(plate="A", tool="hook", fixed_kernels=True, primed=True, grid=grid,
+                            video_draft="station-example")
+                draft.reset_mock()
+                usage.reset_mock()
+                for change in (dict(grid=None), dict(grid="unknown"), dict(plate="AB"), dict(plate="C"),
+                               dict(replay_from="hook-a-"+"a"*12), dict(fixed_kernels=False),
+                               dict(primed=False), dict(tool="probe"), dict(reload=True)):
+                    with self.subTest(name=name, change=change), self.assertRaises(launch.Blocked):
+                        launch.launch(cfg, name, **dict(opts, **change))
+                draft.assert_not_called()
+                replay = dict(experiment=name, grid=grid, controller="primed")
+                for change in (dict(grid="other"), dict(experiment="bounded"), dict(controller="hold")):
+                    source.return_value = dict(replay, **change)
+                    with self.assertRaises(launch.Blocked):
+                        launch.launch(cfg, name, **opts)
+                usage.assert_not_called()
+                source.return_value = replay
+                for plate in ("A", "B"):
+                    for mock in (source, slides, run, record):
+                        mock.reset_mock()
+                    with self.assertRaisesRegex(launch.Blocked, "simulation"):
+                        launch.launch(cfg, name, **dict(opts, plate=plate))
+                    slides.assert_called_once_with(plate, {}, {}, launch.lookup, "example", frames=16)
+                    source.assert_called_once_with(plate, slides.return_value, launch.lookup, "example", name, grid)
+                    self.assertEqual(run.call_args.kwargs, dict(replay=replay, fixed_kernels=True))
+                    first = record.call_args_list[0]
+                    self.assertEqual(first.args, ("reserve",))
+                    self.assertEqual([first.kwargs[k] for k in ("phase", "experiment", "plate", "grid")],
+                                     ["replan", name, plate, grid])
+
+    @patch("subprocess.run")
+    def test_replan_workers_share_a_deadline_but_only_steer_uses_a_gpu(self, execute):
+        from cloud.worker import make_job
+        execute.return_value.stdout = b"log"
+        for name, grid, memory in (("replan", "isolate1", 16384), ("steer", "axis", 65536)):
+            sdk = self.mock_modal()
+            with patch.dict("sys.modules", {"modal": sdk}):
+                app, job = make_job("example", name)
+            limits = app.function.call_args.kwargs
+            for key, value in dict(block_network=True, max_containers=1, retries=0, cpu=(8, 8),
+                                   memory=(memory, memory), timeout=3600).items():
+                self.assertEqual(limits[key], value)
+            image = sdk.Image.debian_slim.return_value
+            if name == "steer":
+                self.assertEqual(limits["gpu"], "A100-80GB")
+            else:
+                self.assertNotIn("gpu", limits)
+                image.pip_install.assert_called_once_with("pillow==11.2.1", "numpy==1.26.4")
+            sources = {call.args[1] for call in image.add_local_file.call_args_list}
+            for mod in ("bounded", "bounded_video", "replan", "replan_video", "handoff_guards", "handoff_impulse"):
+                self.assertIn(f"/root/cloud/{mod}.py", sources)
+            replay = dict(controller="primed", experiment=name, grid=grid, parent={"updates": 1}, summary={"updates": 48})
+            opts = dict(plate="A", tool="hook", fixed_kernels=True, replay=replay, video_draft="station-example",
+                        deadline=datetime.now(UTC).timestamp()+3550)
+            execute.reset_mock()
+            for change in (dict(plate="AB"), dict(fixed_kernels=False), dict(deadline=0),
+                           dict(replay=dict(replay, grid="unknown")), dict(replay=dict(replay, experiment="bounded")),
+                           dict(replay=dict(replay, controller="hold")), dict(replay=dict(replay, retry={}))):
+                self.assertEqual(job("art_"+"1"*32, "a"*40, **dict(opts, **change))["failure"], "inputs")
+            execute.assert_not_called()
+            with patch("cloud.replan.evaluate", side_effect=StopIteration) as evaluate:
+                self.assertEqual(job("art_"+"1"*32, "a"*40, **opts)["failure"], "simulation")
+                self.assertEqual(evaluate.call_args.args[2:4], ("A", replay))
+                self.assertLessEqual(evaluate.call_args.kwargs["remaining"](), 3550)
+
     def test_bounded_pins_single_plate_inputs_before_reservation(self):
         opts = dict(plate="A", tool="hook", fixed_kernels=True, primed=True, video_draft="station-bounded-replans")
         cfg = dict(phase="bounded")

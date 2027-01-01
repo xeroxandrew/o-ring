@@ -1,0 +1,297 @@
+"""Compare replan interventions on saved replies before asking for fresh observations."""
+
+from concurrent.futures import ThreadPoolExecutor
+import csv
+from html import escape
+import json
+import math
+from pathlib import Path
+
+from cloud import adapt, bounded, collection, handoff, paired, path_reference, paths, pi05, policy, validation
+from cloud.scene import make_station
+from cloud.station_report import _policy, player
+
+
+RECORDINGS = {"A": "hook-a-5aca65bd141d", "B": "hook-b-b5a19f6f7ee5"}
+ISOLATE = ("tangent", "fresh", "carry", "raw")
+CORRECTIONS = ("axis", "tube")
+TITLES = {"tangent": "Carry + stride", "fresh": "Stride only", "carry": "Carry only", "raw": "Neither",
+          "axis": "Along axis", "tube": "Bounded drift", "script": "Script"}
+LOADS = ("left_longest_s", "left_final_s", "both_longest_s", "both_final_s")
+WIDTH = collection.JOINTS.size
+CHUNK = handoff.CHUNK_BYTES
+
+
+def valid_grid(plate, experiment, grid):
+    if plate not in RECORDINGS:
+        return False
+    if experiment == "steer":
+        return grid in CORRECTIONS
+    return experiment == "replan" and (grid in ("isolate1", "compare") or plate == "A" and grid == "isolate2")
+
+
+def _plan(plate, experiment, grid):
+    if not valid_grid(plate, experiment, grid):
+        raise ValueError("Unknown replan comparison")
+    cases = bounded._cases(plate)
+    if grid.startswith("isolate"):
+        cases = [c for c in cases if c[0] == "valid"+grid[-1]]
+        variants = ISOLATE
+    else:
+        variants = ("script", grid) if experiment == "steer" else CORRECTIONS
+    return [(mode, label, variant) for mode, label in cases for variant in variants]
+
+
+def source(plate, replay, lookup, volume, experiment, grid):
+    """Pin the three original predictions. No fourth prediction exists at these stops."""
+    plan = _plan(plate, experiment, grid)
+    data = bounded.source(plate, replay, lookup, volume)
+    previous = bounded.contact._report(RECORDINGS[plate], lookup, volume)
+    p = previous["protocol"]
+    if (previous["experiment"] != "bounded" or previous["plate"] != plate or p["reference"] != bounded.REFERENCE
+            or not p["progressive"] or p["window"] != 4 or p["after_first"] != 16 or p["nodes"] != 96
+            or p["adapters"] != [data[k]["adapter"] for k in ("parent", "summary")]
+            or p["split"] != adapt.digest(data["pins"]) or p["weights"] != pi05.REVISION or p["openpi"] != pi05.OPENPI):
+        raise ValueError("Changed bounded comparison")
+    for mode in {c[0] for c in plan}:
+        pin = data["starts"][mode]
+        r, = [r for r in previous["results"] if r["mode"] == mode and r["variant"] == "tangent"]
+        applied = bytes.fromhex(r["applied"])
+        if (r["label"] != pin["label"] or r["outcome"] != "plate_clearance" or len(r["raw"]) != 3
+                or len(applied) != 3*CHUNK or len(r["calls"]) != 3 or r["replan_count"] != 2
+                or adapt.digest(r["calls"][0]) != pin["first_call"]
+                or adapt.digest(r["states"][:4]) != pin["tangent"]["states"]
+                or bounded.contact._digest(applied[:CHUNK]) != pin["tangent"]["initial_sha256"]):
+            raise ValueError("Unverified predictions")
+        prior = None
+        for j, raw in enumerate(r["raw"]):
+            chunk = applied[j*CHUNK:(j+1)*CHUNK]
+            bounded._audit("tangent", chunk, bytes.fromhex(raw), pin["prefix"], prior)
+            prior = chunk
+        pin.update(saved=r["raw"], noise=[c["noise"] for c in r["calls"]], observation=r["calls"][0]["observation"],
+                   state=r["states"][0][5:19], expected=adapt.digest(r["states"]), applied=r["applied"],
+                   steps=r["steps"], terminal=r["terminal"], seed=r["seed"])
+    return dict(data, grid=grid, experiment=experiment, recording=RECORDINGS[plate])
+
+
+class _Recorded:
+    """Feed archived predictions over the same camera and state interface as live inference."""
+
+    def __init__(self, pin):
+        self.pin = pin
+
+    def reset(self, seed):
+        if seed != self.pin["seed"]:
+            raise ValueError("Changed placement seed")
+        self.trace = []
+
+    def infer(self, images, state, prompt):
+        import numpy as np
+
+        j = len(self.trace)
+        if j >= len(self.pin["saved"]) or prompt != policy.PROMPTS["ring"]:
+            raise ValueError("Exhausted archived predictions")
+        obs = pi05._digest(*images, state, prompt.encode("utf8"))
+        if j == 0 and obs != self.pin["observation"]:
+            raise ValueError("Changed initial cameras or joint state")
+        self.trace.append(obs)
+        return np.frombuffer(bytes.fromhex(self.pin["saved"][j]), "<f4").reshape(16, 14)
+
+
+def _audit(variant, frame, raw, applied, initial, previous):
+    """Check native selection, clips and projection geometry independently."""
+    if (variant not in (*ISOLATE, *CORRECTIONS) or len(raw) != CHUNK or len(applied) != CHUNK
+            or len(initial) != 2*WIDTH or frame not in (0, 4, 8, 12)
+            or (previous is None) != (frame == 0) or frame and len(previous) != CHUNK):
+        raise ValueError("Invalid correction history")
+    if variant == "tangent" or not frame and variant in ISOLATE:
+        return bounded._audit("tangent", applied, raw, initial, previous)
+    if variant == "raw":
+        if applied != raw:
+            raise ValueError("Changed unbounded replan")
+        return
+    carry = variant != "fresh"
+    anchor = initial if not frame else previous[4*WIDTH:6*WIDTH]
+    actual = list(collection.JOINTS.iter_unpack(applied))
+    predicted = list(collection.JOINTS.iter_unpack(raw))
+    start, second = collection.JOINTS.iter_unpack(initial)
+    for arm in (0, 7):
+        selection = slice(arm, arm+6)
+        d = [b-a for a, b in zip(start[selection], second[selection])]
+        stride = math.hypot(*d)
+        for i, q in enumerate(actual):
+            index = i*WIDTH+4*arm
+            if applied[index+24:index+28] != raw[index+24:index+28]:
+                raise ValueError("Modified clip prediction")
+            if carry and i < 2 or variant == "carry":
+                ref = anchor if i < 2 else raw
+                if applied[index:index+24] != ref[index:index+24]:
+                    raise ValueError("Changed carried or unlimited arm target")
+                continue
+            prev = (actual[i-1] if i else collection.JOINTS.unpack_from(previous, 3*WIDTH))[selection]
+            point = predicted[i][selection]
+            if variant == "axis":
+                speed = sum((x-p)*s for x, p, s in zip(point, prev, d))/stride**2 if stride else 0
+                expected = [p+min(1.1, max(.9, speed))*s for p, s in zip(prev, d)]
+            else:
+                center = [p+s for p, s in zip(prev, d)]
+                expected = _project(point, center, stride/2)
+                if variant == "tube":
+                    line = [p+(frame+i)*s for p, s in zip(start[selection], d)]
+                    expected = _project(expected, line, stride/8)
+            if any(not math.isclose(x, y, rel_tol=6e-8, abs_tol=1e-14) for x, y in zip(q[selection], expected)):
+                raise ValueError("Off-axis or unbounded arm target")
+
+
+def _project(point, center, radius):
+    distance = math.dist(point, center)
+    if distance <= radius:
+        return point
+    return [c+(p-c)*(radius/distance) for p, c in zip(point, center)]
+
+
+def _verify(item, client, tape, pin):
+    variant = item["variant"]
+    if variant == "script":
+        return
+    n = len(client.trace)
+    raw = client.replies if item["live"] else [bytes.fromhex(r) for r in pin["saved"][:n]]
+    if (len(tape) != n*CHUNK or item["states"][0][5:19] != pin["state"] or len(raw) != n
+            or raw[0].hex() != pin["saved"][0]):
+        raise ValueError("Mismatched starting state or initial prediction")
+    if item["live"]:
+        if (adapt.digest(client.trace[0]) != pin["first_call"]
+                or any(c["noise"] != noise for c, noise in zip(client.trace, pin["noise"]))
+                or client.states != [row[5:19] for row in item["states"][::4]]
+                or len(set(client.images)) != n or len({r["observation"] for r in client.trace}) != n
+                or any(handoff._chunk_hash(r) != c["targets"] for r, c in zip(raw, client.trace))):
+            raise ValueError("Unverified live feedback")
+        item.update(calls=client.trace, camera_sha256=client.images, replan_count=n-1)
+    if variant in ISOLATE and adapt.digest(item["states"][:4]) != pin["tangent"]["states"]:
+        raise ValueError("Changed opening window")
+    if variant == "tangent" and (adapt.digest(item["states"]) != pin["expected"] or tape.hex() != pin["applied"]
+                                 or item["terminal"] != pin["terminal"] or item["steps"] != pin["steps"]
+                                 or item["outcome"] != "plate_clearance"):
+        raise ValueError("Could not reproduce bounded stop")
+    previous = None
+    for j, b in enumerate(raw):
+        chunk = tape[j*CHUNK:(j+1)*CHUNK]
+        _audit(variant, j*4, b, chunk, pin["prefix"], previous)
+        previous = chunk
+    item.update(raw=[r.hex() for r in raw], applied=tape.hex(), requests=n)
+
+def evaluate(build, run, plate, source, execute, mark, *, remaining):
+    from cloud import replan_video
+    experiment, grid = source["experiment"], source["grid"]
+    plan = _plan(plate, experiment, grid)
+    live = experiment == "steer"
+    horizon = 16 if live else 12
+    root = Path("/artifacts")
+    mark("replan-fixtures")
+    fixture, scene = build/"ring.xml", build/"station.xml"
+    execute(build/"oring_fixture", plate, "96", "0.00000625", fixture)
+    make_station(Path("/opt/yam"), scene, fixture, clip=True, flexible=True, capture=True, opposed=True)
+    placements = {c["mode"]: c for c, _ in validation.cases(plate)[::2]}
+    for mode in {r[0] for r in plan}:
+        (build/(mode+".bin")).write_bytes(source["starts"][mode]["prefix"])
+    if live:
+        starts = validation._starts(root, plate, source["pins"])
+        models = paired.models(root, source["pins"], source["key"], source["summary"], mark,
+                               source["parent"], source["prior_key"])
+
+    def rollout(trial):
+        mode, label, variant = trial
+        case, pin = placements[mode], source["starts"][mode]
+        seed, name = case["seed"], mode+"-"+variant
+        if pin["label"] != label or pin["seed"] != seed:
+            raise ValueError("Unexpected replan case")
+        out, frames = build/name/"out", build/name/"frames"
+        out.mkdir(parents=True)
+        frames.mkdir()
+        cmd = [build/"oring_policy", scene, out, frames, plate, "refined", "4", str(seed),
+               "--"+experiment, mode, variant]
+        if variant == "script":
+            client, _, rec = path_reference.reference(root, plate, source["pins"], case)
+            client.refine_after_first = True
+        else:
+            cmd.append(build/(mode+".bin"))
+            client = bounded._Live(models[label]) if live else _Recorded(pin)
+        cmd = ["timeout", "--kill-after=2s", str(remaining()), *cmd]
+        times = policy.episode(cmd, client, "refined", seed, 4, lambda _: None)
+        result, = csv.reader((out/"result.csv").read_text().splitlines())
+        item = policy.check(result, times, "refined", 4, after_first=16)
+        tape = (out/"targets.bin").read_bytes()
+        states = [list(map(float, row)) for row in csv.reader((out/"states.csv").read_text().splitlines())]
+        commands = handoff._commands(tape, len(client.trace))
+        validation._check_trace(states, commands, item, client.trace, after_first=16)
+        loads = list(map(float, (out/"load.csv").read_text().split(",")))
+        item.update(zip(LOADS, loads, strict=True))
+        meta = json.loads((out/"scene.json").read_bytes())
+        item.update(case=name, plate=plate, mode=mode, seed=seed, label=label, variant=variant, title=TITLES[variant],
+                    horizon=horizon, live=live, states=states, frames=len(states), frame_starts_s=[s[1] for s in states],
+                    replan_count=0, guard_pair=(out/"pair.txt").read_text(), slide_stop=(out/"slide_stop.txt").read_text(),
+                    mujoco_version=meta["mujoco_version"])
+        if (len(states) > horizon or item["success"] or item["deposited"] or item["dt_s"] != 6.25e-6/16
+                or item["outcome"] in ("invalid_warning", "invalid_solver")
+                or item["outcome"] == "prefix" and (len(states) != horizon or item["steps"] != (1365328 if live else 1024000))
+                or (item["slide_stop"] != "none") != (item["outcome"] == "slide_limit")
+                or not 0 <= loads[3] <= loads[1] <= loads[0] <= item["elapsed_s"]+1e-9
+                or not loads[3] <= loads[2] <= loads[0] or bool(loads[0]) != bool(item["engaged"])
+                or live and (meta != starts[mode]["scene"] or states[0][5:19] != starts[mode]["state"])):
+            raise ValueError("Unexpected placement, load or horizon")
+        if variant == "script":
+            if (rec["scene"] != meta or client.observation != starts[mode]["observation"]
+                    or list(map(list, commands)) != client.targets[:len(commands)]):
+                raise ValueError("Changed script")
+            item["commands_sha256"] = rec["commands_sha256"]
+        trace = paths._path(out, item)
+        item.update(trace=trace, samples=len(trace), terminal=trace[-1])
+        _verify(item, client, tape, pin)
+        return item
+
+    mark("replan-rollouts")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(rollout, plan))
+    mark("replan-video")
+    count = replan_video.compose(build, plate, results)
+    with (run/"trajectory.csv").open("w", newline="") as stream, (run/"validation.csv").open("w", newline="") as table:
+        trajectory = csv.DictWriter(stream, fieldnames=["case", *paths.HEADER])
+        trajectory.writeheader()
+        cols = ["case", "seed", "variant", "guard_pair", "slide_stop", "replan_count", "samples", *LOADS, *policy.FIELDS]
+        scores = csv.DictWriter(table, fieldnames=cols, extrasaction="ignore")
+        scores.writeheader()
+        for item in results:
+            trajectory.writerows(dict(r, case=item["case"]) for r in item.pop("trace"))
+            scores.writerow(item)
+    protocol = dict(compiler_flag=pi05.FIXED_KERNELS, weights=pi05.REVISION, openpi=pi05.OPENPI,
+                    controller="primed", split=adapt.digest(source["pins"]), grid=grid, live=live,
+                    adapters=[source[k]["adapter"] for k in ("parent", "summary")],
+                    recording=source["recording"], progressive=True, nodes=96, learned_grippers=True,
+                    horizon=horizon, fps=30, chunk=16, window=4, after_first=16, prompt=policy.PROMPTS["ring"])
+    collection._dump(run/"summary.json", dict(
+        plate=plate, tool="hook", experiment=experiment, protocol=protocol, results=results,
+        frames=sum(r["frames"] for r in results), video_frames=count, steps=sum(int(r["steps"]) for r in results),
+        duration_s=sum(r["elapsed_s"] for r in results), timestep_s=6.25e-6/16, replay_identical=True,
+        mujoco_version=results[0]["mujoco_version"], passed=False))
+
+
+def render_report(run, tag):
+    data = json.loads((run/"summary.json").read_text())
+    rows = []
+    for r in data["results"]:
+        t = r["terminal"]
+        values = [r["mode"], r["title"], r["outcome"], f'{1000*r["elapsed_s"]:.4f}',
+                  *(f'{1e6*t[s+"_margin_m"]:.5f}' for s in paths.SIDES), *(f'{1000*r[k]:.4f}' for k in LOADS)]
+        rows.append("<tr>"+"".join(f"<td>{escape(str(c))}</td>" for c in values)+"</tr>")
+    csp = _policy(tag).replace("script-src 'unsafe-inline'", "script-src 'none'")
+    label = "Live feedback" if data["protocol"]["live"] else "Saved predictions"
+    html = f"""<!doctype html><html lang="en"><meta charset="utf-8">{csp}
+<title>{label}</title><style>body{{font:16px system-ui;max-width:1150px;margin:3em auto;color:#18384a}}
+table{{border-collapse:collapse;width:100%}}td,th{{text-align:right;padding:7px;border-bottom:1px solid #ccc}}
+</style><h1>{label} on plate {escape(data["plate"])}</h1>
+<p>Each pad must exceed 0.1 µN. Durations are uninterrupted and exclude a failed solve.
+A prefix ends after {data["protocol"]["horizon"]} commands. The views freeze at each stop.</p>
+{player(run.name, tag)}<table><tr><th>Start</th><th>Controller</th><th>Stop</th><th>End (ms)</th>
+<th>Left (µm)</th><th>Right (µm)</th><th>Longest left (ms)</th><th>End left (ms)</th>
+<th>Longest both (ms)</th><th>End both (ms)</th></tr>{"".join(rows)}</table></html>"""
+    (run/"report.html").write_text(html, encoding="utf8")

@@ -1,0 +1,59 @@
+import unittest
+
+from cloud import replan as r
+
+
+def knot(x, clip=.5):
+    return r.collection.JOINTS.pack(x, 0, 0, 0, 0, 0, clip, -x, 0, 0, 0, 0, 0, 1-clip)
+
+
+class ReplanTests(unittest.TestCase):
+    def test_single_placement_factorial_and_live_controls(self):
+        for plate, count in (("A", 2), ("B", 1)):
+            for j in range(1, count+1):
+                cases = r._plan(plate, "replan", "isolate"+str(j))
+                self.assertEqual([v for _, _, v in cases], list(r.ISOLATE))
+                self.assertTrue(all(m == "valid"+str(j) for m, _, _ in cases))
+            self.assertEqual(len(r._plan(plate, "replan", "compare")), 2*count)
+            for v in ("tube", "axis"):
+                self.assertEqual([c[2] for c in r._plan(plate, "steer", v)], ["script", v]*count)
+        for args in (("B", "replan", "isolate2"), ("C", "replan", "compare"), ("AB", "steer", "tube"),
+                     ("A", "steer", "raw"), ("A", "steer", "isolate1"), ("A", "replan", "axis")):
+            with self.assertRaises(ValueError):
+                r._plan(*args)
+
+    def test_same_initial_tangent_then_four_distinct_replan_interventions(self):
+        initial = knot(0)+knot(1)
+        raw = knot(50, .25)*16
+        prev = knot(0, .25)+b"".join(knot(i*1.5-.5, .25) for i in range(1, 16))
+        for v in r.ISOLATE:
+            r._audit(v, 0, raw, prev, initial, None)
+        # Reverse direction at replan. Carry preserves 5.5 and 7, otherwise start from 4.
+        raw = knot(-100)*16
+        pair = knot(5.5)+knot(7)
+        options = dict(raw=raw, carry=pair+raw[2*r.WIDTH:],
+                       fresh=b"".join(knot(4.5+i*.5) for i in range(16)),
+                       tangent=pair+b"".join(knot(7.5+i*.5) for i in range(14)))
+        for v in r.ISOLATE:
+            for name, tape in options.items():
+                if v == name:
+                    r._audit(v, 4, raw, tape, initial, prev)
+                else:
+                    with self.assertRaises(ValueError):
+                        r._audit(v, 4, raw, tape, initial, prev)
+
+    def test_drift_and_axis_limits_keep_fresh_clips(self):
+        initial = knot(0)+knot(1)
+        raw = knot(100, .25)*16
+        for v, offset in (("axis", lambda i: 1+1.1*(i-1)), ("tube", lambda i: i+.125)):
+            tape = knot(0, .25)+knot(1, .25)+b"".join(knot(offset(i), .25) for i in range(2, 16))
+            r._audit(v, 0, raw, tape, initial, None)
+            for bad in (tape[:-1], tape[:-r.WIDTH]+knot(offset(15)), tape[:-r.WIDTH]+knot(20, .25)):
+                with self.assertRaises(ValueError):
+                    r._audit(v, 0, raw, bad, initial, None)
+            r._audit(v, 0, raw, knot(0, .25)*16, knot(0)*2, None)
+
+    def test_saved_replies_do_not_advance_to_an_unrecorded_seed(self):
+        client = r._Recorded(dict(seed=1007))
+        with self.assertRaises(ValueError):
+            client.reset(2008)
