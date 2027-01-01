@@ -9,6 +9,73 @@ def knot(x, clip=.5):
 
 
 class ReplanTests(unittest.TestCase):
+    def test_retention_grid_reuses_eight_seats_per_start(self):
+        for start in ("A1", "A2", "B1"):
+            seen = []
+            for group in ("core", "mix"):
+                plan = r._plan(start[0], "retention", group+start[-1])
+                self.assertEqual(len(plan), 4)
+                for mode, label, variant in plan:
+                    self.assertEqual((mode, label), ("valid"+start[-1], group))
+                    seen.append(variant)
+            self.assertEqual(len(set(seen)), 8)
+        for plate, grid in (("A", None), ("B", "mix2"), ("B", "core2"), ("AB", "all"), ("C", "core1")):
+            with self.assertRaises(ValueError):
+                r._plan(plate, "retention", grid)
+
+    @patch.object(r.bounded.contact, "_report")
+    def test_lift_requires_matching_seated_controls(self, report):
+        def recording(grid, variants):
+            protocol = dict(nodes=96, window=4, chunk=16, horizon=16, after_first=16, progressive=True,
+                            grid=grid, split=r.adapt.digest({}), live=False, model_input=False)
+            results = [dict(plate="A", mode="valid1", seed=1007, nodes=96, requests=0, steps=1365328,
+                            outcome="prefix", variant=v, terminal={}, overlap_m=0, stride_check={"matched": True},
+                            dt_s=6.25e-6/16, states=[[0]*61]*16, applied=(bytes([i])*r.CHUNK+bytes(3*r.CHUNK)).hex(),
+                            **dict.fromkeys(r.LOADS, .1)) for i, v in enumerate(variants)]
+            return dict(plate="AB" if grid == "measured" else "A", protocol=protocol, experiment="cross", results=results)
+        fixed, repeat = (recording(key, r.SWAPS) for key in ("fixed1", "repeat1"))
+        measured = recording("measured", ["measured"])
+        archive = dict(zip((*r.SEATS["A1"], r.MEASURED), [fixed, repeat, measured], strict=True))
+        report.side_effect = lambda key, *_: archive[key]
+        core = r.retention_source("A", "core1", {}, None, None)
+        self.assertEqual(core["starts"]["recorded"]["prefix"][0], 3)
+        mixed = r.retention_source("A", "mix1", {}, None, None)
+        self.assertEqual([v["prefix"][0] for v in mixed["starts"].values()], [1, 2, 1, 2])
+        for row, key, value in ((repeat["results"][3], "overlap_m", 1e-6),
+                                (fixed["results"][0], "both_final_s", 0),
+                                (measured["results"][0]["stride_check"], "matched", False),
+                                (fixed["protocol"], "split", "wrong")):
+            with patch.dict(row, {key: value}), self.assertRaises(ValueError):
+                r.retention_source("A", "core1", {}, None, None)
+        pin = core["starts"]["recorded"]
+        for changed in (dict(seed=2007), dict(prefix=pin["prefix"][:-1]),
+                        dict(prefix=bytes(3*r.CHUNK)+knot(1)*16)):
+            with patch.dict(pin, changed), self.assertRaises(ValueError):
+                r.check_retention("A", core)
+
+    def test_lift_preserves_all_previews_and_only_moves_picker(self):
+        prefix = bytes(4*r.CHUNK)
+        item = dict(states=[[0]*61]*28)
+        pin = dict(prefix=prefix, expected=r.adapt.digest(item["states"][:16]))
+        def row(i):
+            return r.collection.JOINTS.pack(0, min(4, max(0, i-18))*.001, *([0]*12))
+        suffix = b"".join(row(i+j) for i in (16, 20, 24) for j in range(16))
+        tape = prefix+suffix
+        for n in (5, 6, 7):
+            r._verify_lift(item, pin, tape[:n*r.CHUNK])
+            self.assertEqual(item["requests"], 0)
+        self.assertEqual(len(r.handoff._commands(tape, 7, frames=28)), 28)
+        with self.assertRaises(ValueError):
+            r.handoff._commands(tape, 7)
+        with self.assertRaises(ValueError):
+            r._verify_lift(dict(item, states=[[1]]*28), pin, tape)
+        for i in (len(prefix)-1, len(prefix)+r.WIDTH, len(prefix)+3*r.WIDTH+24,
+                  len(prefix)+3*r.WIDTH+28, len(prefix)+3*r.WIDTH+52, 5*r.CHUNK+4, len(tape)-r.WIDTH+4):
+            changed = bytearray(tape)
+            changed[i] ^= 1
+            with self.assertRaises(ValueError):
+                r._verify_lift(item, pin, bytes(changed))
+
     def test_measured_plan_never_loads_archived_commands(self):
         lookup = Mock(side_effect=AssertionError)
         source = r.cross_source("AB", "measured", {}, lookup, None)

@@ -18,9 +18,9 @@ CHUNK_BYTES = 16 * collection.JOINTS.size
 MASK = {"control": "111", "handoff": "001", "script": "script"}
 
 
-def _commands(tape, count):
+def _commands(tape, count, *, frames=FRAMES):
     """Unpack the executed window of each native reply, excluding preview slots."""
-    if not 1 <= count <= FRAMES//WINDOW or len(tape) != CHUNK_BYTES*count:
+    if frames not in (FRAMES, 28) or not 1 <= count <= frames//WINDOW or len(tape) != CHUNK_BYTES*count:
         raise ValueError("Unexpected applied prediction count")
     return [collection.JOINTS.unpack_from(tape, start + j*collection.JOINTS.size)
             for start in range(0, len(tape), CHUNK_BYTES) for j in range(WINDOW)]
