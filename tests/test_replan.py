@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import Mock, patch
 
 from cloud import replan as r
 
@@ -8,6 +9,46 @@ def knot(x, clip=.5):
 
 
 class ReplanTests(unittest.TestCase):
+    def test_only_scripted_arm_pair_reaches_fixed_controller(self):
+        rows = [knot(0), knot(1), knot(20)]
+        script = Mock(targets=[r.collection.JOINTS.unpack(q) for q in rows], states=[[0]*14])
+        rec = dict(scene={}, commands_sha256="verified")
+        with patch.object(r.path_reference, "reference", return_value=(script, [], rec)):
+            pin = r._script_pair(None, "A", {}, dict(seed=1007))
+        a, b = r.collection.JOINTS.iter_unpack(pin["prefix"])
+        self.assertEqual((a[0], b[0], b[7]), (0, 1, -1))
+        self.assertEqual((a[6], a[13], b[6], b[13]), (0, 0, 0, 0))
+        item = dict(variant="fixed", states=[[0]*19])
+        tape = b"".join(knot(i) for start in (0, 4) for i in range(start, start+16))
+        r._verify_fixed(item, pin, tape, {})
+        self.assertEqual(item["requests"], 0)
+        self.assertNotIn("raw", item)
+        for data in (knot(3)+tape[r.WIDTH:], tape[:r.CHUNK]+knot(5)+tape[r.CHUNK+r.WIDTH:]):
+            with self.assertRaises(ValueError):
+                r._verify_fixed(item, pin, data, {})
+
+    @patch("cloud.replan.subprocess.run")
+    def test_fixed_runner_has_no_inference_bridge(self, run):
+        path = Mock()
+        path.__truediv__ = Mock(return_value=Mock())
+        path.__truediv__.return_value.read_bytes.return_value = knot(0)*64
+        run.return_value.stdout = b""
+        tape, chunks = r._fixed_run(["native"], path)
+        self.assertEqual(run.call_args.kwargs["stdin"], r.subprocess.DEVNULL)
+        self.assertEqual((len(tape), len(chunks)), (4*r.CHUNK, 4))
+        run.return_value.stdout = b"unexpected request"
+        with self.assertRaises(ValueError):
+            r._fixed_run(["native"], path)
+
+    def test_speed_refinement_requires_same_commands(self):
+        a = dict(mode="valid1", variant="fixed", applied="ffeedd")
+        b = dict(a, variant="dense")
+        r._verify_mesh([a, b])
+        r._verify_mesh([a, dict(b, applied="ffee")])
+        for changed in ("", "ffaa"):
+            with self.assertRaises(ValueError):
+                r._verify_mesh([a, dict(b, applied=changed)])
+
     def test_single_placement_factorial_and_live_controls(self):
         for plate, count in (("A", 2), ("B", 1)):
             for j in range(1, count+1):

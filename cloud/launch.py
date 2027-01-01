@@ -541,6 +541,16 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
             previous = reload_from["summary"] if reload_from else None
         elif training:
             reload_from, previous = _adapter_source(rows, replay, raw_index, reload)
+        elif experiment == "speed":
+            from cloud import ten
+            raw = (PRIVATE/"pilot-index.json").read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
+            if not any(r["event"] == "complete" and r.get("index_sha256") == digest
+                       for r in rows):
+                raise Blocked("Expected the verified pilot index.")
+            pins = json.loads(raw)
+            ten.validate(pins)
+            replay = dict(pins=pins, controller="primed", experiment="speed")
         elif experiment == "paired":
             replay = dict(_validation_source(rows), controller="primed" if primed else "hold")
         elif sweep:

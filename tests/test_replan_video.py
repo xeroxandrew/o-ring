@@ -17,6 +17,30 @@ def trial(variant, n, mode="valid1", live=False, horizon=12):
 
 
 class ReplanVideoTests(unittest.TestCase):
+    @patch("cloud.replan_video._camera")
+    @patch("cloud.replan_video._page")
+    @patch("cloud.replan_video._text")
+    def test_fixed_speed_has_no_model_labels_or_update_marks(self, text, page, camera):
+        draw = MagicMock()
+        page.return_value = MagicMock(), draw
+        items = [dict(trial(name, 16, horizon=16), nodes=nodes)
+                 for name, nodes in (("slow", 96), ("fixed", 96), ("fast", 96), ("dense", 144))]
+        group, clock = next(video._groups("A", items))
+        times = [[r["t_s"] for r in c["trace"]] for c in group]
+        video._frame(Path("build"), group, times, clock, (-13, 100), clock[-1])
+        self.assertEqual(page.call_args.args[2], "Fixed-speed approach")
+        labels = [c.args[3] for c in text.call_args_list]
+        self.assertEqual(labels.count("No model input"), 4)
+        self.assertNotIn("Archived replies", labels)
+        self.assertFalse(any("scheduled updates" in s for s in labels))
+        for call in draw.line.call_args_list:
+            line = call.args[0]
+            if isinstance(line, tuple):
+                self.assertNotEqual(line[0], line[2])
+        for change in (dict(nodes=96), dict(live=True), dict(replan_count=1), dict(variant="mesh")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                list(video._groups("A", items[:3]+[dict(items[3], **change)]))
+
     def test_keep_schedule_after_a_stop(self):
         rows = [trial("fresh", 4), trial("raw", 3)]
         group, clock = next(video._groups("A", rows))

@@ -1,4 +1,4 @@
-"""Review bounded replans, archived replies and pad loading on the same clock."""
+"""Review live, archived and fixed-speed approaches on the same clock."""
 
 from bisect import bisect_right
 from functools import lru_cache
@@ -11,6 +11,7 @@ from cloud.validation_video import INK, LINE, MUTED, _text
 
 
 SIDES = (("left", "#5ce0bf"), ("right", "#84bbff"))
+FIXED_SPEED = ("slow", "fixed", "fast", "dense")
 
 
 def _clock(horizon):
@@ -30,6 +31,11 @@ def _groups(plate, items):
     for group in groups.values():
         if len(group) > 4:
             raise ValueError("Too many replan panels")
+        if any(c["variant"] in FIXED_SPEED for c in group):
+            if (tuple(c["variant"] for c in group) != FIXED_SPEED
+                    or any(c["live"] or c["replan_count"] or c["horizon"] != 16
+                           or c["nodes"] != (144 if c["variant"] == "dense" else 96) for c in group)):
+                raise ValueError("Unexpected fixed-speed comparison")
         clock = _clock(group[0]["horizon"])
         for c in group:
             starts = c["frame_starts_s"]
@@ -63,10 +69,9 @@ def _camera(path, width):
         return image.resize((width, round(width*672/1280)), Image.Resampling.LANCZOS)
 
 
-def _chart(draw, x, width, rows, clock, span, top):
+def _chart(draw, x, width, rows, end, span, top, updates):
     left, right = x+60, x+width-4
     lo, hi = span
-    end = clock[-1]
 
     def u(time):
         return left+round((right-left)*time/end)
@@ -77,7 +82,7 @@ def _chart(draw, x, width, rows, clock, span, top):
     for y in (lo, hi):
         _text(draw, left-9, v(y), str(y), 18, MUTED, right=True)
         draw.line((left, v(y), right, v(y)), fill=LINE, width=2)
-    for event in clock[4:-1:4]:
+    for event in updates:
         draw.line((u(event), top, u(event), 775), fill=LINE, width=2)
     _text(draw, left, 798, "0 ms", 18, MUTED)
     _text(draw, right, 798, f"{end*1000:.3f} ms", 18, MUTED, right=True)
@@ -94,15 +99,19 @@ def _chart(draw, x, width, rows, clock, span, top):
 
 def _frame(build, group, times, clock, span, t):
     item = group[0]
-    model = SOURCES[item["plate"] == "A"][0]
-    canvas, draw = _page(item["plate"], item["mode"][-1], f"π0.5   /   {model}",
+    fixed = item["variant"] in FIXED_SPEED
+    title = "Fixed-speed approach" if fixed else f"π0.5   /   {SOURCES[item['plate'] == 'A'][0]}"
+    updates = () if fixed else clock[4:-1:4]
+    canvas, draw = _page(item["plate"], item["mode"][-1], title,
                          f"Simulation   {1000*t:.4f} ms     ·     Cameras at 30 Hz")
     width = min(760, (1840-24*(len(group)-1))//len(group))
     start = (1920-(width+24)*len(group)+24)//2
     for i, (c, grid) in enumerate(zip(group, times)):
         x = start+i*(width+24)
         frame, exposure, replans, ended = _exposure(c, t)
-        if c["variant"] == "script":
+        if fixed:
+            source = "No model input"
+        elif c["variant"] == "script":
             source = "Scripted commands"
         elif c["live"]:
             source = f"Live replans   {replans} / {c['horizon']//4-1}"
@@ -117,7 +126,7 @@ def _frame(build, group, times, clock, span, t):
         if ended:
             verdict, color = (f'{c["horizon"]} commands complete', INK) if c["outcome"] == "prefix" else _verdict(c)
         _text(draw, x, y, verdict, min(23, int(width/(.72*len(verdict)))), color, bold=True)
-        _chart(draw, x, width, c["trace"][:bisect_right(grid, t)], clock, span, y+71)
+        _chart(draw, x, width, c["trace"][:bisect_right(grid, t)], clock[-1], span, y+71, updates)
         _text(draw, x, 838, "Load (ms)", 20, MUTED)
         for j, (prefix, caption) in enumerate((("left", "Left"), ("both", "Both arms"))):
             _text(draw, x, 875+36*j, caption, 21)
@@ -129,7 +138,9 @@ def _frame(build, group, times, clock, span, t):
                 _text(draw, right, 875+36*j, duration, 22, right=True)
     draw.line((40, 947, 1880, 947), fill=LINE, width=2)
     _text(draw, 40, 978, "Overhead and station views above both wrists. Each camera freezes at its final exposure.", 23)
-    _text(draw, 40, 1016, "Lines show swept clearance by arm. Vertical marks indicate scheduled updates, including those beyond a stop.", 23, MUTED)
+    note = ("Speeds are in initial strides per target. The depth target is 17.73 strides." if fixed else
+            "Vertical marks indicate scheduled updates, including those beyond a stop.")
+    _text(draw, 40, 1016, "Lines show swept clearance by arm. "+note, 23, MUTED)
     _text(draw, 40, 1054, "Load requires each pad on the indicated arm or arms to exceed 0.1 µN. Durations end at the last valid solve.", 23, MUTED)
     return canvas
 
