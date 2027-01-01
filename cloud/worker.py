@@ -334,7 +334,7 @@ def make_job(volume_name: str, experiment: str):
                 raise ValueError
             if experiment == "bounded" and "grid" in replay:
                 raise ValueError
-            if experiment in REPLANS:
+            if experiment in ("speed", *REPLANS):
                 from cloud.replan import valid_grid
                 if replay["experiment"] != experiment or not valid_grid(plate, experiment, replay["grid"]):
                     raise ValueError
@@ -366,8 +366,7 @@ def make_job(volume_name: str, experiment: str):
                 if not 1 <= sum(len(r["cases"]) for r in retry.values()) <= 4:
                     raise ValueError
             if experiment == "speed":
-                if (replay.keys() != {"experiment", "controller", "pins"} or replay["experiment"] != "speed"
-                        or replay["controller"] != "primed"):
+                if replay.keys() != {"experiment", "controller", "pins", "grid"} or replay["controller"] != "primed":
                     raise ValueError
             elif experiment in ("approachcheck", "handoffseed", *DIAGNOSTICS):
                 from cloud.approach import UPDATES
@@ -647,7 +646,7 @@ def make_job(volume_name: str, experiment: str):
                 if paired and (summary["experiment"] != experiment
                                or summary["protocol"]["controller"] != replay["controller"]):
                     raise ValueError
-                if experiment in REPLANS and summary["protocol"]["grid"] != replay["grid"]:
+                if experiment in ("speed", *REPLANS) and summary["protocol"]["grid"] != replay["grid"]:
                     raise ValueError
                 if extraction and (summary["experiment"] != experiment or type(summary["passed"]) is not bool):
                     raise ValueError

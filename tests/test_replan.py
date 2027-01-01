@@ -9,6 +9,14 @@ def knot(x, clip=.5):
 
 
 class ReplanTests(unittest.TestCase):
+    def test_speed_jobs_keep_one_complete_start(self):
+        for plate, mode in (("A", "valid1"), ("A", "valid2"), ("B", "valid1")):
+            self.assertEqual(r._plan(plate, "speed", mode),
+                             [(mode, "fixed-speed", v) for v in ("slow", "fixed", "fast", "dense")])
+        for plate, mode in (("B", "valid2"), ("C", "valid1"), ("A", "test1"), ("A", None)):
+            with self.assertRaises(ValueError):
+                r._plan(plate, "speed", mode)
+
     def test_only_scripted_arm_pair_reaches_fixed_controller(self):
         rows = [knot(0), knot(1), knot(20)]
         script = Mock(targets=[r.collection.JOINTS.unpack(q) for q in rows], states=[[0]*14])

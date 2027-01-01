@@ -36,6 +36,8 @@ CHUNK = handoff.CHUNK_BYTES
 def valid_grid(plate, experiment, grid):
     if plate not in RECORDINGS:
         return False
+    if experiment == "speed":
+        return any(mode == grid for mode, _ in bounded._cases(plate))
     if experiment == "steer":
         return grid in (*CORRECTIONS, *SEATING)
     return experiment == "replan" and (grid in ("isolate1", "compare", "fit", "refine") or plate == "A" and grid == "isolate2"
@@ -45,6 +47,9 @@ def valid_grid(plate, experiment, grid):
 def _plan(plate, experiment, grid):
     if not valid_grid(plate, experiment, grid):
         raise ValueError("Unknown replan comparison")
+    if experiment == "speed":
+        # One start per worker keeps the four rates and mesh controls together.
+        return [(grid, "fixed-speed", v) for v in RATES]
     cases = bounded._cases(plate)
     if grid.startswith("isolate"):
         cases = [c for c in cases if c[0] == "valid"+grid[-1]]
@@ -329,9 +334,8 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
     from cloud import replan_video
     experiment = source["experiment"]
     fixed = experiment == "speed"
-    grid = "speed" if fixed else source["grid"]
-    plan = ([(mode, "fixed-speed", v) for mode, _ in bounded._cases(plate) for v in RATES]
-            if fixed else _plan(plate, experiment, grid))
+    grid = source["grid"]
+    plan = _plan(plate, experiment, grid)
     live = experiment == "steer"
     horizon = 16 if fixed or live or source["recording"] == FOURTH or grid == "refine" else 12
     root = Path("/artifacts")
@@ -438,7 +442,8 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
     protocol = dict(compiler_flag=pi05.FIXED_KERNELS,
                     controller="primed", split=adapt.digest(source["pins"]), grid=grid, live=live,
                     progressive=True, nodes=sorted(scenes) if len(scenes) > 1 else 96,
-                    learned_grippers=grid not in ("speed", "clip", "fit", "refine", *SEATING), clip_mode=grid,
+                    learned_grippers=not fixed and grid not in ("clip", "fit", "refine", *SEATING),
+                    clip_mode="speed" if fixed else grid,
                     horizon=horizon, fps=30, chunk=16, window=4, after_first=16)
     if fixed:
         protocol.update(rates=RATES, scripted_arm_targets=2, model_input=False)

@@ -424,8 +424,10 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
     sweep = experiment in HANDOFF_SWEEPS
     if experiment in HANDOFF_CONTACT and plate != "AB":
         raise Blocked("Handoff contact checks use both plates.")
-    if experiment in REPLANS:
+    if experiment in ("speed", *REPLANS):
         from cloud import replan
+        if experiment == "speed" and plate == "B" and grid is None:
+            grid = "valid1"
         if plate not in ("A", "B") or not grid or not replan.valid_grid(plate, experiment, grid):
             raise Blocked("Expected a replan grid for this plate and experiment.")
     elif not sweep and grid is not None:
@@ -550,7 +552,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
                 raise Blocked("Expected the verified pilot index.")
             pins = json.loads(raw)
             ten.validate(pins)
-            replay = dict(pins=pins, controller="primed", experiment="speed")
+            replay = dict(pins=pins, controller="primed", experiment="speed", grid=grid)
         elif experiment == "paired":
             replay = dict(_validation_source(rows), controller="primed" if primed else "hold")
         elif sweep:
@@ -722,7 +724,7 @@ def main():
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")
     run.add_argument("--replay-from", metavar="ID", help="Source recording or comma-separated A,B handoff recordings")
-    run.add_argument("--grid", help="Named grid for a handoff or replan sweep.")
+    run.add_argument("--grid", help="Handoff or replan grid, or a single speed start (valid1 or valid2).")
     run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning.")
     run.add_argument("--reload", action="store_true", help="Recheck the private LoRA adapter without training.")
     run.add_argument("--primed", action="store_true", help="Run both policies with the demonstration tracker.")
