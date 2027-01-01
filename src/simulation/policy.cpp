@@ -387,8 +387,8 @@ struct Result {
   bool operator==(const Result&) const = default;
 };
 
-// One applied prediction per four commands. Only the live simulation
-// publishes chunks. The replay owns its tape and never requests inference.
+// The first simulation publishes an applied chunk every four commands.
+// The replay owns its tape and never requests inference.
 using Sender=std::array<std::promise<Chunk>,PreviewPlan::handoff_frames/4>;
 using Receiver=std::array<std::future<Chunk>,PreviewPlan::handoff_frames/4>;
 
@@ -504,7 +504,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   int blend_start=controller=="blend"?0:length;
   std::vector<Chunk> plan(preview?(length+15)/16:0);
   const auto& knots=preview?plan:tape;
-  const bool live=preview && cam && !mixed && !isolation.cached();
+  const bool live=preview && cam && !mixed && !isolation.cached() && !isolation.fixed_speed;
   std::unique_ptr<mjData,decltype(&mj_deleteData)> observation(live?mj_makeData(m):nullptr,mj_deleteData);
   if(live && !observation) throw std::runtime_error("Missing observation buffer");
   double moved[2]{},finger[2]{};
@@ -525,10 +525,12 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
         // Store the applied chunk before deriving any preview knots.
         // Replay consumes this same tape without querying the model again.
         isolation.apply(frame,tape.back(),tape.size()>1?&tape[tape.size()-2]:nullptr);
-        if(sender) sender->at(frame/window).set_value(tape.back());
       } else if(receiver) {
         tape.push_back(receiver->at(frame/window).get());
+      } else if(isolation.fixed_speed) {
+        tape.push_back(isolation.fixed_targets(frame));
       }
+      if(sender) sender->at(frame/window).set_value(tape.back());
       refresh(plan,frame,tape.at(frame/window));
     }
     std::vector<Blend> blends;
@@ -804,16 +806,20 @@ int main(int argc,char** argv) try {
   const bool script=argc==13 && std::string_view(argv[8])=="--paths-script";
   const bool isolate=(argc==11 || argc==12) && std::string_view(argv[8])=="--preview";
   const auto variant=(argc==11 || argc==12)?std::string_view(argv[8]):std::string_view{};
-  const bool bounded=variant=="--bounded" || variant=="--replan" || variant=="--replan-full" || variant=="--steer";
+  const bool fixed=variant=="--fixed-speed";
+  const bool bounded=fixed || variant=="--bounded" || variant=="--replan" || variant=="--replan-full" ||
+                     variant=="--steer";
   const int handoff=bounded?16:variant=="--handoff-fine"?4:variant=="--handoff"?1:0;
   if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11 && !script && !isolate && !handoff && !grid)
     throw std::runtime_error("Invalid policy arguments");
   auto model=oring::variation::load(argv[1],replay?argv[6]:"");
   auto* m=model.get();
-  // Only archived seating commands run on the denser fixture. Live camera
-  // inputs and the repeated-prediction control stay on the original mesh.
-  const bool dense=variant=="--replan-full" && std::string_view(argv[10])=="seat" &&
+  // Only saved or model-free seating commands use the denser fixture.
+  const bool dense=fixed?std::string_view(argv[10])=="dense":
+                   variant=="--replan-full" && std::string_view(argv[10])=="seat" &&
                    m->nflex==1 && m->flex_vertnum[0]==144;
+  if(fixed && (m->nflex!=1 || m->flex_vertnum[0]!=(dense?144:96)))
+    throw std::runtime_error("Unexpected fixed-speed mesh");
   std::unique_ptr<mjData,decltype(&mj_deleteData)> d(mj_makeData(m),mj_deleteData);
   if(!d) throw std::runtime_error("Missing policy state");
   if(argc==3) {
@@ -919,6 +925,7 @@ int main(int argc,char** argv) try {
   // oring_policy scene output frames plate refined 4 seed --replan-full mode axis|edge|cap|joint|reach|seat prefix.bin
   // oring_policy scene output frames plate refined 4 seed --steer mode axis|tube|reach|seat prefix.bin
   // oring_policy scene output frames plate refined 4 seed --steer mode script
+  // oring_policy scene output frames plate refined 4 seed --fixed-speed mode slow|fixed|fast|dense prefix.bin
   const auto counts=argc==12?std::optional<std::string_view>(argv[11]):std::nullopt;
   PreviewPlan isolation;
   if(bounded) {

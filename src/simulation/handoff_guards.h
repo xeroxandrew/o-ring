@@ -99,6 +99,8 @@ inline void steer_arms(Chunk& targets,const Chunk& initial,int frame,bool axis) 
   }
 }
 
+inline constexpr double seat_depth=17.73;  // initial joint-space strides
+
 // Signed distance along the initial joint-space direction, in strides.
 inline double seat_progress(const State& q,const Chunk& initial,int arm) {
   double along=0,squared=0;
@@ -114,7 +116,6 @@ inline double seat_progress(const State& q,const Chunk& initial,int arm) {
 // onto the same axis until seating, then repeat the exact terminal pose.
 inline void seat_arms(Chunk& targets,const Chunk& initial,int frame,const Chunk* previous,bool grip) {
   if(frame<0 || frame%4 || (frame && !previous)) throw std::runtime_error("Missing seating history");
-  constexpr double depth=17.73;
   for(int arm:{0,7}) {
     std::array<double,6> stride;
     std::array<float,6> goal;
@@ -122,7 +123,7 @@ inline void seat_arms(Chunk& targets,const Chunk& initial,int frame,const Chunk*
     for(int j=0;j<6;++j) {
       stride[j]=double(initial[1][arm+j])-initial[0][arm+j];
       squared+=stride[j]*stride[j];
-      goal[j]=static_cast<float>(initial[0][arm+j]+depth*stride[j]);
+      goal[j]=static_cast<float>(initial[0][arm+j]+seat_depth*stride[j]);
     }
     auto seated=[&](const State& q) {
       return squared>0 && std::equal(goal.begin(),goal.end(),q.begin()+arm);
@@ -137,7 +138,7 @@ inline void seat_arms(Chunk& targets,const Chunk& initial,int frame,const Chunk*
       double along=0;
       for(int j=0;j<6;++j) along+=(double(next[arm+j])-prev[arm+j])*stride[j];
       const double speed=std::clamp(along/squared,1.70,1.85);
-      const double position=std::min(depth,seat_progress(prev,initial,arm)+speed);
+      const double position=std::min(seat_depth,seat_progress(prev,initial,arm)+speed);
       for(int j=0;j<6;++j) next[arm+j]=static_cast<float>(initial[0][arm+j]+position*stride[j]);
     }
     if(!grip) continue;
