@@ -1,5 +1,43 @@
 # Results
 
+## Fixed-speed approach
+
+**The fixed-speed controller seated both tools without model input on A1, A2 and B1.** At the middle rate, all four pads stayed loaded for the final 153–156 ms. [Live π0.5](#replan-clearance) held contact 3.2 ms longer on A1. Fixed speed held it 2.8 ms longer on A2 and 2.1 ms longer on B1.
+
+| Start | Minimum clearance, left / right (µm) | Peak overlap (µm) | Four pads loaded to end (ms) | Live π0.5 (ms) |
+|---|---:|---:|---:|---:|
+| A1 | 30.740 / 56.705 | 0.557 | 152.948 | 156.170 |
+| A2 | 58.226 / 56.542 | 0.304 | 156.091 | 153.291 |
+| B1 | 31.230 / 56.700 | 0.553 | 153.007 | 150.889 |
+
+The [C++ controller](src/simulation/preview.h) used only the first two scripted arm targets for each placement. Their difference sets one stride in joint space. Both arms advanced at 1.775 strides per target until they reached the calibrated depth of 17.73 strides. Both clips opened to a nominal 270 µm and closed over two targets at depth. The primed joint tracker still used feedback. The cameras recorded motion without requesting predictions.
+
+The fixed controller replaced both the arm speed and the clip requests from π0.5. Comparing the three fixed rates isolates the effect of speed because they share a clip schedule.
+
+### Sensitivity to speed and mesh
+
+All three rates reached depth at target 11, counting from zero. The fastest rate shortened the final contact interval by 13–17 ms relative to the middle rate. The table shows uninterrupted contact through the last solve, with every pad above 0.1 µN.
+
+| Start | 1.70 (ms) | 1.775 (ms) | 1.85 (ms) | 1.775 on 144 nodes (ms) | Minimum clearance on 144 nodes (µm) |
+|---|---:|---:|---:|---:|---:|
+| A1 | 153.172 | 152.948 | 139.979 | 152.904 | 30.737 |
+| A2 | 153.939 | 156.091 | 139.466 | 156.241 | 56.582 |
+| B1 | 153.236 | 153.007 | 139.920 | 152.963 | 31.226 |
+
+Each run used fixed kernels, 16 commands over 533.33125 ms, a 0.390625 µs timestep and the progressive floor. All 12 runs cleared the original guards. Peak overlap stayed below 0.758 µm against a 5 µm limit. Repeating the middle rate with 144 aligned nodes instead of 96 gave byte-identical commands. Minimum clearance changed by less than 0.041 µm and contact duration by at most 0.150 ms.
+
+Seating from calibrated starts leaves autonomous alignment, lift and force convergence untested.
+
+### Fixed-speed recordings
+
+All 12 runs matched an independent C++ replay. Each of the three completed builds passed 19 native tests. We stopped the first combined A run at a checkpoint. Its retry reached the one-hour limit. Neither returned results. Running A1 and A2 separately let each finish with the same C++ code as B1. [Commands and inputs](docs/cloud.md#fixed-speed-approach).
+
+| Start | [Recording](https://github.com/xeroxandrew/o-ring/releases/tag/station-fixed-speed) | Run revision |
+|---|---|---|
+| A1 | [hook-a-ed26ce064f5b](https://github.com/xeroxandrew/o-ring/releases/download/station-fixed-speed/hook-a-ed26ce064f5b.mp4) | [`b15f536`](https://github.com/xeroxandrew/o-ring/commit/b15f536448a5beb5158cdfc267526939d13badc5) |
+| A2 | [hook-a-bf5156882a14](https://github.com/xeroxandrew/o-ring/releases/download/station-fixed-speed/hook-a-bf5156882a14.mp4) | [`13ceb25`](https://github.com/xeroxandrew/o-ring/commit/13ceb2538bdf9fc5f6199533170d8bcd39afc015) |
+| B1 | [hook-b-2f82c602407a](https://github.com/xeroxandrew/o-ring/releases/download/station-fixed-speed/hook-b-2f82c602407a.mp4) | [`608b1ae`](https://github.com/xeroxandrew/o-ring/commit/608b1ae676d9e8a984ce57feec223c85a931075c) |
+
 ## Replan clearance
 
 **Both arms stayed clear through 16 commands on A1, A2 and B1.** All four pads stayed loaded for the last 150 ms or longer. Repeating the first π0.5 prediction at every request also passed on all three starts. These results establish that the [controller](src/simulation/handoff_guards.h) can seat the tools here. They leave the benefit of fresh feedback unresolved.
@@ -40,7 +78,7 @@ With fixed kernels, π0.5 received three current views and joint state at frames
 | A2 | 6 | 156.690 | 48.420 | 153.375 |
 | B1 | 9 | 156.036 | 21.503 | 150.862 |
 
-Each count compares executed 14-channel targets with the first prediction repeated on 96 nodes. Durations end at the last solve. The 144-node check replayed the exact live commands without new inference. The minimum clearance changed by less than 0.005 µm and final four-pad duration by less than 0.084 ms. Force convergence, lift and new placements remain untested here. A fixed-speed approach with no model input would isolate how much π0.5 contributes.
+Each count compares executed 14-channel targets with the first prediction repeated on 96 nodes. Durations end at the last solve. The 144-node check replayed the exact live commands without new inference. The minimum clearance changed by less than 0.005 µm and final four-pad duration by less than 0.084 ms. Force convergence, lift and new placements remain untested here. The [fixed-speed comparison](#fixed-speed-approach) removes all model input.
 
 ### Replan recordings
 

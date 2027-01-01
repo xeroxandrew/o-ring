@@ -44,6 +44,8 @@ With [fresh predictions](STATUS.md#live-bounded-replans), all three bounded hand
 
 [Constraining the approach and closing the clips at depth](STATUS.md#replan-clearance) kept both arms clear through three replans. All four pads stayed loaded for at least the last 150 ms on each start. Repeating the first prediction also worked on all three. [Watch A](https://github.com/xeroxandrew/o-ring/releases/download/station-replan-clearance/hook-a-764e6b543163.mp4) · [Watch B](https://github.com/xeroxandrew/o-ring/releases/download/station-replan-clearance/hook-b-167c3ba53b87.mp4) · [All controls](https://github.com/xeroxandrew/o-ring/releases/tag/station-replan-clearance)
 
+[A fixed-speed controller](STATUS.md#fixed-speed-approach) seated both tools without model input on the same three starts. It still used the first two scripted arm targets for each placement. At the middle rate, the final four-pad contact interval was within 3.3 ms of live π0.5 on every start. [Watch A1](https://github.com/xeroxandrew/o-ring/releases/download/station-fixed-speed/hook-a-ed26ce064f5b.mp4) · [Watch A2](https://github.com/xeroxandrew/o-ring/releases/download/station-fixed-speed/hook-a-bf5156882a14.mp4) · [Watch B1](https://github.com/xeroxandrew/o-ring/releases/download/station-fixed-speed/hook-b-2f82c602407a.mp4)
+
 ## Run the station
 
 Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5. See the [contact and camera checks](docs/cloud.md#contact-and-camera-checks) to reproduce the refinement. For [repeatable first predictions](STATUS.md#first-prediction-across-workers), use [the same compiler setting](docs/cloud.md#first-prediction-across-workers) on both runs.
