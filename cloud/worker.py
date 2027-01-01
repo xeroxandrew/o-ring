@@ -693,7 +693,7 @@ def make_job(volume_name: str, experiment: str):
                         stock = experiment in ("stockcheck", "pi05block", "yamcheck")
                         config.update(protocol=summary["protocol"],
                                       nodes=[96,192] if experiment=="impact" else 0 if stock else 96)
-                        if experiment in HANDOFF_CONTACT:
+                        if experiment in (*HANDOFF_CONTACT, *REPLANS):
                             config["nodes"] = summary["protocol"]["nodes"]
                     if extraction:
                         model = "blade" if blades else "clip" if passive else "pads" if tool == "hook" else "probe"

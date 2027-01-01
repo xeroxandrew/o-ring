@@ -810,6 +810,10 @@ int main(int argc,char** argv) try {
     throw std::runtime_error("Invalid policy arguments");
   auto model=oring::variation::load(argv[1],replay?argv[6]:"");
   auto* m=model.get();
+  // Only archived seating commands run on the denser fixture. Live camera
+  // inputs and the repeated-prediction control stay on the original mesh.
+  const bool dense=variant=="--replan-full" && std::string_view(argv[10])=="seat" &&
+                   m->nflex==1 && m->flex_vertnum[0]==144;
   std::unique_ptr<mjData,decltype(&mj_deleteData)> d(mj_makeData(m),mj_deleteData);
   if(!d) throw std::runtime_error("Missing policy state");
   if(argc==3) {
@@ -945,7 +949,7 @@ int main(int argc,char** argv) try {
       throw std::runtime_error("Unexpected validation request");
     if(mixed) tape.push_back(slide_targets(std::cin,label));
     if(isolation.cached()) tape.push_back(isolation.targets(std::cin));
-    const oring::capture::Trial trial{plate,"deposit",placement,96,oring::capture::report_step};
+    const oring::capture::Trial trial{plate,"deposit",placement,dense?144:96,oring::capture::report_step};
     oring::collection::scene(m,trial,argv[2],argv[7]);
   }
   const bool first_command=argc==9;
@@ -953,7 +957,7 @@ int main(int argc,char** argv) try {
     throw std::runtime_error("Invalid first command diagnostic");
   if((plate!="A" && plate!="B") || (window!=16 && window!=4) || seed<0 ||
      impact!=(task=="impact") || task=="replay") throw std::runtime_error("Invalid policy run");
-  const int nodes=impact?std::stoi(argv[8]):96;
+  const int nodes=impact?std::stoi(argv[8]):dense?144:96;
   const int factor=handoff?handoff:impact?std::stoi(argv[9]):task=="guard_half"?2:task=="guard_quarter"?4:1;
   const bool shifted=impact && std::string_view(argv[10])=="half";
   if(factor<1 || factor>64 || (factor&(factor-1))) throw std::runtime_error("Invalid substeps");

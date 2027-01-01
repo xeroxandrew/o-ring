@@ -87,3 +87,20 @@ class ReplanTests(unittest.TestCase):
         client = r._Recorded(dict(seed=1007))
         with self.assertRaises(ValueError):
             client.reset(2008)
+
+    def test_refinement_uses_only_complete_recordings(self):
+        for p, count in (("A", 2), ("B", 1)):
+            self.assertEqual([c[2] for c in r._plan(p, "replan", "refine")], ["mesh", "repeat"]*count)
+            self.assertFalse(r.valid_grid(p, "steer", "refine"))
+        for variant in ("mesh", "repeat"):
+            start = knot(0)*2
+            raw = knot(0)*16
+            pin = dict(state=[], saved=[raw.hex()]*4, applied=(raw*4).hex(), prefix=start)
+            item = dict(variant=variant, live=False, states=[[]])
+            client = type("Trace", (), dict(trace=[0, 4, 8, 12]))()
+            r._verify(item, client, raw*4, pin)
+            with self.assertRaises(ValueError):
+                r._verify(item, client, raw*4, dict(pin, applied=(knot(1)*64).hex()))
+            if variant == "repeat":
+                with self.assertRaises(ValueError):
+                    r._verify(item, client, raw*4, dict(pin, saved=[raw.hex()]*3+[(knot(1)*16).hex()]))

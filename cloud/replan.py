@@ -15,6 +15,7 @@ from cloud.station_report import _policy, player
 
 RECORDINGS = {"A": "hook-a-5aca65bd141d", "B": "hook-b-b5a19f6f7ee5"}
 FOURTH = "hook-b-f490e9911a77"
+SEATED = {"A": "hook-a-764e6b543163", "B": "hook-b-167c3ba53b87"}
 ISOLATE = ("tangent", "fresh", "carry", "raw")
 CORRECTIONS = ("axis", "tube")
 CLIP = ("axis", "edge", "cap", "joint")
@@ -22,7 +23,8 @@ SEATING = ("reach", "seat")
 TITLES = {"tangent": "Carry + stride", "fresh": "Stride only", "carry": "Carry only", "raw": "Neither",
           "axis": "Along axis", "tube": "Bounded drift", "script": "Script",
           "edge": "Carry right clip", "cap": "Cap right clip", "joint": "Carry + cap",
-          "reach": "Depth limit", "seat": "Depth + grip"}
+          "reach": "Depth limit", "seat": "Depth + grip",
+          "mesh": "144 nodes, saved replies", "repeat": "96 nodes, first reply only"}
 LOADS = ("left_longest_s", "left_final_s", "both_longest_s", "both_final_s")
 WIDTH = collection.JOINTS.size
 CHUNK = handoff.CHUNK_BYTES
@@ -33,7 +35,7 @@ def valid_grid(plate, experiment, grid):
         return False
     if experiment == "steer":
         return grid in (*CORRECTIONS, *SEATING)
-    return experiment == "replan" and (grid in ("isolate1", "compare", "fit") or plate == "A" and grid == "isolate2"
+    return experiment == "replan" and (grid in ("isolate1", "compare", "fit", "refine") or plate == "A" and grid == "isolate2"
                                        or plate == "B" and grid == "clip")
 
 
@@ -46,13 +48,15 @@ def _plan(plate, experiment, grid):
         variants = ISOLATE
     elif grid in ("clip", "fit"):
         variants = CLIP if grid == "clip" else SEATING
+    elif grid == "refine":
+        variants = ("mesh", "repeat")
     else:
         variants = ("script", grid) if experiment == "steer" else CORRECTIONS
     return [(mode, label, variant) for mode, label in cases for variant in variants]
 
 
 def source(plate, replay, lookup, volume, experiment, grid):
-    """Pin the three original predictions. No fourth prediction exists at these stops."""
+    """Use only measured predictions from the selected branch of the live test."""
     plan = _plan(plate, experiment, grid)
     data = bounded.source(plate, replay, lookup, volume)
     previous = bounded.contact._report(RECORDINGS[plate], lookup, volume)
@@ -96,6 +100,22 @@ def source(plate, replay, lookup, volume, experiment, grid):
             raise ValueError("Missing live B1 control")
         pin.update(saved=r["raw"], expected=adapt.digest(r["states"]), applied=r["applied"],
                    steps=r["steps"], terminal=r["terminal"], before=adapt.digest(r["states"][:12]))
+    if grid == "refine":
+        recording = SEATED[plate]
+        live = bounded.contact._report(recording, lookup, volume)
+        p = live["protocol"]
+        if (live["experiment"] != "steer" or live["plate"] != plate or p["grid"] != "seat" or not p["live"]
+                or p["recording"] != RECORDINGS[plate] or p["adapters"] != previous["protocol"]["adapters"]
+                or p["after_first"] != 16 or p["nodes"] != 96 or not p["progressive"] or p["horizon"] != 16):
+            raise ValueError("Expected live seating reference")
+        for mode, pin in data["starts"].items():
+            item, = [r for r in live["results"] if r["variant"] == "seat" and r["mode"] == mode]
+            if (item["steps"] != 1365328 or item["outcome"] != "prefix" or item["seed"] != pin["seed"]
+                    or item["raw"][0] != pin["saved"][0] or len(item["raw"]) != 4
+                    or len(item["calls"]) != 4 or adapt.digest(item["calls"][0]) != pin["first_call"]
+                    or len(bytes.fromhex(item["applied"])) != 4*CHUNK):
+                raise ValueError("Incomplete live command history")
+            pin.update(saved=item["raw"], applied=item["applied"])
     return dict(data, grid=grid, experiment=experiment, recording=recording)
 
 
@@ -117,7 +137,9 @@ class _Recorded:
         if j >= len(self.pin["saved"]) or prompt != policy.PROMPTS["ring"]:
             raise ValueError("Exhausted archived predictions")
         obs = pi05._digest(*images, state, prompt.encode("utf8"))
-        if j == 0 and obs != self.pin["observation"]:
+        # Refining the ring changes the rendered surface. All other starts
+        # retain the original camera and joint hash.
+        if j == 0 and self.pin["observation"] is not None and obs != self.pin["observation"]:
             raise ValueError("Changed initial cameras or joint state")
         self.trace.append(obs)
         return np.frombuffer(bytes.fromhex(self.pin["saved"][j]), "<f4").reshape(16, 14)
@@ -125,6 +147,8 @@ class _Recorded:
 
 def _audit(variant, frame, raw, applied, initial, previous):
     """Check native selection, clips and projection geometry independently."""
+    if variant in ("mesh", "repeat"):
+        variant = "seat"
     if (variant not in (*ISOLATE, *CORRECTIONS, *CLIP, *SEATING) or len(raw) != CHUNK or len(applied) != CHUNK
             or len(initial) != 2*WIDTH or frame not in (0, 4, 8, 12)
             or (previous is None) != (frame == 0) or frame and len(previous) != CHUNK):
@@ -240,6 +264,10 @@ def _verify(item, client, tape, pin):
         item.update(calls=client.trace, camera_sha256=client.images, replan_count=n-1)
     if variant in ISOLATE and adapt.digest(item["states"][:4]) != pin["tangent"]["states"]:
         raise ValueError("Changed opening window")
+    if variant == "mesh" and tape != bytes.fromhex(pin["applied"])[:len(tape)]:
+        raise ValueError("Refinement changed the live commands")
+    if variant == "repeat" and (len(set(raw)) != 1 or tape[:CHUNK] != bytes.fromhex(pin["applied"])[:CHUNK]):
+        raise ValueError("Changed repeated prediction control")
     if "before" in pin and variant in CLIP and adapt.digest(item["states"][:12]) != pin["before"]:
         raise ValueError("Changed opening before clip intervention")
     if (variant == "tangent" or "before" in pin and variant == "axis") and (
@@ -254,17 +282,21 @@ def _verify(item, client, tape, pin):
         previous = chunk
     item.update(raw=[r.hex() for r in raw], applied=tape.hex(), requests=n)
 
+
 def evaluate(build, run, plate, source, execute, mark, *, remaining):
     from cloud import replan_video
     experiment, grid = source["experiment"], source["grid"]
     plan = _plan(plate, experiment, grid)
     live = experiment == "steer"
-    horizon = 16 if live or source["recording"] == FOURTH else 12
+    horizon = 16 if live or source["recording"] == FOURTH or grid == "refine" else 12
     root = Path("/artifacts")
     mark("replan-fixtures")
-    fixture, scene = build/"ring.xml", build/"station.xml"
-    execute(build/"oring_fixture", plate, "96", "0.00000625", fixture)
-    make_station(Path("/opt/yam"), scene, fixture, clip=True, flexible=True, capture=True, opposed=True)
+    scenes = {}
+    for nodes in ([96, 144] if grid == "refine" else [96]):
+        fixture = build/f"ring-{nodes}.xml"
+        scenes[nodes] = build/f"station-{nodes}.xml"
+        execute(build/"oring_fixture", plate, str(nodes), "0.00000625", fixture)
+        make_station(Path("/opt/yam"), scenes[nodes], fixture, clip=True, flexible=True, capture=True, opposed=True)
     placements = {c["mode"]: c for c, _ in validation.cases(plate)[::2]}
     for mode in {r[0] for r in plan}:
         (build/(mode+".bin")).write_bytes(source["starts"][mode]["prefix"])
@@ -282,8 +314,14 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
         out, frames = build/name/"out", build/name/"frames"
         out.mkdir(parents=True)
         frames.mkdir()
-        cmd = [build/"oring_policy", scene, out, frames, plate, "refined", "4", str(seed),
-               "--replan-full" if horizon == 16 and not live else "--"+experiment, mode, variant]
+        nodes = 144 if variant == "mesh" else 96
+        if variant == "repeat":
+            pin = dict(pin, saved=pin["saved"][:1]*4)
+        elif variant == "mesh":
+            pin = dict(pin, observation=None)
+        cmd = [build/"oring_policy", scenes[nodes], out, frames, plate, "refined", "4", str(seed),
+               "--replan-full" if horizon == 16 and not live else "--"+experiment, mode,
+               "seat" if grid == "refine" else variant]
         if variant == "script":
             client, _, rec = path_reference.reference(root, plate, source["pins"], case)
             client.refine_after_first = True
@@ -301,7 +339,7 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
         loads = list(map(float, (out/"load.csv").read_text().split(",")))
         item.update(zip(LOADS, loads, strict=True))
         meta = json.loads((out/"scene.json").read_bytes())
-        item.update(case=name, plate=plate, mode=mode, seed=seed, label=label, variant=variant, title=TITLES[variant],
+        item.update(case=name, plate=plate, mode=mode, seed=seed, nodes=nodes, label=label, variant=variant, title=TITLES[variant],
                     horizon=horizon, live=live, states=states, frames=len(states), frame_starts_s=[s[1] for s in states],
                     replan_count=0, guard_pair=(out/"pair.txt").read_text(), slide_stop=(out/"slide_stop.txt").read_text(),
                     mujoco_version=meta["mujoco_version"])
@@ -340,8 +378,8 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
     protocol = dict(compiler_flag=pi05.FIXED_KERNELS, weights=pi05.REVISION, openpi=pi05.OPENPI,
                     controller="primed", split=adapt.digest(source["pins"]), grid=grid, live=live,
                     adapters=[source[k]["adapter"] for k in ("parent", "summary")],
-                    recording=source["recording"], progressive=True, nodes=96,
-                    learned_grippers=grid not in ("clip", "fit", *SEATING), clip_mode=grid,
+                    recording=source["recording"], progressive=True, nodes=sorted(scenes) if grid == "refine" else 96,
+                    learned_grippers=grid not in ("clip", "fit", "refine", *SEATING), clip_mode=grid,
                     horizon=horizon, fps=30, chunk=16, window=4, after_first=16, prompt=policy.PROMPTS["ring"])
     collection._dump(run/"summary.json", dict(
         plate=plate, tool="hook", experiment=experiment, protocol=protocol, results=results,
