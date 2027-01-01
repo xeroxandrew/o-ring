@@ -34,7 +34,7 @@ STATION = (
     "src/robotics/policy.h", "src/rendering/policy.h", "src/physics/policy.h",
     "src/physics/impact.h", "src/physics/variation.h", "src/physics/calibration.h", "src/rendering/calibration.h",
     "src/simulation/policy.cpp", "src/simulation/slides.h", "src/simulation/paths.h",
-    "src/simulation/preview.h", "src/simulation/contact_grid.h",
+    "src/simulation/preview.h", "src/simulation/contact_grid.h", "src/simulation/stride_check.cpp",
     "src/simulation/floor_response.h", "src/simulation/impulse.h", "src/simulation/handoff_guards.h",
     "cloud/policy.py", "cloud/pi05.py", "cloud/recorded.py", "cloud/repeat.py",
 )
@@ -43,12 +43,12 @@ INFERENCE = ("pi05block", "pi05ring", "yamcheck", "pi05refined", "pi05repeat")
 POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE)
 TRAINING = ("lora", "approach")
 REPLANS = ("replan", "steer")
-BOUNDED = ("bounded", "speed", *REPLANS)
+BOUNDED = ("bounded", "speed", "cross", *REPLANS)
 DIAGNOSTICS = ("slides", "paths", "preview", "armhandoff", *BOUNDED)
 HANDOFF_SWEEPS = ("handoffcontact", "handoffimpulse", "handoffguards")
 HANDOFF_CONTACT = ("handoffseed", *HANDOFF_SWEEPS)
 PAIRED = ("paired", "approachcheck", *DIAGNOSTICS, *HANDOFF_CONTACT)
-CPU_SWEEPS = ("speed", "replan", *HANDOFF_SWEEPS)
+CPU_SWEEPS = ("speed", "cross", "replan", *HANDOFF_SWEEPS)
 GPU = (*INFERENCE, *TRAINING, *(name for name in PAIRED if name not in CPU_SWEEPS))
 PILOT = ("pilot", "holdout", "recovery", "stress")
 COLLECTION = ("collect", "control", "outward", "readback", *PILOT)
@@ -223,7 +223,7 @@ def make_job(volume_name: str, experiment: str):
     if gpu:
         from cloud.pi05 import configure
         image = configure(image)
-    elif experiment in ("replan", "speed"):
+    elif experiment in ("replan", "speed", "cross"):
         image = image.pip_install("pillow==11.2.1", "numpy==1.26.4")
     elif experiment in HANDOFF_SWEEPS:
         # The CPU sweep reads the recorded targets. Only the charts need Pillow.
@@ -250,8 +250,10 @@ def make_job(volume_name: str, experiment: str):
             extra += ("cloud/handoff_guards.py", "cloud/handoff_guards_video.py")
         if experiment in BOUNDED:
             extra += ("cloud/bounded.py", "cloud/bounded_video.py")
-        if experiment in ("speed", *REPLANS):
+        if experiment in ("speed", "cross", *REPLANS):
             extra += ("cloud/replan.py", "cloud/replan_video.py")
+        if experiment == "cross":
+            extra += ("cloud/stride_check.py",)
     if collection:
         if experiment in ("collect", "readback", *PILOT):
             from cloud.episodes import configure
@@ -278,7 +280,7 @@ def make_job(volume_name: str, experiment: str):
         memory=(memory, memory),
         block_network=collection or paired,
         **({"gpu": "A100-80GB"} if gpu else {}),
-        max_containers=1,
+        max_containers=3 if experiment == "cross" else 1,
         startup_timeout=120,
         timeout=worker_timeout(experiment),
         retries=0,
@@ -323,18 +325,18 @@ def make_job(volume_name: str, experiment: str):
             sweep = experiment in HANDOFF_SWEEPS
             if experiment in HANDOFF_CONTACT and plate != "AB":
                 raise ValueError
-            if plate == "AB" and not (combined or sweep):
+            if plate == "AB" and not (combined or sweep or experiment == "cross" and replay.get("grid") == "measured"):
                 raise ValueError
             if collection and (fixed_kernels is not True or tool != "hook" or plate not in ("A", "B")
                                or (experiment in ("control", "outward")) != bool(replay)):
                 raise ValueError
             if paired and (fixed_kernels is not True or not replay or tool != "hook"
                            or plate not in ("A", "B", "AB") or combined != ("retry" in replay)
-                           or (experiment not in ("paired", "speed", *HANDOFF_SWEEPS)) != ("parent" in replay)):
+                           or (experiment not in ("paired", "speed", "cross", *HANDOFF_SWEEPS)) != ("parent" in replay)):
                 raise ValueError
             if experiment == "bounded" and "grid" in replay:
                 raise ValueError
-            if experiment in ("speed", *REPLANS):
+            if experiment in ("speed", "cross", *REPLANS):
                 from cloud.replan import valid_grid
                 if replay["experiment"] != experiment or not valid_grid(plate, experiment, replay["grid"]):
                     raise ValueError
@@ -365,7 +367,10 @@ def make_job(volume_name: str, experiment: str):
                         raise ValueError
                 if not 1 <= sum(len(r["cases"]) for r in retry.values()) <= 4:
                     raise ValueError
-            if experiment == "speed":
+            if experiment == "cross":
+                from cloud.replan import check_cross
+                check_cross(plate, replay)
+            elif experiment == "speed":
                 if replay.keys() != {"experiment", "controller", "pins", "grid"} or replay["controller"] != "primed":
                     raise ValueError
             elif experiment in ("approachcheck", "handoffseed", *DIAGNOSTICS):
@@ -574,7 +579,7 @@ def make_job(volume_name: str, experiment: str):
                     remaining()
 
                 if paired:
-                    if experiment in ("speed", *REPLANS):
+                    if experiment in ("speed", "cross", *REPLANS):
                         from cloud.replan import evaluate, render_report
                     elif experiment == "bounded":
                         from cloud.bounded import evaluate, render_report
@@ -646,7 +651,7 @@ def make_job(volume_name: str, experiment: str):
                 if paired and (summary["experiment"] != experiment
                                or summary["protocol"]["controller"] != replay["controller"]):
                     raise ValueError
-                if experiment in ("speed", *REPLANS) and summary["protocol"]["grid"] != replay["grid"]:
+                if experiment in ("speed", "cross", *REPLANS) and summary["protocol"]["grid"] != replay["grid"]:
                     raise ValueError
                 if extraction and (summary["experiment"] != experiment or type(summary["passed"]) is not bool):
                     raise ValueError
@@ -697,7 +702,7 @@ def make_job(volume_name: str, experiment: str):
                         stock = experiment in ("stockcheck", "pi05block", "yamcheck")
                         config.update(protocol=summary["protocol"],
                                       nodes=[96,192] if experiment=="impact" else 0 if stock else 96)
-                        if experiment in ("speed", *HANDOFF_CONTACT, *REPLANS):
+                        if experiment in ("speed", "cross", *HANDOFF_CONTACT, *REPLANS):
                             config["nodes"] = summary["protocol"]["nodes"]
                     if extraction:
                         model = "blade" if blades else "clip" if passive else "pads" if tool == "hook" else "probe"
@@ -743,7 +748,7 @@ def make_job(volume_name: str, experiment: str):
             if collection or paired:
                 import traceback
                 sites = [str(f.lineno) for f in traceback.extract_tb(exc.__traceback__)
-                         if Path(f.filename).name in ("replan.py", "replan_video.py", "bounded.py", "bounded_video.py",
+                         if Path(f.filename).name in ("replan.py", "replan_video.py", "stride_check.py", "bounded.py", "bounded_video.py",
                                                       "handoff_guards.py", "handoff_guards_video.py",
                                                       "handoff_impulse.py", "handoff_contact.py", "handoff_contact_video.py",
                                                       "handoff.py", "handoff_video.py",

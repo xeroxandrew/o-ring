@@ -3,10 +3,42 @@
 #include "slides.h"
 #include <algorithm>
 #include <charconv>
+#include <limits>
 #include <optional>
 #include <vector>
 
 namespace oring::policy {
+
+using TrainingPairs=std::array<std::array<State,2>,5>;
+using Stride=std::array<double,14>;
+constexpr double training_rate=1.775;
+
+inline State read_stride_state(std::istream& in) {
+  State q;
+  if(!in.read(reinterpret_cast<char*>(q.data()),sizeof q))
+    throw std::runtime_error("Missing stride input");
+  for(float x:q) if(!std::isfinite(x)) throw std::runtime_error("Nonfinite stride input");
+  return q;
+}
+
+// The worker supplies the first two arm targets from each training placement.
+// Retain the median displacement in double precision. Rounding a synthetic
+// second pose and subtracting the measured start would change the stride.
+inline Stride read_training_stride(std::istream& in) {
+  TrainingPairs train;
+  for(auto& pair:train) for(auto& q:pair) {
+    q=read_stride_state(in);
+    if(q[6]!=0 || q[13]!=0) throw std::runtime_error("Unexpected training clip input");
+  }
+  Stride stride{};
+  for(int j=0;j<14;++j) if(j%7!=6) {
+    std::array<double,5> steps;
+    for(int i=0;i<5;++i) steps[i]=double(train[i][1][j])-train[i][0][j];
+    std::sort(steps.begin(),steps.end());
+    stride[j]=steps[2];
+  }
+  return stride;
+}
 
 // Each bit selects the source of one entire arm target. The script is
 // also run separately with its own grippers to measure reference poses.
@@ -17,6 +49,8 @@ struct PreviewPlan {
   std::optional<Chunk> start;
   bool replan_test=false;
   double fixed_speed=0;
+  std::vector<Chunk> crossed{};
+  std::optional<Stride> training_stride{};
 
   // One-interval swaps use saved predictions. For the longer handoff
   // the model must see its own observations again at frames 4, 8 and 12.
@@ -71,6 +105,29 @@ struct PreviewPlan {
   // The live controller gets just two rows of the verified handoff.
   // The separate script client supplies all of its own requests.
   static PreviewPlan bounded(std::string_view code,std::istream* in,std::string_view mode="--bounded") {
+    if(mode=="--measured") {
+      if(!in || code!="measured") throw std::runtime_error("Invalid measured start");
+      PreviewPlan result{code,{},handoff_frames,{},true,training_rate};
+      result.training_stride=read_training_stride(*in);
+      require_end(*in);
+      return result;
+    }
+    if(mode=="--cross") {
+      const bool arms=code=="arms" || code=="both";
+      const bool clips=code=="clips" || code=="both";
+      if(!in || (!arms && !clips && code!="base")) throw std::runtime_error("Invalid tape comparison");
+      PreviewPlan result{code,{},handoff_frames,{},true};
+      // Each tape contains all four applied chunks. Select before interpolation
+      // so a later replan cannot overwrite an earlier chunk's preview.
+      for(int frame=0;frame<handoff_frames;frame+=4) result.crossed.push_back(read_chunk(*in));
+      for(auto& chunk:result.crossed) {
+        const auto live=read_chunk(*in);
+        for(int i=0;i<16;++i) for(int j=0;j<14;++j)
+          if(j%7==6?clips:arms) chunk[i][j]=live[i][j];
+      }
+      require_end(*in);
+      return result;
+    }
     const bool full=mode=="--replan-full",fixed=mode=="--fixed-speed";
     const bool saved=mode=="--replan" || full,live=mode=="--steer";
     if(!saved && !live && !fixed && mode!="--bounded") throw std::runtime_error("Unknown handoff mode");
@@ -98,14 +155,26 @@ struct PreviewPlan {
     return result;
   }
 
-  // Evaluate at absolute knot indices so overlapping previews agree exactly.
+  // The measured controller always uses the same reset observation.
+  Chunk fixed_targets(int frame,const State& initial) const {
+    if(!training_stride) return fixed_targets(frame);
+    return fixed_targets(frame,initial,*training_stride,fixed_speed);
+  }
+
   // Only the arm angles in the scripted pair enter this control.
   Chunk fixed_targets(int frame) const {
-    if(!start || !fixed_speed || frame<0 || frame>=frames || frame%4)
+    if(!start || frame>=frames) throw std::runtime_error("Missing fixed-speed start");
+    std::array<double,14> stride{};
+    for(int j=0;j<14;++j) if(j%7!=6) stride[j]=double((*start)[1][j])-(*start)[0][j];
+    return fixed_targets(frame,(*start)[0],stride,fixed_speed);
+  }
+
+  // Evaluate at absolute knot indices so overlapping previews agree exactly.
+  static Chunk fixed_targets(int frame,const State& measured,const std::array<double,14>& stride,double speed) {
+    if(frame<0 || frame>=handoff_frames || frame%4 || (speed!=1.70 && speed!=1.775 && speed!=1.85))
       throw std::runtime_error("Invalid fixed-speed request");
-    const auto& initial=*start;
     auto progress=[&](int k) {
-      return k<=0?0.:std::min(seat_depth,1+(k-1)*fixed_speed);
+      return k<=0?0.:std::min(seat_depth,1+(k-1)*speed);
     };
     Chunk targets{};
     for(int i=0;i<16;++i) {
@@ -115,10 +184,7 @@ struct PreviewPlan {
       const double opening=progress(k-2)==seat_depth?0.:
                            progress(k-1)==seat_depth?135.:270*u*u*(3-2*u);
       for(int arm:{0,7}) {
-        for(int j=arm;j<arm+6;++j) {
-          const double stride=double(initial[1][j])-initial[0][j];
-          targets[i][j]=static_cast<float>(initial[0][j]+p*stride);
-        }
+        for(int j=arm;j<arm+6;++j) targets[i][j]=static_cast<float>(measured[j]+p*stride[j]);
         targets[i][arm+6]=static_cast<float>(opening/380);
       }
     }
@@ -126,7 +192,7 @@ struct PreviewPlan {
   }
 
   void apply(int frame,Chunk& prediction,const Chunk* previous=nullptr) const {
-    if(fixed_speed) throw std::runtime_error("Unexpected fixed-speed prediction");
+    if(fixed_speed || !crossed.empty()) throw std::runtime_error("Unexpected prediction in a tape or speed control");
     if(code=="original" || code=="tangent" || (replan_test && code!="script")) {
       if(!start || frame<0 || frame>=frames || frame%4 || (frame && !previous))
         throw std::runtime_error("Missing handoff history");
@@ -364,10 +430,50 @@ inline void test_fixed_speed() {
   }
 }
 
+inline void test_crossed_tapes() {
+  std::string bytes;
+  for(int k=0;k<8;++k) {
+    Chunk chunk{};
+    for(int i=0;i<16;++i) for(int j=0;j<14;++j) chunk[i][j]=1000*k+14*i+j;
+    bytes.append(reinterpret_cast<const char*>(&chunk),sizeof chunk);
+  }
+  for(std::string_view code:{"base","arms","clips","both"}) {
+    std::istringstream in(bytes);
+    const auto plan=PreviewPlan::bounded(code,&in,"--cross");
+    if(plan.frames!=16 || !plan.replan_test || plan.crossed.size()!=4 || plan.fixed_speed || plan.start)
+      throw std::runtime_error("Wrong tape comparison horizon");
+    for(int k=0;k<4;++k) for(int i=0;i<16;++i) for(int j=0;j<14;++j) {
+      const bool clip=j==6 || j==13;
+      const bool live=code=="both" || code==(clip?"clips":"arms");
+      if(plan.crossed[k][i][j]!=1000*k+14*i+j+(live?4000:0))
+        throw std::runtime_error("Changed crossed target or preview");
+    }
+  }
+  auto reject=[](std::string_view code,const std::string& data) {
+    std::istringstream in(data);
+    try { PreviewPlan::bounded(code,&in,"--cross"); }
+    catch(const std::runtime_error&) { return; }
+    throw std::runtime_error("Accepted malformed tape comparison");
+  };
+  for(auto code:{"","script","fixed","seat","arm","111"}) reject(code,bytes);
+  reject("both",bytes+"x");
+  reject("base",bytes.substr(0,bytes.size()-1));
+  reject("clips",bytes.substr(0,3*sizeof(Chunk)));
+  // Both inputs must be finite even when one is entirely discarded.
+  const float bad=std::numeric_limits<float>::quiet_NaN();
+  for(std::string_view code:{"base","both"}) {
+    auto corrupt=bytes;
+    const auto end=(code=="base"?8:4)*sizeof(Chunk);
+    corrupt.replace(end-sizeof bad,sizeof bad,reinterpret_cast<const char*>(&bad),sizeof bad);
+    reject(code,corrupt);
+  }
+}
+
 inline void test_preview() {
   test_bounded_handoff();
   test_replans();
   test_fixed_speed();
+  test_crossed_tapes();
   Chunk script{},learned{};
   for(int k=0;k<16;++k) for(int j=0;j<14;++j) {
     script[k][j]=1+14*k+j;
@@ -395,6 +501,23 @@ inline void test_preview() {
     throw std::runtime_error("Accepted malformed preview");
   };
   const auto rows=bytes.substr(0,2*sizeof(State));
+  const std::string pairs(10*sizeof(State),'\0');
+  reject([] { PreviewPlan::bounded("measured",nullptr,"--measured"); });
+  reject([&] { std::istringstream in(pairs); PreviewPlan::bounded("fixed",&in,"--measured"); });
+  reject([&] { std::istringstream in(pairs); PreviewPlan::bounded("measured",&in,"--measured").apply(0,learned); });
+  for(const auto& bad:{pairs.substr(1),pairs+"x",rows,bytes})
+    reject([&] { std::istringstream in(bad); PreviewPlan::bounded("measured",&in,"--measured"); });
+  for(int j:{0,6,13}) {
+    std::string bad=pairs;
+    const float value=j?.25f:std::numeric_limits<float>::infinity();
+    bad.replace(9*sizeof(State)+j*sizeof(float),sizeof value,reinterpret_cast<const char*>(&value),sizeof value);
+    reject([&] { std::istringstream in(bad); PreviewPlan::bounded("measured",&in,"--measured"); });
+  }
+  reject([] { PreviewPlan::bounded("base",nullptr,"--cross"); });
+  reject([&] {
+    std::istringstream in(bytes+bytes+bytes+bytes);
+    PreviewPlan::bounded("base",&in,"--cross").apply(0,learned);
+  });
   for(auto code:{"seat","axis","script","original",""})
     reject([&] { std::istringstream in(rows); PreviewPlan::bounded(code,&in,"--fixed-speed"); });
   reject([] { PreviewPlan::bounded("fixed",nullptr,"--fixed-speed"); });

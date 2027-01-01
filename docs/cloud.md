@@ -622,13 +622,53 @@ Both clip requests ramp to 270 µm of nominal opening over the first 2.5 command
 
 Test 1.70, 1.775 and 1.85 strides per target on 96 aligned nodes. Repeat the midpoint on 144 nodes. Verify every overlapping preview and all shared command bytes across meshes. Require the independent C++ replay to match each run. Compare [clearance and uninterrupted four-pad contact](../STATUS.md#fixed-speed-approach) over the same 16 commands.
 
+### Arm and clip contributions
+
+Use phase `cross` with fixed kernels and the primed tracker. Prepare one new GitHub draft and set `$tag` to its tag. Keep the verified pilot and private [live recordings](../STATUS.md#replan-recordings) and [fixed-speed recordings](../STATUS.md#fixed-speed-recordings) available. No weights or new inference are required.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run cross --plate AB --grid repeat --tool hook --fixed-kernels --primed --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run cross --plate AB --grid fixed --tool hook --fixed-kernels --primed --video-draft $tag
+```
+
+Each of these commands reserves three CPU workers before dispatch, one each for A1, A2 and B1. Each has eight cores, 16 GiB of memory and an hour including restarts. The workers share one app. A timeout stops the app. The launcher verifies each completed bundle, uploads its recording and writes its index entry as it arrives. Inspect and commit each batch before starting the next. To retry one worker, use its plate and numbered grid, for example `--plate A --grid repeat2`.
+
+The [input checks](../cloud/replan.py) match the split, start, seed, timestep and control settings. `repeat` uses the first π0.5 reply repeated at each request. `fixed` uses 1.775 strides per target and the fixed clip schedule. The second source in both comparisons is the recorded live seating run.
+
+| Panel | Arm targets | Clip requests |
+|---|---|---|
+| Baseline | Baseline | Baseline |
+| π0.5 arms | Live recording | Baseline |
+| π0.5 clips | Baseline | Live recording |
+| π0.5 both | Live recording | Live recording |
+
+The [C++ replay](../src/simulation/preview.h) selects channels 6 and 13 for the clips and the other twelve channels for the arms, counting from zero. Swap all 16 rows of each chunk separately before interpolation. Flattening the four chunks to just the executed commands would lose earlier previews. Both unmodified controls must reproduce their original states, terminal measurements, overlap and load intervals. Check every selected byte and require the independent native replay to match.
+
+For a metric with values B, A, C and L in panel order, compare A − B and L − C for the arm effect. Compare C − B and L − A for the clip effect. The difference L − A − C + B measures interaction. Report guard stops separately. No hybrid receives a new reply after the trajectories diverge.
+
+### Measured starting joints
+
+Use the same phase, pilot, tag and controller settings as the [arm and clip comparisons](#arm-and-clip-contributions).
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run cross --plate AB --grid measured --tool hook --fixed-kernels --primed --video-draft $tag
+```
+
+This command reserves one worker and runs the three starts in parallel. The [worker](../cloud/stride_check.py) verifies the training manifests and sends ten rows per plate to C++. Each row contains arm targets and zeros in the clip channels. The controller reads the joints at reset, uses 1.775 strides per target and keeps the same depth and clip schedule as the fixed midpoint. It receives no validation targets or model predictions.
+
+The [stride check](../src/simulation/stride_check.cpp) takes the componentwise median of the first six-joint displacement on each arm from training episodes 1–5 of the same plate. Starting from the measured reset joints, generate the fixed midpoint commands before reading the archived tape. Compare all 64 rows across the four previews, including 16 executed targets. The check leaves the fixture reset unchanged.
+
+### Speed and clip limits
+
+To count how often speed limits bound the live run, use `raw` and `applied` in the private `seat` results. For each arm, let `d` equal the second applied arm target minus the first. For executed targets 2–10 use chunk `(k - 2) // 4`, row `2 + (k - 2) % 4`, accounting for the two carried arm targets. Project the raw request minus the preceding applied target onto `d` and divide the dot product by `dot(d,d)`. Count values below 1.70 and above 1.85 separately. Target 11 reaches the depth cap. For clips, compare raw channels 6 and 13 times 380 µm with the 260–280 µm band at targets 2–11, using chunk `k // 4` and row `k % 4`. Exclude the opening ramp and commanded closure.
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, `paths` for scripted and learned arm trajectories, `preview` for first-interval swaps, `armhandoff` for three replans, `handoffcontact` for the transition to learned targets, `handoffimpulse` for CPU impulse checks, `handoffguards` for arm and clip comparisons, `bounded` for live replans, `replan` for recorded and live clearance checks, `speed` for a fixed-speed approach on one start, or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, `paths` for scripted and learned arm trajectories, `preview` for first-interval swaps, `armhandoff` for three replans, `handoffcontact` for the transition to learned targets, `handoffimpulse` for CPU impulse checks, `handoffguards` for arm and clip comparisons, `bounded` for live replans, `replan` for recorded and live clearance checks, `speed` for a fixed-speed approach on one start, `cross` for the arm and clip swaps and measured starts, or `reference` for the sphere drop |
 | `allow_comparison` | Enable `approachcheck` only if the allocation covers validation after continued training |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |

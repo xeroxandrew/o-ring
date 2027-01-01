@@ -1,6 +1,7 @@
 """PowerShell entry point. All amounts and infrastructure settings stay private."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import contextlib
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -277,6 +278,13 @@ def reconcile():
     print(f"Workspace metered {total:.8f}, items {items:.8f}, billed {billed:.8f}. Provider readings may lag.")
 
 
+def _reconcile_after_run():
+    try:
+        reconcile()
+    except Exception:
+        print("Reconciliation pending. Reservation retained.")
+
+
 def _adapter_source(rows, pins, raw_index, reload):
     from cloud import adapt, ten
 
@@ -418,6 +426,101 @@ def _adapter_result(volume, key, commit, source, report, previous, *, experiment
     print("Verified LoRA", "reload" if previous else "update", "on ten demonstrations.")
 
 
+def _publish(result, volume, key, commit, plate, tool, video_draft, draft):
+    public = artifacts.validate_public(result["record"] if draft is not None else result)
+    if public["artifact_id"] != key or public["git_commit"] != commit:
+        raise Blocked("Run provenance mismatch.")
+    # Verify the private bundle before sending any recording to GitHub.
+    persisted, _ = artifacts.read_remote(volume, key)
+    if persisted != public:
+        raise Blocked("Persisted metadata mismatch.")
+    entry = public
+    if draft is not None:
+        entry = artifacts.recording(public, recording_name(tool, plate, public))
+        artifacts.merge(public, RECORDINGS, private=True)
+        upload_video(video_draft, draft, entry, result["video"])
+    artifacts.merge(entry)
+    record("complete", artifact_id=key)
+    print(f"Verified {entry['artifact_id']}. Review the public index before committing.")
+
+
+def _cross_starts(plate, grid):
+    from cloud import replan
+
+    starts = [(plate, grid)]
+    if plate == "AB" and grid in ("fixed", "repeat"):
+        starts = [("A", grid+"1"), ("A", grid+"2"), ("B", grid+"1")]
+    if not all(replan.valid_grid(p, "cross", g) for p, g in starts):
+        raise Blocked("Expected fixed or repeat for AB, or one matching plate and numbered start.")
+    return starts
+
+
+def _cross(cfg, rows, starts, pins, commit, video_draft, draft):
+    from cloud import replan
+    from cloud.worker import make_job
+
+    volume = volume_name()
+    inputs = {}
+    for plate, grid in starts:
+        try:
+            replay = replan.cross_source(plate, grid, pins, lookup, volume)
+        except (IndexError, KeyError, OSError, TypeError, ValueError):
+            raise Blocked("Unable to verify the arm and clip recordings.") from None
+        if (replay.get("controller") != "primed" or replay.get("experiment") != "cross"
+                or replay.get("grid") != grid or replay.get("pins") != pins):
+            raise Blocked("Changed arm and clip comparison.")
+        inputs[artifacts.new_id()] = plate, grid, replay
+    if len(inputs) != len(starts):
+        raise Blocked("Expected distinct run identifiers.")
+
+    # Check the full batch before writing the first reservation. Account for
+    # pending inputs on both sides of max(reserved, metered - baseline).
+    metered, billed, _, _ = usage()
+    pending, reservations = Decimal(0), []
+    for key, (plate, grid, _) in inputs.items():
+        reserve = check(cfg, rows + reservations, metered + pending, billed, "cross")
+        pending += reserve
+        reservations.append(dict(event="reserve", phase="cross", experiment="cross", plate=plate,
+                                 tool="hook", grid=grid, artifact_id=key, commit=commit, amount=str(reserve),
+                                 workspace_metered=str(metered), workspace_billed=str(billed)))
+    app, job = make_job(volume, "cross")
+    for row in reservations:
+        record(**row)
+        print("Run reserved for", row["artifact_id"], flush=True)
+
+    remaining = set(inputs)
+    failed = 0
+    try:
+        with app.run(), ThreadPoolExecutor(max_workers=len(inputs)) as pool:
+            runs = {pool.submit(_bounded_call, app, job, key, commit, plate, "hook", video_draft,
+                                replay=replay, fixed_kernels=True): key for key, (plate, _, replay) in inputs.items()}
+            # Only the caller writes the ledger, manifests and GitHub draft.
+            for run in as_completed(runs):
+                key = runs[run]
+                plate, grid, _ = inputs[key]
+                try:
+                    result = run.result()
+                    if "failure" in result:
+                        stage = result["failure"]
+                        print(plate, grid, "Native diagnostic", result.get("detail", ""))
+                    else:
+                        _publish(result, volume, key, commit, plate, "hook", video_draft, draft)
+                        remaining.remove(key)
+                        continue
+                except Exception as exc:
+                    stage = type(exc).__name__
+                record("failed", artifact_id=key, stage=stage)
+                remaining.remove(key)
+                failed += 1
+                print(f"{plate} {grid} incomplete at {stage}. Reservation retained.")
+    finally:
+        for key in remaining:
+            record("failed", artifact_id=key, stage="interrupted")
+        _reconcile_after_run()
+    if failed:
+        raise Blocked(f"{failed} arm and clip comparison(s) incomplete. Check the ledger before retrying.")
+
+
 def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
            fixed_kernels=False, reload=False, primed=False, grid=None):
     from cloud.worker import make_job
@@ -429,7 +532,9 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
     sweep = experiment in HANDOFF_SWEEPS
     if experiment in HANDOFF_CONTACT and plate != "AB":
         raise Blocked("Handoff contact checks use both plates.")
-    if experiment in ("speed", *REPLANS):
+    if experiment == "cross":
+        starts = _cross_starts(plate, grid)
+    elif experiment in ("speed", *REPLANS):
         from cloud import replan
         if experiment == "speed" and plate == "B" and grid is None:
             grid = "valid1"
@@ -454,7 +559,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
                 raise Blocked("Expected the original handoff seed.")
         if grid not in GRIDS:
             raise Blocked("Expected a handoff contact grid.")
-    elif plate not in ("A", "B"):
+    elif plate not in ("A", "B") and experiment != "cross":
         raise Blocked("Use a single development plate.")
     if phase == "collection" and (fixed_kernels is not True or plate not in ("A", "B") or tool != "hook"):
         raise Blocked("Collection requires A or B, the hook and --fixed-kernels.")
@@ -548,7 +653,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
             previous = reload_from["summary"] if reload_from else None
         elif training:
             reload_from, previous = _adapter_source(rows, replay, raw_index, reload)
-        elif experiment == "speed":
+        elif experiment in ("speed", "cross"):
             from cloud import ten
             raw = (PRIVATE/"pilot-index.json").read_bytes()
             digest = hashlib.sha256(raw).hexdigest()
@@ -557,6 +662,8 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
                 raise Blocked("Expected the verified pilot index.")
             pins = json.loads(raw)
             ten.validate(pins)
+            if experiment == "cross":
+                return _cross(cfg, rows, starts, pins, commit, video_draft, draft)
             replay = dict(pins=pins, controller="primed", experiment="speed", grid=grid)
         elif experiment == "paired":
             replay = dict(_validation_source(rows), controller="primed" if primed else "hold")
@@ -636,21 +743,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
                 record("complete", artifact_id=key, windows=counts, index_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
                 print("Verified complete windows", counts)
                 return
-            public = artifacts.validate_public(result["record"] if station else result)
-            if public["artifact_id"] != key or public["git_commit"] != commit:
-                raise Blocked("Run provenance mismatch.")
-            # Verify the private bundle before sending any recording to GitHub.
-            persisted, _ = artifacts.read_remote(volume, key)
-            if persisted != public:
-                raise Blocked("Persisted metadata mismatch.")
-            entry = public
-            if station:
-                entry = artifacts.recording(public, recording_name(tool, plate, public))
-                artifacts.merge(public, RECORDINGS, private=True)
-                upload_video(video_draft, draft, entry, result["video"])
-            artifacts.merge(entry)
-            record("complete", artifact_id=key)
-            print(f"Verified {entry['artifact_id']}. Review the public index before committing.")
+            _publish(result, volume, key, commit, plate, tool, video_draft, draft if station else None)
         except Blocked:
             raise
         except Exception as exc:
@@ -659,10 +752,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
             record("failed", artifact_id=key, stage=label)
             raise Blocked("Run incomplete at " + label + ". Reservation retained.") from None
         finally:
-            try:
-                reconcile()
-            except Exception:
-                print("Reconciliation pending. Reservation retained.")
+            _reconcile_after_run()
     finally:
         lock.unlink()
 
@@ -725,11 +815,12 @@ def main():
     run = cmds.add_parser("run")
     run.add_argument("experiment", choices=tuple(PHASE), nargs="?", default="reference")
     run.add_argument("--plate", choices=("A", "B", "AB"), default="A",
-                     help="AB selects combined handoff and contact checks.")
+                     help="AB selects combined handoff, contact or parallel arm and clip checks.")
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")
     run.add_argument("--replay-from", metavar="ID", help="Source recording or comma-separated A,B handoff recordings")
-    run.add_argument("--grid", help="Handoff or replan grid, or a single speed start (valid1 or valid2).")
+    run.add_argument("--grid", help="Handoff, replan or speed grid. Cross accepts fixed or repeat for AB, "
+                                     "or the same name with a start number for a single plate.")
     run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning.")
     run.add_argument("--reload", action="store_true", help="Recheck the private LoRA adapter without training.")
     run.add_argument("--primed", action="store_true", help="Run both policies with the demonstration tracker.")

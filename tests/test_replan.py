@@ -9,6 +9,56 @@ def knot(x, clip=.5):
 
 
 class ReplanTests(unittest.TestCase):
+    def test_measured_plan_never_loads_archived_commands(self):
+        lookup = Mock(side_effect=AssertionError)
+        source = r.cross_source("AB", "measured", {}, lookup, None)
+        self.assertEqual(source, dict(experiment="cross", controller="primed", grid="measured", pins={}))
+        self.assertEqual(r._plan("AB", "cross", "measured"), [
+            ("valid1", "A", "measured"), ("valid2", "A", "measured"), ("valid1", "B", "measured")])
+        for plate in ("A", "B", "C"):
+            with self.assertRaises(ValueError):
+                r.check_cross(plate, source)
+        for key in ("starts", "prefix", "recordings"):
+            with self.assertRaises(ValueError):
+                r.check_cross("AB", dict(source, **{key: {}}))
+        lookup.assert_not_called()
+
+    def test_cross_uses_only_the_three_matched_starts(self):
+        for plate, number in (("A", "1"), ("A", "2"), ("B", "1")):
+            for baseline in ("fixed", "repeat"):
+                self.assertEqual(r._plan(plate, "cross", baseline+number),
+                                 [("valid"+number, baseline, v) for v in ("base", "arms", "clips", "both")])
+        for plate, grid in (("B", "repeat2"), ("A", "fixed"), ("A", "holdout1"), ("C", "fixed1"), ("B", None)):
+            with self.assertRaises(ValueError):
+                r._plan(plate, "cross", grid)
+
+    def test_cross_checks_all_preview_channels_and_original_controls(self):
+        base = b"".join(knot(i, .25) for i in range(64))
+        both = b"".join(knot(-i, .75) for i in range(64))
+        arms = b"".join(knot(-i, .25) for i in range(64))
+        clips = b"".join(knot(i, .75) for i in range(64))
+        item = dict(outcome="prefix", states=[[0]*19], steps=1365328, terminal={}, overlap_m=0,
+                    **dict.fromkeys(r.LOADS, .15))
+        pin = dict(prefix=base+both, label="fixed", state=[0]*14,
+                   controls=dict.fromkeys(("base", "both"), r._control_digest(item)))
+        for variant, tape in zip(r.SWAPS, (base, arms, clips, both), strict=True):
+            run = dict(item, variant=variant)
+            r._verify_cross(run, pin, tape)
+            self.assertEqual((run["requests"], run["baseline"], run["applied"]), (0, "fixed", tape.hex()))
+            for j in range(14):
+                # Include the unused tail of the last preview.
+                bad = bytearray(tape)
+                bad[-r.WIDTH+j*4] ^= 1
+                with self.assertRaisesRegex(ValueError, "command"):
+                    r._verify_cross(run, pin, bad)
+            with self.assertRaises(ValueError):
+                r._verify_cross(dict(run, states=[[1]*19]), pin, tape)
+            if variant in pin["controls"]:
+                with self.assertRaisesRegex(ValueError, "reproduce"):
+                    r._verify_cross(dict(run, both_final_s=.14), pin, tape)
+            else:
+                r._verify_cross(dict(run, outcome="plate_clearance"), pin, tape[:r.CHUNK])
+
     def test_speed_jobs_keep_one_complete_start(self):
         for plate, mode in (("A", "valid1"), ("A", "valid2"), ("B", "valid1")):
             self.assertEqual(r._plan(plate, "speed", mode),

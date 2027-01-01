@@ -197,6 +197,8 @@ _RECORDINGS = {"handoffseed": {**_LINKED, "name": "YAM handoff command replay",
                          "description": "Check clearance and continuous loading through live replans."},
                "speed": {**_LINKED, "name": "YAM fixed-speed approach",
                          "description": "Compare three approach rates and a denser ring without model input."},
+               "cross": {**_LINKED, "name": "YAM arm and clip contributions",
+                         "description": "Swap arm and clip commands between matched seating runs."},
                "armhandoff": {**_LINKED, "name": "YAM arm control handoff",
                                "description": "Return arm control to the policy after two scripted targets."},
                "preview": {**_LINKED, "name": "YAM first arm target and preview",
@@ -296,7 +298,7 @@ def recording(bundle, alias):
     combined = isinstance(alias, str) and alias.startswith("hook-ab-")
     contact = bundle["name"] in {_RECORDINGS[k]["name"] for k in
                                  ("handoffseed", "handoffcontact", "handoffimpulse", "handoffguards")}
-    if bundle["name"] != _RECORDINGS["armhandoff"]["name"] and combined != contact:
+    if bundle["name"] not in {_RECORDINGS[k]["name"] for k in ("armhandoff", "cross")} and combined != contact:
         raise ValueError("Recording plate does not match the experiment")
     return _index_row({
         "type": "recording", "access": "public", "measurements": "private",
