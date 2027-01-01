@@ -140,7 +140,7 @@ def _compare(trials, mode):
                                         offset=paths._offsets(r, ref) if ref else None))
 
 
-def evaluate(build, run, plate, source, execute, mark):
+def evaluate(build, run, plate, source, execute, mark, *, remaining):
     cases = _cases(plate)
     if (source["controller"] != "primed" or set(source["starts"]) != {mode for mode, _ in cases}
             or any(source["starts"][m]["label"] != label for m, label in cases)):
@@ -173,6 +173,8 @@ def evaluate(build, run, plate, source, execute, mark):
         else:
             cmd.append(build/(mode+".bin"))
             client = _Live(models[label])
+        # Bound each process by the original launch deadline after a preemption.
+        cmd = ["timeout", "--kill-after=2s", str(remaining()), *cmd]
         times = policy.episode(cmd, client, "refined", seed, WINDOW, lambda _: None)
         result, = csv.reader((out/"result.csv").read_text().splitlines())
         item = policy.check(result, times, "refined", WINDOW, after_first=16)

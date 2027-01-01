@@ -569,7 +569,7 @@ Use the 49-update adapter on A1 and A2 and the one-update adapter on B1. For eac
 
 Both handoffs start with the same two scripted arm targets. At frames 0, 4, 8 and 12, π0.5 sees the current three camera views and joint state. It returns 16 targets. The original handoff replaces its preview at each replan. The bounded handoff keeps arm targets 4 and 5 from the last applied prediction as targets 0 and 1 of the next. Those two targets set the endpoint and outgoing direction of the preceding segment. Apply the [tangent limit](#handoff-guards) to indices 2 through 15 using the **initial** stride throughout. Both clip channels always come from the new prediction.
 
-Check the first four commands or earlier stop against the recorded control, compare noise draws on shared requests and replay the applied targets from reset in C++. Tool offsets use the last sampled solve shared with the script. Terminal clearance uses the final solve of each run, even between camera exposures. Keep both command streams and the measurements private.
+Check the first four commands or earlier stop against the recorded control, compare noise draws on shared requests and replay the applied targets from reset in a second C++ simulation. The two simulations run concurrently and must produce identical results. A single launch deadline covers any replacement workers. Tool offsets use the last sampled solve shared with the script. Terminal clearance uses the final solve of each run, even between camera exposures. Keep both command streams and the measurements private.
 
 ## Private limits
 

@@ -86,6 +86,23 @@ class LaunchTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(launch.Blocked):
                 launch.check(dict(cfg, phase=launch.PHASE[name]), [], 0, 0, "armhandoff")
 
+    def test_bounded_launch_shares_one_deadline_across_restarts(self):
+        app, job = Mock(), Mock()
+        with patch("cloud.launch.time.time", return_value=123), patch("cloud.launch.threading.Timer") as timer:
+            for failure in (False, True):
+                timer.reset_mock()
+                job.remote.reset_mock()
+                job.remote.side_effect = TimeoutError if failure else None
+                if failure:
+                    with self.assertRaises(TimeoutError):
+                        launch._bounded_call(app, job, "input", fixed_kernels=True)
+                else:
+                    self.assertIs(launch._bounded_call(app, job, "input", fixed_kernels=True), job.remote.return_value)
+                timer.assert_called_once_with(3600, app.stop)
+                timer.return_value.start.assert_called_once_with()
+                timer.return_value.cancel.assert_called_once_with()
+                job.remote.assert_called_once_with("input", fixed_kernels=True, deadline=3723)
+
     def test_bounded_replans_use_their_own_gpu_reservations(self):
         cfg = dict(self.cfg, phase="bounded", gpu_second=2, gpu_overhead=7, gpu_reserve=280000,
                    max_runs=2, allocation=560000, lifetime_limit=800000, verified_credit=800000, workspace_limit=800000)
@@ -147,8 +164,11 @@ class LaunchTests(unittest.TestCase):
                        "handoff_contact", "handoff_contact_video", "handoff_impulse", "preview", "path_reference", "slides"):
             self.assertIn(f"/root/cloud/{module}.py", sources)
         replay = dict(controller="primed", parent={"updates": 1}, summary={"updates": 48})
-        opts = dict(plate="A", tool="hook", fixed_kernels=True, video_draft="station-bounded-replans", replay=replay)
-        for change in (dict(plate="AB"), dict(plate="C"), dict(tool="probe"), dict(fixed_kernels=False),
+        now = datetime.now(UTC).timestamp()
+        opts = dict(plate="A", tool="hook", fixed_kernels=True, video_draft="station-bounded-replans", replay=replay,
+                    deadline=now+3550)
+        for change in (dict(deadline=None), dict(deadline=now-1), dict(deadline=now+7200), dict(deadline=float("nan")),
+                       dict(plate="AB"), dict(plate="C"), dict(tool="probe"), dict(fixed_kernels=False),
                        dict(video_draft="local.mp4"), dict(video_draft=None), dict(replay=dict(replay, retry={})),
                        dict(replay=dict(replay, grid="mesh")), dict(replay=dict(replay, controller="hold")),
                        dict(replay=dict(replay, parent={"updates": 2})), dict(replay=dict(replay, summary={"updates": 1}))):
@@ -162,6 +182,7 @@ class LaunchTests(unittest.TestCase):
                 result = job("art_"+"1"*32, "a"*40, **dict(opts, plate=plate))
                 self.assertEqual(result["failure"], "simulation")
                 self.assertEqual(evaluate.call_args.args[2:4], (plate, replay))
+                self.assertLessEqual(evaluate.call_args.kwargs["remaining"](), 3550)
 
     @patch("cloud.launch.command", side_effect=AssertionError)
     def test_arm_handoff_requires_primed_fixed_kernels_and_a_release(self, command):

@@ -278,17 +278,27 @@ def make_job(volume_name: str, experiment: str):
         scaledown_window=2,
     )
     def run_job(artifact_id: str, commit: str, plate: str, tool: str, video_draft=None, replay=None,
-                fixed_kernels=False) -> dict:
+                fixed_kernels=False, deadline=None) -> dict:
         import hashlib
         import json
         import re
         import shutil
         import subprocess
         import tempfile
+        import time
         from pathlib import Path
+
+        def remaining():
+            if experiment != "bounded":
+                return None
+            seconds = deadline - time.time()
+            if not 0 < seconds <= 3610:
+                raise TimeoutError("Live handoff deadline")
+            return seconds
 
         stage = "inputs"
         try:
+            remaining()
             from cloud.artifacts import VIDEO_LIMIT, VIDEO_TAG, register, verify
             if not re.fullmatch(r"art_[0-9a-f]{32}", artifact_id) or not re.fullmatch(
                 r"[0-9a-f]{40}", commit
@@ -360,7 +370,7 @@ def make_job(volume_name: str, experiment: str):
 
             def execute(*args, cwd="/root"):
                 return subprocess.run(
-                    args, cwd=cwd, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+                    args, cwd=cwd, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=remaining()
                 ).stdout
 
             def test_contact(build, run):
@@ -547,6 +557,7 @@ def make_job(volume_name: str, experiment: str):
                 def mark(label):
                     nonlocal stage
                     stage = label
+                    remaining()
 
                 if paired:
                     if experiment == "bounded":
@@ -567,7 +578,8 @@ def make_job(volume_name: str, experiment: str):
                         from cloud.slides import evaluate, render_report
                     else:
                         from cloud.validation import evaluate, render_report
-                    evaluate(build, run, plate, replay, execute, mark)
+                    options = {"remaining": remaining} if experiment == "bounded" else {}
+                    evaluate(build, run, plate, replay, execute, mark, **options)
                 elif experiment == "outward":
                     from cloud.outward import evaluate, render_report
                     evaluate(build, run, plate, replay, execute, mark)
