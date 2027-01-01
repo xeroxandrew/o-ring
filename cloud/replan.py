@@ -159,6 +159,11 @@ def _verify_lift(item, pin, tape):
     if (not tape.startswith(pin["prefix"]) or len(tape) not in (5*CHUNK, 6*CHUNK, 7*CHUNK)
             or adapt.digest(item["states"][:16]) != pin["expected"]):
         raise ValueError("Lift changed the seated approach")
+    _check_lift_targets(tape)
+    item.update(requests=0, applied=tape.hex())
+
+
+def _check_lift_targets(tape):
     seat = collection.JOINTS.unpack_from(tape, 3*CHUNK+3*WIDTH)
     for offset in range(4*CHUNK, len(tape), CHUNK):
         chunk = list(collection.JOINTS.iter_unpack(tape[offset:offset+CHUNK]))
@@ -169,7 +174,6 @@ def _verify_lift(item, pin, tape):
             raise ValueError("Changed lift preview")
         if any(q[0] != seat[0] or q[4:] != seat[4:] or not all(map(math.isfinite, q)) for q in chunk):
             raise ValueError("Changed receiver, wrist or clips")
-    item.update(requests=0, applied=tape.hex())
 
 
 def cross_source(plate, grid, pins, lookup, volume):
@@ -524,6 +528,32 @@ def _verify_mesh(results):
             raise ValueError("Mesh changed fixed-speed commands")
 
 
+def _read_rollout(out, tape, trace, windows, horizon, **case):
+    result, = csv.reader((out/"result.csv").read_text().splitlines())
+    item = policy.check(result, windows, "refined", 4, after_first=16)
+    states = [list(map(float, row)) for row in csv.reader((out/"states.csv").read_text().splitlines())]
+    commands = handoff._commands(tape, len(trace), frames=max(horizon, handoff.FRAMES))
+    validation._check_trace(states, commands, item, trace, after_first=16)
+    loads = list(map(float, (out/"load.csv").read_text().split(",")))
+    item.update(zip(LOADS, loads, strict=True))
+    meta = json.loads((out/"scene.json").read_bytes())
+    item.update(**case,
+                horizon=horizon, states=states, frames=len(states), frame_starts_s=[s[1] for s in states],
+                replan_count=0, guard_pair=(out/"pair.txt").read_text(), slide_stop=(out/"slide_stop.txt").read_text(),
+                mujoco_version=meta["mujoco_version"])
+    if (len(states) > horizon or item["success"] or item["deposited"] or item["dt_s"] != 6.25e-6/16
+            or item["outcome"] in ("invalid_warning", "invalid_solver")
+            or item["outcome"] == "prefix" and (len(states) != horizon or
+                item["steps"] != {12: 1024000, 16: 1365328, 28: 2389328}[horizon])
+            or (item["slide_stop"] != "none") != (item["outcome"] == "slide_limit")
+            or not 0 <= loads[3] <= loads[1] <= loads[0] <= item["elapsed_s"]+1e-9
+            or not loads[3] <= loads[2] <= loads[0] or bool(loads[0]) != bool(item["engaged"])):
+        raise ValueError("Unexpected placement, load or horizon")
+    trace = paths._path(out, item)
+    item.update(trace=trace, samples=len(trace), terminal=trace[-1])
+    return item, meta, commands
+
+
 def evaluate(build, run, plate, source, execute, mark, *, remaining):
     from cloud import replan_video, retention_score
     experiment = source["experiment"]
@@ -607,35 +637,17 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
                 client = bounded._Live(models[label]) if live else _Recorded(pin)
             windows = policy.episode(cmd, client, "refined", seed, 4, lambda _: None)
             tape, trace = (out/"targets.bin").read_bytes(), client.trace
-        result, = csv.reader((out/"result.csv").read_text().splitlines())
-        item = policy.check(result, windows, "refined", 4, after_first=16)
-        states = [list(map(float, row)) for row in csv.reader((out/"states.csv").read_text().splitlines())]
-        commands = handoff._commands(tape, len(trace), frames=max(horizon, handoff.FRAMES))
-        validation._check_trace(states, commands, item, trace, after_first=16)
-        loads = list(map(float, (out/"load.csv").read_text().split(",")))
-        item.update(zip(LOADS, loads, strict=True))
-        meta = json.loads((out/"scene.json").read_bytes())
         title = f"Plate {p} · Start {mode[-1]}" if measured else TITLES[variant]
-        item.update(case=name, plate=p, mode=mode, seed=seed, nodes=nodes, label=label, variant=variant, title=title,
-                    horizon=horizon, live=live, states=states, frames=len(states), frame_starts_s=[s[1] for s in states],
-                    replan_count=0, guard_pair=(out/"pair.txt").read_text(), slide_stop=(out/"slide_stop.txt").read_text(),
-                    mujoco_version=meta["mujoco_version"])
-        if (len(states) > horizon or item["success"] or item["deposited"] or item["dt_s"] != 6.25e-6/16
-                or item["outcome"] in ("invalid_warning", "invalid_solver")
-                or item["outcome"] == "prefix" and (len(states) != horizon or
-                    item["steps"] != {12: 1024000, 16: 1365328, 28: 2389328}[horizon])
-                or (item["slide_stop"] != "none") != (item["outcome"] == "slide_limit")
-                or not 0 <= loads[3] <= loads[1] <= loads[0] <= item["elapsed_s"]+1e-9
-                or not loads[3] <= loads[2] <= loads[0] or bool(loads[0]) != bool(item["engaged"])
-                or live and (meta != starts[mode]["scene"] or states[0][5:19] != starts[mode]["state"])):
-            raise ValueError("Unexpected placement, load or horizon")
+        item, meta, commands = _read_rollout(out, tape, trace, windows, horizon, case=name, plate=p, mode=mode,
+                                             seed=seed, nodes=nodes, label=label, variant=variant, title=title, live=live)
+        states = item["states"]
+        if live and (meta != starts[mode]["scene"] or states[0][5:19] != starts[mode]["state"]):
+            raise ValueError("Unexpected live placement")
         if variant == "script":
             if (rec["scene"] != meta or client.observation != starts[mode]["observation"]
                     or list(map(list, commands)) != client.targets[:len(commands)]):
                 raise ValueError("Changed script")
             item["commands_sha256"] = rec["commands_sha256"]
-        trace = paths._path(out, item)
-        item.update(trace=trace, samples=len(trace), terminal=trace[-1])
         if measured:
             audit = stride_check.verify_measured(build, root, p, source["pins"], states[0][5:19], tape, pairs[p])
             item.update(requests=0, applied=tape.hex(), stride_check=audit)
