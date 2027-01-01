@@ -1,5 +1,65 @@
 # Results
 
+## Arm and clip contributions
+
+**The benefit depends on the comparison.** On A1, replaying updated arm targets added 15.818 ms of four-pad contact over repeating the first reply. Against [fixed speed](#fixed-speed-approach), the same arm targets added only 0.105 ms. On A2 and B1, fixed speed held contact longer and kept more clearance than the full model-driven approach.
+
+We kept both arms together and both clips together. Each swap replaces the indicated channels of the baseline with commands recorded during [live seating](#replan-clearance), including the previews used by the joint tracker. Each cell gives **final uninterrupted four-pad contact (ms) / minimum clearance (µm)**. Each pad must exceed 0.1 µN through the last solve.
+
+### Compared with fixed speed
+
+| Start | Fixed | Replace arms | Replace clips | Replace both |
+|---|---:|---:|---:|---:|
+| A1 | 152.948 / 30.740 | 153.052 / 31.120 | 156.103 / 33.455 | 156.170 / 33.533 |
+| A2 | 156.091 / 56.542 | 154.296 / 56.535 | 153.743 / 48.023 | 153.291 / 48.417 |
+| B1 | 153.007 / 31.230 | 153.088 / 31.610 | 150.809 / 21.127 | 150.889 / 21.506 |
+
+With the arms held to the same schedule, replacing fixed clip requests on A1 added 3.155 ms and 2.714 µm of clearance. On A2 and B1, it shortened contact by more than 2 ms and cost 8.519 and 10.103 µm of clearance. The arm targets alone changed clearance by less than 0.381 µm on each start.
+
+### Compared with repeating the first prediction
+
+| Start | Repeat first | Replace arms | Replace clips | Replace both |
+|---|---:|---:|---:|---:|
+| A1 | 139.968 / 41.003 | 155.786 / 41.223 | 140.510 / 33.522 | 156.170 / 33.533 |
+| A2 | 156.690 / 56.397 | 158.207 / 56.394 | 153.294 / 48.417 | 153.291 / 48.417 |
+| B1 | 156.036 / 41.785 | 155.862 / 41.713 | 151.142 / 21.594 | 150.889 / 21.506 |
+
+On A1 the left pair began its final contact 15.768 ms before all four pads stayed loaded. Replacing just the arm targets closed that gap. Replacing just the clips left a 15.606 ms gap. The updated clips cost 7.481–20.191 µm of clearance across the three starts with the original arm schedule.
+
+### What the controller allowed
+
+All 54 projected requests over targets 2–10 hit a [speed limit](docs/cloud.md#speed-and-clip-limits). Of these, 43 fell below 1.70 strides and 11 exceeded 1.85. For clip requests between opening and closure, 24 fell below 260 µm, 15 were in range and 21 exceeded 280 µm. The arm controller effectively reduced the model’s choice to two speeds.
+
+All 24 replays cleared the guards. Both unmodified controls reproduced the archived states, terminal measurements, overlap and contact intervals in each comparison. These swaps isolate recorded commands. A live policy could respond differently after a swap. A1 and A2 used the 49-update adapter, B1 the one-update adapter. Only compare variants within each start.
+
+### Starting without the scripted pair
+
+The [fixed controller](src/simulation/preview.h) seated both tools on all three starts using the measured reset joints and a preset stride per plate. We computed each joint’s median displacement between the first two targets of training demonstrations 1–5. No validation targets, clip predictions or later demonstration commands went to the controller.
+
+| Start | Final four-pad contact (ms) | Minimum clearance (µm) | Peak overlap (µm) | Largest command change (µrad) |
+|---|---:|---:|---:|---:|
+| A1 | 152.909 | 30.427 | 0.560 | 1.073 |
+| A2 | 156.293 | 56.543 | 0.300 | 1.073 |
+| B1 | 152.905 | 30.373 | 0.560 | 2.146 |
+
+The new stride changed 15 of 16 applied targets on each start. Relative to the original fixed midpoint, final contact changed by less than 0.202 ms and minimum clearance by less than 0.857 µm. All 64 preview rows per start matched the separate [reconstruction](src/simulation/stride_check.cpp).
+
+The [reset](src/physics/policy.h) still positions the arms using the fixture geometry. These runs establish seating from calibrated starts. They leave autonomous alignment and retention during lift open.
+
+### Arm and clip recordings
+
+All 27 runs used fixed kernels, 96 aligned nodes, 0.390625 µs steps, the progressive floor and the original guards. Peak overlap stayed below 0.800 µm against a 5 µm limit. Each run completed 16 commands over 533.33125 ms and matched an independent C++ replay. Each of seven builds passed 20 native tests. The three starts are reused across comparisons.
+
+| Start | Fixed baseline | Repeated first reply |
+|---|---|---|
+| A1 | [hook-a-69f049411f3f](https://github.com/xeroxandrew/o-ring/releases/download/station-arm-clip-contributions/hook-a-69f049411f3f.mp4) [`899f978`](https://github.com/xeroxandrew/o-ring/commit/899f97877a1f5a8f34adbdf1ec857f584a649850) | [hook-a-6c4270987c11](https://github.com/xeroxandrew/o-ring/releases/download/station-arm-clip-contributions/hook-a-6c4270987c11.mp4) [`78e2089`](https://github.com/xeroxandrew/o-ring/commit/78e208952b91d15f1971625d2f1ef2c501e5d2d0) |
+| A2 | [hook-a-e06ffa561fe5](https://github.com/xeroxandrew/o-ring/releases/download/station-arm-clip-contributions/hook-a-e06ffa561fe5.mp4) [`899f978`](https://github.com/xeroxandrew/o-ring/commit/899f97877a1f5a8f34adbdf1ec857f584a649850) | [hook-a-ef619be27f94](https://github.com/xeroxandrew/o-ring/releases/download/station-arm-clip-contributions/hook-a-ef619be27f94.mp4) [`78e2089`](https://github.com/xeroxandrew/o-ring/commit/78e208952b91d15f1971625d2f1ef2c501e5d2d0) |
+| B1 | [hook-b-ab644e1209d8](https://github.com/xeroxandrew/o-ring/releases/download/station-arm-clip-contributions/hook-b-ab644e1209d8.mp4) [`899f978`](https://github.com/xeroxandrew/o-ring/commit/899f97877a1f5a8f34adbdf1ec857f584a649850) | [hook-b-89441816a940](https://github.com/xeroxandrew/o-ring/releases/download/station-arm-clip-contributions/hook-b-89441816a940.mp4) [`78e2089`](https://github.com/xeroxandrew/o-ring/commit/78e208952b91d15f1971625d2f1ef2c501e5d2d0) |
+
+Measured starting joints on both plates · [hook-ab-55cea9c8b177](https://github.com/xeroxandrew/o-ring/releases/download/station-arm-clip-contributions/hook-ab-55cea9c8b177.mp4) [`8e35133`](https://github.com/xeroxandrew/o-ring/commit/8e35133ff9a2d77cde48aa8562a610d903739e3d)
+
+[All recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-arm-clip-contributions) · [Commands and inputs](docs/cloud.md#arm-and-clip-contributions)
+
 ## Fixed-speed approach
 
 **The fixed-speed controller seated both tools without model input on A1, A2 and B1.** At the middle rate, all four pads stayed loaded for the final 153–156 ms. [Live π0.5](#replan-clearance) held contact 3.2 ms longer on A1. Fixed speed held it 2.8 ms longer on A2 and 2.1 ms longer on B1.

@@ -46,6 +46,8 @@ With [fresh predictions](STATUS.md#live-bounded-replans), all three bounded hand
 
 [A fixed-speed controller](STATUS.md#fixed-speed-approach) seated both tools without model input on the same three starts. It still used the first two scripted arm targets for each placement. At the middle rate, the final four-pad contact interval was within 3.3 ms of live π0.5 on every start. [Watch A1](https://github.com/xeroxandrew/o-ring/releases/download/station-fixed-speed/hook-a-ed26ce064f5b.mp4) · [Watch A2](https://github.com/xeroxandrew/o-ring/releases/download/station-fixed-speed/hook-a-bf5156882a14.mp4) · [Watch B1](https://github.com/xeroxandrew/o-ring/releases/download/station-fixed-speed/hook-b-2f82c602407a.mp4)
 
+[Swapping arms and clips separately](STATUS.md#arm-and-clip-contributions) showed where fresh predictions helped on A1. The arm targets gained 15.8 ms of contact over repeating the first reply and just 0.1 ms over fixed speed. [Starting from measured joints](STATUS.md#starting-without-the-scripted-pair) also seated both tools on all three calibrated starts without validation targets. [Watch all three](https://github.com/xeroxandrew/o-ring/releases/download/station-arm-clip-contributions/hook-ab-55cea9c8b177.mp4) · [All comparisons](https://github.com/xeroxandrew/o-ring/releases/tag/station-arm-clip-contributions)
+
 ## Run the station
 
 Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5. See the [contact and camera checks](docs/cloud.md#contact-and-camera-checks) to reproduce the refinement. For [repeatable first predictions](STATUS.md#first-prediction-across-workers), use [the same compiler setting](docs/cloud.md#first-prediction-across-workers) on both runs.
