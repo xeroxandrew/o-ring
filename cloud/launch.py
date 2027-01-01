@@ -451,30 +451,48 @@ def _publish(result, volume, key, commit, plate, tool, video_draft, draft):
 
 
 def _batch_starts(experiment, plate, grid):
-    from cloud import replan
-
-    groups = {"cross": ("fixed", "repeat"), "retention": ("core", "mix")}[experiment]
-    if plate == "AB" and (grid in groups or experiment == "retention" and grid == "all"):
-        selected = groups if grid == "all" else (grid,)
-        starts = [(p, group+i) for group in selected for p, i in (("A", "1"), ("A", "2"), ("B", "1"))]
+    starts = [(plate, grid)]
+    if experiment == "offset":
+        from cloud import offset
+        if (plate, grid) == ("AB", "all"):
+            starts = [("A", "valid1"), ("A", "valid2"), ("B", "valid1")]
+        valid = all(offset.valid_grid(p, g) for p, g in starts)
     else:
-        starts = [(plate, grid)]
-    if not all(replan.valid_grid(p, experiment, g) for p, g in starts):
+        from cloud import replan
+        groups = {"cross": ("fixed", "repeat"), "retention": ("core", "mix")}[experiment]
+        if plate == "AB" and (grid in groups or experiment == "retention" and grid == "all"):
+            selected = groups if grid == "all" else (grid,)
+            starts = [(p, group+i) for group in selected for p, i in (("A", "1"), ("A", "2"), ("B", "1"))]
+        valid = all(replan.valid_grid(p, experiment, g) for p, g in starts)
+    if not valid:
         raise Blocked("Expected a comparison group for AB, or one matching plate and numbered start.")
     return starts
 
 
 def _launch_batch(cfg, rows, experiment, starts, pins, commit, video_draft, draft):
-    from cloud import replan
     from cloud.worker import make_job
 
     volume = volume_name()
     inputs = {}
-    source = replan.retention_source if experiment == "retention" else replan.cross_source
+    adapters = {}
+    if experiment == "offset":
+        from cloud.offset import check_source, source
+        continued, _ = _approach_source(rows, "approachcheck")
+        prior = _validation_source(rows)
+        if (continued["pins"] != pins or prior["pins"] != pins or prior["summary"] != continued["parent"]
+                or continued["key"] == prior["key"] or continued["controller"] != "primed"):
+            raise Blocked("Changed offset comparison adapters or pilot.")
+        adapters = dict(key=continued["key"], summary=continued["summary"],
+                        parent=continued["parent"], prior_key=prior["key"])
+    else:
+        from cloud import replan
+        source = replan.retention_source if experiment == "retention" else replan.cross_source
     for plate, grid in starts:
         try:
-            replay = source(plate, grid, pins, lookup, volume)
-        except (IndexError, KeyError, OSError, TypeError, ValueError):
+            replay = dict(source(plate, grid, pins, lookup, volume), **adapters)
+            if experiment == "offset":
+                check_source(plate, replay)
+        except (IndexError, KeyError, OSError, StopIteration, TypeError, ValueError):
             raise Blocked("Unable to verify the seating recordings.") from None
         if (replay.get("controller") != "primed" or replay.get("experiment") != experiment
                 or replay.get("grid") != grid or replay.get("pins") != pins):
@@ -826,13 +844,13 @@ def main():
     run = cmds.add_parser("run")
     run.add_argument("experiment", choices=tuple(PHASE), nargs="?", default="reference")
     run.add_argument("--plate", choices=("A", "B", "AB"), default="A",
-                     help="AB selects combined handoff, contact or parallel seating and retention checks.")
+                     help="AB selects combined handoff, contact or parallel seating, retention and offset checks.")
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")
     run.add_argument("--replay-from", metavar="ID", help="Source recording or comma-separated A,B handoff recordings")
     run.add_argument("--grid", help="Handoff, replan or speed grid. For AB, cross accepts fixed, repeat or measured. "
                                      "Retention accepts core, mix or all. Append a start number to core or mix "
-                                     "for a single worker.")
+                                     "for a single worker. Offset takes all for AB, valid1 for A or B, or valid2 for A.")
     run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning.")
     run.add_argument("--reload", action="store_true", help="Recheck the private LoRA adapter without training.")
     run.add_argument("--primed", action="store_true", help="Run both policies with the demonstration tracker.")

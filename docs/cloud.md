@@ -658,6 +658,20 @@ This command reserves one worker and runs the three starts in parallel. The [wor
 
 The [stride check](../src/simulation/stride_check.cpp) takes the componentwise median of the first six-joint displacement on each arm from training episodes 1–5 of the same plate. Starting from the measured reset joints, generate the fixed midpoint commands before reading the archived tape. Compare all 64 rows across the four previews, including 16 executed targets. The check leaves the fixture reset unchanged.
 
+### Matched plate offsets
+
+Use phase `offset`, the same validated adapters as [live seating](../STATUS.md#replan-clearance), and the three reference [lift recordings](../STATUS.md#lift-recordings). Set `$tag` to a fresh GitHub draft release.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run offset --plate AB --grid all --tool hook --fixed-kernels --primed --video-draft $tag
+```
+
+Three single-A100 workers run concurrently, one per start. Each runs six trials and their independent C++ replays with a shared one-hour deadline. Use `--plate A --grid valid1`, `--plate A --grid valid2` or `--plate B --grid valid1` to select one worker. Each video shows fixed and live together, first at −25 µm, then zero, then +25 µm along world X.
+
+The [fixture loader](../src/physics/calibration.h) translates the plate and seated ring together. Positive X points toward the receiver. It checks the displacement, ring rest lengths, fixed bases and camera poses after compilation. The [controller](../src/simulation/policy.cpp) keeps the reset joints and the first two arm targets from the nominal placement. Every pair uses the same seed, camera settings, prompt and guards. Only the live arm and clip controller requests predictions, from fresh frames 0, 4, 8 and 12 when reached. It limits arm motion to the original insertion direction. The fixed baseline uses 1.775 strides per target and its own clip schedule. Both use the [same lift rule](#lift-after-seating).
+
+The [worker](../cloud/offset.py) checks each pair’s starting views, joints and fixed commands. In the private summary, check both zero-offset `matched_reference` flags and the live `matched_calls` flag before comparing offsets. `changed_pixels` counts reset pixels that changed from nominal in the overhead and two wrist cameras. `from_nominal` compares executed seating targets up to the earlier stop. Read `outcome` for the stop and `lift.passed` for retention. An early guard can leave rise and slip unmeasured.
+
 ### Lift after seating
 
 Use phase `retention` with the private pilot index and the seven [seating recordings](../STATUS.md#arm-and-clip-contributions). Set `$tag` to a fresh draft release. The launcher checks all inputs and reserves six CPU workers before starting them together.
