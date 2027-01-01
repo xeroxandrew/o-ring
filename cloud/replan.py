@@ -1,4 +1,4 @@
-"""Compare replan interventions on saved replies before asking for fresh observations."""
+"""Compare fixed approaches, saved replies and live replans at the same starts."""
 
 from concurrent.futures import ThreadPoolExecutor
 import csv
@@ -7,6 +7,7 @@ import json
 import math
 from pathlib import Path
 import struct
+import subprocess
 
 from cloud import adapt, bounded, collection, handoff, paired, path_reference, paths, pi05, policy, validation
 from cloud.scene import make_station
@@ -20,11 +21,13 @@ ISOLATE = ("tangent", "fresh", "carry", "raw")
 CORRECTIONS = ("axis", "tube")
 CLIP = ("axis", "edge", "cap", "joint")
 SEATING = ("reach", "seat")
+RATES = {"slow": 1.70, "fixed": 1.775, "fast": 1.85, "dense": 1.775}
 TITLES = {"tangent": "Carry + stride", "fresh": "Stride only", "carry": "Carry only", "raw": "Neither",
           "axis": "Along axis", "tube": "Bounded drift", "script": "Script",
           "edge": "Carry right clip", "cap": "Cap right clip", "joint": "Carry + cap",
           "reach": "Depth limit", "seat": "Depth + grip",
-          "mesh": "144 nodes, saved replies", "repeat": "96 nodes, first reply only"}
+          "mesh": "144 nodes, saved replies", "repeat": "96 nodes, first reply only",
+          **{v: f"{rate:g} strides · {144 if v == 'dense' else 96} nodes" for v, rate in RATES.items()}}
 LOADS = ("left_longest_s", "left_final_s", "both_longest_s", "both_final_s")
 WIDTH = collection.JOINTS.size
 CHUNK = handoff.CHUNK_BYTES
@@ -33,6 +36,8 @@ CHUNK = handoff.CHUNK_BYTES
 def valid_grid(plate, experiment, grid):
     if plate not in RECORDINGS:
         return False
+    if experiment == "speed":
+        return any(mode == grid for mode, _ in bounded._cases(plate))
     if experiment == "steer":
         return grid in (*CORRECTIONS, *SEATING)
     return experiment == "replan" and (grid in ("isolate1", "compare", "fit", "refine") or plate == "A" and grid == "isolate2"
@@ -42,6 +47,9 @@ def valid_grid(plate, experiment, grid):
 def _plan(plate, experiment, grid):
     if not valid_grid(plate, experiment, grid):
         raise ValueError("Unknown replan comparison")
+    if experiment == "speed":
+        # One start per worker keeps the four rates and mesh controls together.
+        return [(grid, "fixed-speed", v) for v in RATES]
     cases = bounded._cases(plate)
     if grid.startswith("isolate"):
         cases = [c for c in cases if c[0] == "valid"+grid[-1]]
@@ -283,23 +291,67 @@ def _verify(item, client, tape, pin):
     item.update(raw=[r.hex() for r in raw], applied=tape.hex(), requests=n)
 
 
+def _script_pair(root, plate, pins, case):
+    # Only the two arm poses reach the simulator. Clear even the scripted clips.
+    script, _, rec = path_reference.reference(root, plate, pins, case)
+    prefix = b"".join(collection.JOINTS.pack(*q[:6], 0, *q[7:13], 0) for q in script.targets[:2])
+    return dict(label="fixed-speed", seed=case["seed"], prefix=prefix, scene=rec["scene"],
+                state=script.states[0], commands_sha256=rec["commands_sha256"])
+
+
+def _fixed_run(cmd, out):
+    # No inference pipe. Count the native chunks for the shared trace checks.
+    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+    if proc.stdout:
+        raise ValueError("Unexpected inference request")
+    tape = (out/"targets.bin").read_bytes()
+    return tape, range(0, len(tape), CHUNK)
+
+
+def _verify_fixed(item, pin, tape, meta):
+    if meta != pin["scene"] or item["states"][0][5:19] != pin["state"]:
+        raise ValueError("Changed fixed-speed start")
+    for offset in range(CHUNK, len(tape), CHUNK):
+        if tape[offset:offset+12*WIDTH] != tape[offset-12*WIDTH:offset]:
+            raise ValueError("Fixed-speed preview changed at a boundary")
+    for q, start in zip(collection.JOINTS.iter_unpack(tape), collection.JOINTS.iter_unpack(pin["prefix"])):
+        if q[:6] != start[:6] or q[7:13] != start[7:13]:
+            raise ValueError("Changed first two arm targets")
+    item.update(requests=0, applied=tape.hex(), commands_sha256=pin["commands_sha256"],
+                strides_per_target=RATES[item["variant"]])
+
+
+def _verify_mesh(results):
+    for mode in {item["mode"] for item in results}:
+        pairs = {item["variant"]: item["applied"] for item in results if item["mode"] == mode}
+        # A guard may stop one mesh earlier. Compare every common chunk.
+        a, b = pairs["fixed"], pairs["dense"]
+        if not a or not b or not (a.startswith(b) or b.startswith(a)):
+            raise ValueError("Mesh changed fixed-speed commands")
+
+
 def evaluate(build, run, plate, source, execute, mark, *, remaining):
     from cloud import replan_video
-    experiment, grid = source["experiment"], source["grid"]
+    experiment = source["experiment"]
+    fixed = experiment == "speed"
+    grid = source["grid"]
     plan = _plan(plate, experiment, grid)
     live = experiment == "steer"
-    horizon = 16 if live or source["recording"] == FOURTH or grid == "refine" else 12
+    horizon = 16 if fixed or live or source["recording"] == FOURTH or grid == "refine" else 12
     root = Path("/artifacts")
     mark("replan-fixtures")
     scenes = {}
-    for nodes in ([96, 144] if grid == "refine" else [96]):
+    for nodes in ([96, 144] if fixed or grid == "refine" else [96]):
         fixture = build/f"ring-{nodes}.xml"
         scenes[nodes] = build/f"station-{nodes}.xml"
         execute(build/"oring_fixture", plate, str(nodes), "0.00000625", fixture)
         make_station(Path("/opt/yam"), scenes[nodes], fixture, clip=True, flexible=True, capture=True, opposed=True)
     placements = {c["mode"]: c for c, _ in validation.cases(plate)[::2]}
-    for mode in {r[0] for r in plan}:
-        (build/(mode+".bin")).write_bytes(source["starts"][mode]["prefix"])
+    modes = {r[0] for r in plan}
+    inputs = ({m: _script_pair(root, plate, source["pins"], placements[m]) for m in modes}
+              if fixed else source["starts"])
+    for mode in modes:
+        (build/(mode+".bin")).write_bytes(inputs[mode]["prefix"])
     if live:
         starts = validation._starts(root, plate, source["pins"])
         models = paired.models(root, source["pins"], source["key"], source["summary"], mark,
@@ -307,35 +359,42 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
 
     def rollout(trial):
         mode, label, variant = trial
-        case, pin = placements[mode], source["starts"][mode]
+        case, pin = placements[mode], inputs[mode]
         seed, name = case["seed"], mode+"-"+variant
         if pin["label"] != label or pin["seed"] != seed:
             raise ValueError("Unexpected replan case")
         out, frames = build/name/"out", build/name/"frames"
         out.mkdir(parents=True)
         frames.mkdir()
-        nodes = 144 if variant == "mesh" else 96
+        nodes = 144 if variant in ("mesh", "dense") else 96
         if variant == "repeat":
             pin = dict(pin, saved=pin["saved"][:1]*4)
         elif variant == "mesh":
             pin = dict(pin, observation=None)
-        cmd = [build/"oring_policy", scenes[nodes], out, frames, plate, "refined", "4", str(seed),
-               "--replan-full" if horizon == 16 and not live else "--"+experiment, mode,
+        flag = "--replan-full" if horizon == 16 and not live else "--"+experiment
+        if fixed:
+            flag = "--fixed-speed"
+        cmd = [build/"oring_policy", scenes[nodes], out, frames, plate, "refined", "4", str(seed), flag, mode,
                "seat" if grid == "refine" else variant]
-        if variant == "script":
-            client, _, rec = path_reference.reference(root, plate, source["pins"], case)
-            client.refine_after_first = True
-        else:
+        if variant != "script":
             cmd.append(build/(mode+".bin"))
-            client = bounded._Live(models[label]) if live else _Recorded(pin)
         cmd = ["timeout", "--kill-after=2s", str(remaining()), *cmd]
-        times = policy.episode(cmd, client, "refined", seed, 4, lambda _: None)
+        if fixed:
+            tape, trace = _fixed_run(cmd, out)
+            windows = trace
+        else:
+            if variant == "script":
+                client, _, rec = path_reference.reference(root, plate, source["pins"], case)
+                client.refine_after_first = True
+            else:
+                client = bounded._Live(models[label]) if live else _Recorded(pin)
+            windows = policy.episode(cmd, client, "refined", seed, 4, lambda _: None)
+            tape, trace = (out/"targets.bin").read_bytes(), client.trace
         result, = csv.reader((out/"result.csv").read_text().splitlines())
-        item = policy.check(result, times, "refined", 4, after_first=16)
-        tape = (out/"targets.bin").read_bytes()
+        item = policy.check(result, windows, "refined", 4, after_first=16)
         states = [list(map(float, row)) for row in csv.reader((out/"states.csv").read_text().splitlines())]
-        commands = handoff._commands(tape, len(client.trace))
-        validation._check_trace(states, commands, item, client.trace, after_first=16)
+        commands = handoff._commands(tape, len(trace))
+        validation._check_trace(states, commands, item, trace, after_first=16)
         loads = list(map(float, (out/"load.csv").read_text().split(",")))
         item.update(zip(LOADS, loads, strict=True))
         meta = json.loads((out/"scene.json").read_bytes())
@@ -358,12 +417,17 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
             item["commands_sha256"] = rec["commands_sha256"]
         trace = paths._path(out, item)
         item.update(trace=trace, samples=len(trace), terminal=trace[-1])
-        _verify(item, client, tape, pin)
+        if fixed:
+            _verify_fixed(item, pin, tape, meta)
+        else:
+            _verify(item, client, tape, pin)
         return item
 
     mark("replan-rollouts")
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(rollout, plan))
+    if fixed:
+        _verify_mesh(results)
     mark("replan-video")
     count = replan_video.compose(build, plate, results)
     with (run/"trajectory.csv").open("w", newline="") as stream, (run/"validation.csv").open("w", newline="") as table:
@@ -375,12 +439,17 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
         for item in results:
             trajectory.writerows(dict(r, case=item["case"]) for r in item.pop("trace"))
             scores.writerow(item)
-    protocol = dict(compiler_flag=pi05.FIXED_KERNELS, weights=pi05.REVISION, openpi=pi05.OPENPI,
+    protocol = dict(compiler_flag=pi05.FIXED_KERNELS,
                     controller="primed", split=adapt.digest(source["pins"]), grid=grid, live=live,
-                    adapters=[source[k]["adapter"] for k in ("parent", "summary")],
-                    recording=source["recording"], progressive=True, nodes=sorted(scenes) if grid == "refine" else 96,
-                    learned_grippers=grid not in ("clip", "fit", "refine", *SEATING), clip_mode=grid,
-                    horizon=horizon, fps=30, chunk=16, window=4, after_first=16, prompt=policy.PROMPTS["ring"])
+                    progressive=True, nodes=sorted(scenes) if len(scenes) > 1 else 96,
+                    learned_grippers=not fixed and grid not in ("clip", "fit", "refine", *SEATING),
+                    clip_mode="speed" if fixed else grid,
+                    horizon=horizon, fps=30, chunk=16, window=4, after_first=16)
+    if fixed:
+        protocol.update(rates=RATES, scripted_arm_targets=2, model_input=False)
+    else:
+        protocol.update(weights=pi05.REVISION, openpi=pi05.OPENPI, recording=source["recording"],
+                        adapters=[source[k]["adapter"] for k in ("parent", "summary")], prompt=policy.PROMPTS["ring"])
     collection._dump(run/"summary.json", dict(
         plate=plate, tool="hook", experiment=experiment, protocol=protocol, results=results,
         frames=sum(r["frames"] for r in results), video_frames=count, steps=sum(int(r["steps"]) for r in results),
@@ -398,6 +467,8 @@ def render_report(run, tag):
         rows.append("<tr>"+"".join(f"<td>{escape(str(c))}</td>" for c in values)+"</tr>")
     csp = _policy(tag).replace("script-src 'unsafe-inline'", "script-src 'none'")
     label = "Live feedback" if data["protocol"]["live"] else "Saved predictions"
+    if data["experiment"] == "speed":
+        label = "Fixed speed without model input"
     html = f"""<!doctype html><html lang="en"><meta charset="utf-8">{csp}
 <title>{label}</title><style>body{{font:16px system-ui;max-width:1150px;margin:3em auto;color:#18384a}}
 table{{border-collapse:collapse;width:100%}}td,th{{text-align:right;padding:7px;border-bottom:1px solid #ccc}}

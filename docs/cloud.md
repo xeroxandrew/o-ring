@@ -602,13 +602,33 @@ The [seating rule](../src/simulation/handoff_guards.h) advances 1.70–1.85 stri
 
 Check [clearance and continuous contact](../STATUS.md#replan-clearance) separately. The native replay must agree with each run. The mesh check also requires identical applied targets to the live run. The repeated-reply control reuses the entire first prediction at every request and runs the same controller. Keep observations, commands and per-solve measurements private.
 
+### Fixed-speed approach
+
+Use phase `speed`, a new GitHub draft and the private validation scripts. The launcher checks the pilot index against its completed readback. The worker verifies the selected scripts and initial states. Each job uses eight CPU cores and 16 GiB of memory with one hour across restarts. It needs no GPU, model weights, adapters or saved predictions.
+
+Run one placement at a time. Plate B defaults to `valid1`. Plate A requires `valid1` or `valid2`. Check the recording and commit its index entry before starting the next job.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run speed --plate B --tool hook --fixed-kernels --primed --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run speed --plate A --grid valid1 --tool hook --fixed-kernels --primed --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run speed --plate A --grid valid2 --tool hook --fixed-kernels --primed --video-draft $tag
+```
+
+The [worker](../cloud/replan.py) extracts the same two scripted arm poses as the [live seating comparison](#replan-clearance) and clears both clip channels. The native process reads no model input. The worker closes standard input and rejects any inference request. Cameras record motion for review.
+
+For each arm, the [C++ controller](../src/simulation/preview.h) takes the six-joint difference `d = q1 - q0`. It keeps the first two targets and commands `q0 + min(17.73, 1 + (k - 1) * rate) * d` for subsequent targets, counting from zero. The advance is constant in joint space until the last shortened step. The primed tracker interpolates the targets and uses feedback at each solve. Tool speed in Cartesian space can vary.
+
+Both clip requests ramp to 270 µm of nominal opening over the first 2.5 commanded strides using cubic smoothstep. Keep that request at the depth target, halve it at the next target and set it to zero one target later. Closure depends on commanded progress.
+
+Test 1.70, 1.775 and 1.85 strides per target on 96 aligned nodes. Repeat the midpoint on 144 nodes. Verify every overlapping preview and all shared command bytes across meshes. Require the independent C++ replay to match each run. Compare [clearance and uninterrupted four-pad contact](../STATUS.md#fixed-speed-approach) over the same 16 commands.
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, `paths` for scripted and learned arm trajectories, `preview` for first-interval swaps, `armhandoff` for three replans, `handoffcontact` for the transition to learned targets, `handoffimpulse` for CPU impulse checks, `handoffguards` for arm and clip comparisons, `bounded` for live replans, `replan` for recorded and live clearance checks, or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, `paths` for scripted and learned arm trajectories, `preview` for first-interval swaps, `armhandoff` for three replans, `handoffcontact` for the transition to learned targets, `handoffimpulse` for CPU impulse checks, `handoffguards` for arm and clip comparisons, `bounded` for live replans, `replan` for recorded and live clearance checks, `speed` for a fixed-speed approach on one start, or `reference` for the sphere drop |
 | `allow_comparison` | Enable `approachcheck` only if the allocation covers validation after continued training |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |
@@ -622,7 +642,7 @@ Check [rates](https://modal.com/pricing), eligible credits, storage and [workspa
 
 Use nonnegative amounts in one currency. The launcher uses the larger of reported usage and its itemized sum. Both can lag or include unrelated work. Reconcile again after metering settles. Failed runs retain their reservations in `.private/ledger.jsonl`. Preserve the ledger across cycles. If a launch stops unexpectedly, check the worker and its lock before resuming.
 
-A private `settle` event can release unused reservations once for a completed phase with explicit approval. It lists the completed runs in order and accounts for all metered usage since the first reservation. The launcher rejects releases for failed, incomplete or active phases and keeps the original records.
+A private `settle` event releases unused reservations from a completed phase with explicit approval. List the completed runs in order and account for all metered usage since the first reservation. Each further release requires separate approval. Record the amount already released in `previous_release` and only the new increment in `release`. The launcher checks their sum against the unused balance, rejects a lower meter reading and preserves all prior records. Failed, incomplete and active phases remain ineligible.
 
 ## Native build
 

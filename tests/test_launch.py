@@ -138,6 +138,39 @@ class LaunchTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(launch.Blocked):
                 launch.check(cfg, [], 0, 0, name)
 
+    def test_speed_uses_the_verified_pilot_without_a_checkpoint(self):
+        cfg = dict(phase="speed")
+        opts = dict(plate="A", grid="valid1", tool="hook", primed=True, fixed_kernels=True, video_draft="station-speed")
+        for change in (dict(primed=False), dict(fixed_kernels=False), dict(plate="AB"), dict(plate="C"),
+                       dict(grid=None), dict(grid="test1"), dict(plate="B", grid="valid2"),
+                       dict(replay_from="hook-a-"+"a"*12), dict(grid="seat"), dict(reload=True)):
+            with self.assertRaises(launch.Blocked):
+                launch.launch(cfg, "speed", **dict(opts, **change))
+        with (tempfile.TemporaryDirectory() as folder, patch.object(launch, "PRIVATE", Path(folder)),
+              patch.object(launch, "LEDGER", Path(folder)/"ledger"), patch.object(launch, "draft_id"),
+              patch.object(launch, "current_source"), patch.object(launch, "volume_name", return_value="example"),
+              patch.object(launch, "_approach_source", side_effect=AssertionError),
+              patch.object(launch, "_validation_source", side_effect=AssertionError),
+              patch("cloud.ten.validate") as validate, patch.object(launch, "usage", return_value=(0, 0, 0, 0)),
+              patch.object(launch, "check"), patch.object(launch, "record") as record, patch.object(launch, "reconcile"),
+              patch("cloud.worker.make_job", return_value=(Mock(), Mock())) as make, patch("builtins.print"),
+              patch.object(launch, "_bounded_call", return_value=dict(failure="simulation", detail="mock")) as run):
+            make.return_value[0].run.return_value = contextlib.nullcontext()
+            pilot = launch.PRIVATE/"pilot-index.json"
+            pilot.write_bytes(b"{}")
+            with self.assertRaisesRegex(launch.Blocked, "pilot index"):
+                launch.launch(cfg, "speed", **opts)
+            record.assert_not_called()
+            launch.LEDGER.write_text(json.dumps(dict(event="complete", index_sha256=hashlib.sha256(b"{}").hexdigest())))
+            for plate, grid in (("A", "valid1"), ("A", "valid2"), ("B", None)):
+                with self.assertRaisesRegex(launch.Blocked, "simulation"):
+                    launch.launch(cfg, "speed", **dict(opts, plate=plate, grid=grid))
+                self.assertEqual(run.call_args.kwargs, dict(fixed_kernels=True,
+                    replay=dict(controller="primed", experiment="speed", pins={}, grid=grid or "valid1")))
+            self.assertEqual(validate.call_count, 3)
+            self.assertEqual(launch.PHASE["speed"], "speed")
+            self.assertNotIn("speed", launch.GPU)
+
     def test_replan_checks_the_grid_and_records_the_pinned_selection(self):
         cfg = dict(phase="replan")
         app, job = Mock(), Mock()
@@ -186,7 +219,7 @@ class LaunchTests(unittest.TestCase):
     def test_replan_workers_share_a_deadline_but_only_steer_uses_a_gpu(self, execute):
         from cloud.worker import make_job
         execute.return_value.stdout = b"log"
-        for name, grid, memory in (("replan", "isolate1", 16384), ("steer", "axis", 65536)):
+        for name, grid, memory in (("replan", "isolate1", 16384), ("steer", "axis", 65536), ("speed", "valid2", 16384)):
             sdk = self.mock_modal()
             with patch.dict("sys.modules", {"modal": sdk}):
                 app, job = make_job("example", name)
@@ -204,12 +237,15 @@ class LaunchTests(unittest.TestCase):
             for mod in ("bounded", "bounded_video", "replan", "replan_video", "handoff_guards", "handoff_impulse"):
                 self.assertIn(f"/root/cloud/{mod}.py", sources)
             replay = dict(controller="primed", experiment=name, grid=grid, parent={"updates": 1}, summary={"updates": 48})
+            if name == "speed":
+                replay = dict(controller="primed", experiment=name, pins={}, grid=grid)
             opts = dict(plate="A", tool="hook", fixed_kernels=True, replay=replay, video_draft="station-example",
                         deadline=datetime.now(UTC).timestamp()+3550)
             execute.reset_mock()
             for change in (dict(plate="AB"), dict(fixed_kernels=False), dict(deadline=0),
                            dict(replay=dict(replay, grid="unknown")), dict(replay=dict(replay, experiment="bounded")),
-                           dict(replay=dict(replay, controller="hold")), dict(replay=dict(replay, retry={}))):
+                           dict(replay=dict(replay, controller="hold")), dict(replay=dict(replay, retry={})),
+                           dict(replay=dict(replay, parent={}))):
                 self.assertEqual(job("art_"+"1"*32, "a"*40, **dict(opts, **change))["failure"], "inputs")
             execute.assert_not_called()
             with patch("cloud.replan.evaluate", side_effect=StopIteration) as evaluate:

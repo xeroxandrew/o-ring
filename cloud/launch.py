@@ -93,7 +93,7 @@ def estimate(cfg, experiment=None):
 def outstanding(rows, phase):
     """Only settle unused headroom from a completed, previously approved phase."""
     total = Decimal(0)
-    groups, complete, failed, settled = {}, set(), set(), set()
+    groups, complete, failed, settled = {}, set(), set(), {}
     for row in rows:
         event = row["event"]
         if event == "reserve":
@@ -109,7 +109,11 @@ def outstanding(rows, phase):
             runs = groups.get(name, [])
             ids = [r["artifact_id"] for r in runs]
             release = amount(row["release"])
-            if (name == phase or name in settled or not ids or ids != row["completed"]
+            # Later approvals must name the cumulative amount already released.
+            # Replaying an old approval cannot release the same amount twice.
+            previous, last_meter = settled.get(name, (Decimal(0), Decimal(0)))
+            if (name == phase or amount(row.get("previous_release", 0)) != previous
+                    or not ids or ids != row["completed"]
                     or len(set(ids)) != len(ids) or not set(ids) <= complete - failed
                     or row["approved"] is not True or not release):
                 raise Blocked("Invalid reservation settlement.")
@@ -117,11 +121,12 @@ def outstanding(rows, phase):
             # this group. Never credit a failed or still running worker.
             gross = amount(row["workspace_metered"])
             start = amount(runs[0]["workspace_metered"])
-            if (gross < max(amount(r["workspace_metered"]) for r in runs)
-                    or release + gross - start > sum(amount(r["amount"]) for r in runs)):
+            cumulative = previous + release
+            if (gross < last_meter or gross < max(amount(r["workspace_metered"]) for r in runs)
+                    or cumulative + gross - start > sum(amount(r["amount"]) for r in runs)):
                 raise Blocked("Settlement exceeds unused reservations.")
             total -= release
-            settled.add(name)
+            settled[name] = cumulative, gross
     return total
 
 
@@ -424,8 +429,10 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
     sweep = experiment in HANDOFF_SWEEPS
     if experiment in HANDOFF_CONTACT and plate != "AB":
         raise Blocked("Handoff contact checks use both plates.")
-    if experiment in REPLANS:
+    if experiment in ("speed", *REPLANS):
         from cloud import replan
+        if experiment == "speed" and plate == "B" and grid is None:
+            grid = "valid1"
         if plate not in ("A", "B") or not grid or not replan.valid_grid(plate, experiment, grid):
             raise Blocked("Expected a replan grid for this plate and experiment.")
     elif not sweep and grid is not None:
@@ -541,6 +548,16 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
             previous = reload_from["summary"] if reload_from else None
         elif training:
             reload_from, previous = _adapter_source(rows, replay, raw_index, reload)
+        elif experiment == "speed":
+            from cloud import ten
+            raw = (PRIVATE/"pilot-index.json").read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
+            if not any(r["event"] == "complete" and r.get("index_sha256") == digest
+                       for r in rows):
+                raise Blocked("Expected the verified pilot index.")
+            pins = json.loads(raw)
+            ten.validate(pins)
+            replay = dict(pins=pins, controller="primed", experiment="speed", grid=grid)
         elif experiment == "paired":
             replay = dict(_validation_source(rows), controller="primed" if primed else "hold")
         elif sweep:
@@ -712,7 +729,7 @@ def main():
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")
     run.add_argument("--replay-from", metavar="ID", help="Source recording or comma-separated A,B handoff recordings")
-    run.add_argument("--grid", help="Named grid for a handoff or replan sweep.")
+    run.add_argument("--grid", help="Handoff or replan grid, or a single speed start (valid1 or valid2).")
     run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning.")
     run.add_argument("--reload", action="store_true", help="Recheck the private LoRA adapter without training.")
     run.add_argument("--primed", action="store_true", help="Run both policies with the demonstration tracker.")

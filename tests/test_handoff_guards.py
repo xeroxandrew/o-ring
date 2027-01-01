@@ -7,7 +7,7 @@ from cloud import handoff_guards as guards, launch
 
 
 class SettlementTests(unittest.TestCase):
-    def test_only_unused_completed_reservations_can_be_released_once(self):
+    def test_only_unused_completed_reservations_can_be_released(self):
         reserve = dict(event="reserve", phase="past", amount=10, artifact_id="a", workspace_metered=1)
         done = dict(event="complete", artifact_id="a")
         release = dict(event="settle", phase="past", completed=["a"], approved=True, release=7, workspace_metered=4)
@@ -23,6 +23,25 @@ class SettlementTests(unittest.TestCase):
                         [reserve, done, dict(release, workspace_metered=0)]):
             with self.assertRaises(launch.Blocked):
                 launch.outstanding(invalid, "new")
+
+    def test_followup_release_checks_prior_total_and_preserves_metered_usage(self):
+        a = dict(event="reserve", phase="past", amount=5, artifact_id="a", workspace_metered=1)
+        b = dict(a, artifact_id="b", workspace_metered=2)
+        first = dict(event="settle", phase="past", completed=["a", "b"], approved=True,
+                     release="2.50", workspace_metered=4)
+        history = [a, dict(event="complete", artifact_id="a"), b, dict(event="complete", artifact_id="b"), first]
+        second = dict(first, previous_release="2.50", release="1.50", workspace_metered=5)
+        last = dict(second, previous_release=4, release=2)
+        self.assertEqual(launch.outstanding(history + [second], "new"), 6)
+        self.assertEqual(launch.outstanding(history + [second, last], "new"), 4)
+        for extra in ([first], [second, second], [second, last, last], [last],
+                      [dict(second, previous_release="2.49")], [dict(second, release=0)],
+                      [dict(second, workspace_metered=3)], [dict(second, release="3.51")],
+                      [dict(second, completed=["b", "a"])], [dict(second, completed=["a"])],
+                      [dict(second, approved=False)], [dict(event="failed", artifact_id="b"), second],
+                      [second, dict(a, artifact_id="c")]):
+            with self.subTest(extra=extra), self.assertRaises(launch.Blocked):
+                launch.outstanding(history + extra, "new")
 
 
 class GuardTests(unittest.TestCase):

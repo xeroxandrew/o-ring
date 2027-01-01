@@ -16,6 +16,7 @@ struct PreviewPlan {
   int frames=0;
   std::optional<Chunk> start;
   bool replan_test=false;
+  double fixed_speed=0;
 
   // One-interval swaps use saved predictions. For the longer handoff
   // the model must see its own observations again at frames 4, 8 and 12.
@@ -70,11 +71,17 @@ struct PreviewPlan {
   // The live controller gets just two rows of the verified handoff.
   // The separate script client supplies all of its own requests.
   static PreviewPlan bounded(std::string_view code,std::istream* in,std::string_view mode="--bounded") {
-    const bool full=mode=="--replan-full";
+    const bool full=mode=="--replan-full",fixed=mode=="--fixed-speed";
     const bool saved=mode=="--replan" || full,live=mode=="--steer";
-    if(!saved && !live && mode!="--bounded") throw std::runtime_error("Unknown handoff mode");
-    PreviewPlan result{code,{},saved && !full?replan_frames:handoff_frames,{},saved || live};
-    if(!saved && code=="script" && !in) return result;
+    if(!saved && !live && !fixed && mode!="--bounded") throw std::runtime_error("Unknown handoff mode");
+    PreviewPlan result{code,{},saved && !full?replan_frames:handoff_frames,{},saved || live || fixed};
+    if(!saved && !fixed && code=="script" && !in) return result;
+    if(fixed) {
+      if(code=="fixed" || code=="dense") result.fixed_speed=1.775;
+      else if(code=="slow") result.fixed_speed=1.70;
+      else if(code=="fast") result.fixed_speed=1.85;
+      else throw std::runtime_error("Unknown fixed speed");
+    }
     const bool candidate=code=="axis" || code=="tube" || code=="reach" || code=="seat";
     const bool control=full ? code=="edge" || code=="cap" || code=="joint" :
                        code=="tangent" || code=="fresh" || code=="carry" || code=="raw";
@@ -91,7 +98,35 @@ struct PreviewPlan {
     return result;
   }
 
+  // Evaluate at absolute knot indices so overlapping previews agree exactly.
+  // Only the arm angles in the scripted pair enter this control.
+  Chunk fixed_targets(int frame) const {
+    if(!start || !fixed_speed || frame<0 || frame>=frames || frame%4)
+      throw std::runtime_error("Invalid fixed-speed request");
+    const auto& initial=*start;
+    auto progress=[&](int k) {
+      return k<=0?0.:std::min(seat_depth,1+(k-1)*fixed_speed);
+    };
+    Chunk targets{};
+    for(int i=0;i<16;++i) {
+      const int k=frame+i;
+      const double p=progress(k);
+      const double u=std::min(1.,p/2.5);
+      const double opening=progress(k-2)==seat_depth?0.:
+                           progress(k-1)==seat_depth?135.:270*u*u*(3-2*u);
+      for(int arm:{0,7}) {
+        for(int j=arm;j<arm+6;++j) {
+          const double stride=double(initial[1][j])-initial[0][j];
+          targets[i][j]=static_cast<float>(initial[0][j]+p*stride);
+        }
+        targets[i][arm+6]=static_cast<float>(opening/380);
+      }
+    }
+    return targets;
+  }
+
   void apply(int frame,Chunk& prediction,const Chunk* previous=nullptr) const {
+    if(fixed_speed) throw std::runtime_error("Unexpected fixed-speed prediction");
     if(code=="original" || code=="tangent" || (replan_test && code!="script")) {
       if(!start || frame<0 || frame>=frames || frame%4 || (frame && !previous))
         throw std::runtime_error("Missing handoff history");
@@ -294,9 +329,45 @@ inline void test_replans() {
     throw std::runtime_error("Unexpected lateral correction");
 }
 
+inline void test_fixed_speed() {
+  Chunk prefix{};
+  prefix[0][0]=3;
+  prefix[1][0]=4;
+  prefix[1][7]=-2;
+  auto plan=[&](std::string_view code,float clip) {
+    prefix[0][6]=prefix[1][13]=clip;
+    prefix[0][13]=prefix[1][6]=1-clip;
+    std::istringstream in(std::string(reinterpret_cast<const char*>(&prefix),2*sizeof(State)));
+    return PreviewPlan::bounded(code,&in,"--fixed-speed");
+  };
+  for(std::string_view code:{"slow","fixed","fast","dense"}) {
+    const auto control=plan(code,0),other=plan(code,1);
+    const double speed=code=="slow"?1.70:code=="fast"?1.85:1.775;
+    if(control.fixed_speed!=speed || !control.replan_test || control.frames!=16)
+      throw std::runtime_error("Invalid speed control");
+    Chunk previous{};
+    for(int frame:{0,4,8,12}) {
+      const auto targets=control.fixed_targets(frame);
+      if(targets!=other.fixed_targets(frame) ||
+         (frame && !std::equal(targets.begin(),targets.begin()+12,previous.begin()+4)))
+        throw std::runtime_error("Scripted clip dependence or changed fixed preview");
+      for(int i=0;i<16;++i) {
+        const int k=frame+i;
+        const double p=k==0?0:k>=11?17.73:1+(k-1)*speed;
+        const double opening=k==0 || k>=13?0:k==1?95.04:k==12?135:270;
+        if(targets[i][0]!=float(3+p) || targets[i][7]!=float(-2*p) ||
+           targets[i][6]!=float(opening/380) || targets[i][13]!=targets[i][6])
+          throw std::runtime_error("Unexpected fixed-speed approach or closure");
+      }
+      previous=targets;
+    }
+  }
+}
+
 inline void test_preview() {
   test_bounded_handoff();
   test_replans();
+  test_fixed_speed();
   Chunk script{},learned{};
   for(int k=0;k<16;++k) for(int j=0;j<14;++j) {
     script[k][j]=1+14*k+j;
@@ -324,6 +395,13 @@ inline void test_preview() {
     throw std::runtime_error("Accepted malformed preview");
   };
   const auto rows=bytes.substr(0,2*sizeof(State));
+  for(auto code:{"seat","axis","script","original",""})
+    reject([&] { std::istringstream in(rows); PreviewPlan::bounded(code,&in,"--fixed-speed"); });
+  reject([] { PreviewPlan::bounded("fixed",nullptr,"--fixed-speed"); });
+  reject([&] { std::istringstream in(rows); PreviewPlan::bounded("fixed",&in,"--steer"); });
+  reject([&] { std::istringstream in(bytes); PreviewPlan::bounded("fixed",&in,"--fixed-speed"); });
+  reject([&] { std::istringstream in(rows); PreviewPlan::bounded("fixed",&in,"--fixed-speed").apply(0,learned); });
+  reject([&] { std::istringstream in(rows); PreviewPlan::bounded("fixed",&in,"--fixed-speed").fixed_targets(3); });
   for(auto code:{"tangent","fresh","carry","raw","original"})
     reject([&] { std::istringstream in(rows); PreviewPlan::bounded(code,&in,"--steer"); });
   for(auto code:{"axis","tube","raw","fresh","carry"})
