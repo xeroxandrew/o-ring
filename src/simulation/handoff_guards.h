@@ -13,7 +13,7 @@ namespace oring::policy {
 
 // The initial two knots set each arm's stride for the whole handoff.
 // Recomputing it on a later preview would compound earlier corrections.
-inline void limit_strides(Chunk& targets,bool tangent,const Chunk& initial) {
+inline void limit_strides(Chunk& targets,bool tangent,const Chunk& initial,const State* boundary=nullptr) {
   using Vector=std::array<double,6>;
   auto norm=[](const Vector& x) {
     double sum=0;
@@ -24,8 +24,9 @@ inline void limit_strides(Chunk& targets,bool tangent,const Chunk& initial) {
     Vector stride;
     for(int j=0;j<6;++j) stride[j]=double(initial[1][arm+j])-initial[0][arm+j];
     const double radius=norm(stride)*(tangent?.5:1.);
-    for(int i=2;i<16;++i) {
-      const auto& prev=targets[i-1];
+    // Without carry, redecide knots 0 and 1 from the last executed knot.
+    for(int i=boundary?0:2;i<16;++i) {
+      const auto& prev=i?targets[i-1]:*boundary;
       auto& next=targets[i];
       if(radius==0) {
         std::copy_n(prev.begin()+arm,6,next.begin()+arm);
@@ -46,6 +47,162 @@ inline void limit_strides(Chunk& targets,bool tangent,const Chunk& initial) {
 
 inline void limit_strides(Chunk& targets,bool tangent) {
   limit_strides(targets,tangent,targets);
+}
+
+// The first two commanded poses define a line per arm. Use absolute knot
+// numbers so neither the origin nor the stride moves at a replan.
+inline void steer_arms(Chunk& targets,const Chunk& initial,int frame,bool axis) {
+  using Vector=std::array<double,6>;
+  auto dot=[](const Vector& a,const Vector& b) {
+    double sum=0;
+    for(int j=0;j<6;++j) sum+=a[j]*b[j];
+    return sum;
+  };
+  for(int arm:{0,7}) {
+    Vector stride;
+    for(int j=0;j<6;++j) stride[j]=double(initial[1][arm+j])-initial[0][arm+j];
+    const double squared=dot(stride,stride);
+    auto project=[&](Vector& point,const Vector& center,double radius) {
+      Vector delta;
+      for(int j=0;j<6;++j) delta[j]=point[j]-center[j];
+      const double length=std::sqrt(dot(delta,delta));
+      if(length<=radius) return;
+      const double scale=radius/length;
+      for(int j=0;j<6;++j) point[j]=center[j]+scale*delta[j];
+    };
+    for(int i=2;i<16;++i) {
+      const auto& prev=targets[i-1];
+      auto& next=targets[i];
+      if(squared==0) {
+        std::copy_n(prev.begin()+arm,6,next.begin()+arm);
+        continue;
+      }
+      Vector candidate;
+      if(axis) {
+        Vector step;
+        for(int j=0;j<6;++j) step[j]=double(next[arm+j])-prev[arm+j];
+        const double speed=std::clamp(dot(step,stride)/squared,.9,1.1);
+        for(int j=0;j<6;++j) candidate[j]=prev[arm+j]+speed*stride[j];
+      } else {
+        Vector advance,line;
+        for(int j=0;j<6;++j) {
+          candidate[j]=next[arm+j];
+          advance[j]=prev[arm+j]+stride[j];
+          line[j]=initial[0][arm+j]+(frame+i)*stride[j];
+        }
+        // Limit each correction, then bound its accumulated displacement.
+        project(candidate,advance,.5*std::sqrt(squared));
+        project(candidate,line,.125*std::sqrt(squared));
+      }
+      for(int j=0;j<6;++j) next[arm+j]=static_cast<float>(candidate[j]);
+    }
+  }
+}
+
+// Signed distance along the initial joint-space direction, in strides.
+inline double seat_progress(const State& q,const Chunk& initial,int arm) {
+  double along=0,squared=0;
+  for(int j=arm;j<arm+6;++j) {
+    const double stride=double(initial[1][j])-initial[0][j];
+    along+=(double(q[j])-initial[0][j])*stride;
+    squared+=stride*stride;
+  }
+  return squared?along/squared:0.;
+}
+
+// The first two arm knots are already committed. Project subsequent knots
+// onto the same axis until seating, then repeat the exact terminal pose.
+inline void seat_arms(Chunk& targets,const Chunk& initial,int frame,const Chunk* previous,bool grip) {
+  if(frame<0 || frame%4 || (frame && !previous)) throw std::runtime_error("Missing seating history");
+  constexpr double depth=17.73;
+  for(int arm:{0,7}) {
+    std::array<double,6> stride;
+    std::array<float,6> goal;
+    double squared=0;
+    for(int j=0;j<6;++j) {
+      stride[j]=double(initial[1][arm+j])-initial[0][arm+j];
+      squared+=stride[j]*stride[j];
+      goal[j]=static_cast<float>(initial[0][arm+j]+depth*stride[j]);
+    }
+    auto seated=[&](const State& q) {
+      return squared>0 && std::equal(goal.begin(),goal.end(),q.begin()+arm);
+    };
+    for(int i=2;i<16;++i) {
+      const auto& prev=targets[i-1];
+      auto& next=targets[i];
+      if(!squared || seated(prev)) {
+        std::copy(goal.begin(),goal.end(),next.begin()+arm);
+        continue;
+      }
+      double along=0;
+      for(int j=0;j<6;++j) along+=(double(next[arm+j])-prev[arm+j])*stride[j];
+      const double speed=std::clamp(along/squared,1.70,1.85);
+      const double position=std::min(depth,seat_progress(prev,initial,arm)+speed);
+      for(int j=0;j<6;++j) next[arm+j]=static_cast<float>(initial[0][arm+j]+position*stride[j]);
+    }
+    if(!grip) continue;
+    // Read the last two executed knots across a replan, never the discarded
+    // clip preview. Keep the seat knot open and close over two intervals.
+    auto history=[&](int i)->const State& { return i<0?(*previous)[4+i]:targets[i]; };
+    const int clip=arm+6;
+    for(int i=0;i<16;++i) {
+      auto& request=targets[i][clip];
+      if(frame+i>=2 && seated(history(i-1))) {
+        request=seated(history(i-2))?0.f:.5f*history(i-1)[clip];
+        continue;
+      }
+      const double u=std::clamp(seat_progress(targets[i],initial,arm)/2.5,0.,1.);
+      const double lower=260*u*u*(3-2*u)/380;
+      request=static_cast<float>(std::clamp(double(request),lower,280./380));
+    }
+  }
+}
+
+inline void test_seat_arms() {
+  Chunk initial{},previous{};
+  initial[1][0]=1;
+  initial[1][7]=-2;
+  for(int frame:{0,4,8,12}) {
+    Chunk grip{};
+    for(auto& q:grip) {
+      q[0]=q[7]=100;
+      q[1]=q[8]=5;
+      q[6]=frame==12?1.f:.1f;
+      q[13]=frame==12?0.f:1.f;
+    }
+    for(int i=0;i<2;++i) for(int arm:{0,7}) {
+      const auto& q=frame?previous[4+i]:initial[i];
+      std::copy_n(q.begin()+arm,6,grip[i].begin()+arm);
+    }
+    const auto raw=grip;
+    auto arms=grip;
+    const auto* last=frame?&previous:nullptr;
+    seat_arms(arms,initial,frame,last,false);
+    seat_arms(grip,initial,frame,last,true);
+    for(int i=0;i<16;++i) {
+      const int k=frame+i;
+      const double left=k?std::min(17.73,1+1.85*(k-1)):0;
+      const double right=k?std::min(17.73,1+1.70*(k-1)):0;
+      if(std::abs(grip[i][0]-left)>1e-5 || std::abs(grip[i][7]+2*right)>1e-5 ||
+         grip[i][1]!=0 || grip[i][8]!=0 || (k>=11 && (grip[i][0]!=17.73f || grip[i][7]!=-35.46f)))
+        throw std::runtime_error("Changed seating axis or depth");
+      for(int j=0;j<14;++j)
+        if(arms[i][j]!=(j%7==6?raw[i][j]:grip[i][j]))
+          throw std::runtime_error("Coupled seating and clip controls");
+      const double scale=k<12?1.:k==12?.5:0.;
+      const double opening=k==0?.1:k==1?260*.352/380:260./380;
+      if(std::abs(grip[i][6]-opening*scale)>1e-7 || std::abs(grip[i][13]-280./380*scale)>1e-7)
+        throw std::runtime_error("Changed seated clip history");
+    }
+    previous=grip;
+  }
+  initial[1][7]=0;
+  auto targets=initial;
+  targets[2][0]=2.75f;
+  targets[2][7]=1;
+  seat_arms(targets,initial,0,nullptr,true);
+  if(targets[2][0]!=2.75f || targets[2][7]!=0 || targets[15][13]!=0)
+    throw std::runtime_error("Lost model speed or moved stationary arm");
 }
 
 // Apply the correction before the tracker sees any preview.

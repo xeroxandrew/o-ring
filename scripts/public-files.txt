@@ -48,6 +48,8 @@ cloud/pi05.py
 cloud/policy.py
 cloud/preview.py
 cloud/preview_video.py
+cloud/replan.py
+cloud/replan_video.py
 cloud/recorded.py
 cloud/repeat.py
 cloud/report.py
@@ -148,6 +150,8 @@ tests/test_path_reference.py
 tests/test_paths.py
 tests/test_policy.py
 tests/test_preview.py
+tests/test_replan.py
+tests/test_replan_video.py
 tests/test_slides.py
 tests/test_publication.py
 tests/test_recorded.py
