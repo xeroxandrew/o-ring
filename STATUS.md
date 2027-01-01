@@ -1,5 +1,47 @@
 # Results
 
+## Live bounded replans
+
+**All three bounded handoffs reached two live replans. All three ran out of plate clearance before the third.** A1 briefly engaged the ring. Only the three scripts finished 16 commands with both left pads still loaded.
+
+| Start | Original handoff | Bounded handoff | Bounded peak overlap | Script |
+|---|---|---|---:|---|
+| A1 | Left inner slide at 88.321 ms | Right clearance at 380.875 ms | 0.798 µm | 16 commands |
+| A2 | 16 commands, no engagement | Left clearance at 311.645 ms | 0.993 µm | 16 commands |
+| B1 | Left clearance at 47.593 ms | Right clearance at 393.076 ms | 1.384 µm | 16 commands |
+
+We used the same three validation starts that informed the [first handoff limit](#handoff-guards). A1 and A2 use the 49-update adapter. B1 uses the one-update adapter. All nine runs use 96 aligned nodes, 0.390625 µs steps, the progressive floor and the 5 µm overlap guard. The simulation waits for each prediction. Sixteen commands cover 533.33125 ms.
+
+### What changed after the first prediction
+
+Both handoffs start with two scripted arm targets. The [bounded controller](src/simulation/preview.h) keeps the two arm targets that the preceding spline already used and bounds the next 14 relative to the original stride. Each request uses fresh camera views and joint state. Both clips take the new predictions immediately. On each bounded run, the limiter changed all 84 new arm targets across the three replies, including unused previews.
+
+The pad midpoints moved farther from the script at each replan. Distances below are left / right in mm, measured at the same solve as the script. The final comparison uses the last shared sample before the guard.
+
+| Start | Frame 4 at 133.331 ms | Frame 8 at 266.669 ms | Last shared sample | Time |
+|---|---:|---:|---:|---:|
+| A1 | 0.210 / 0.289 | 0.591 / 0.792 | 0.716 / 1.126 | 380.669 ms |
+| A2 | 0.383 / 0.498 | 0.924 / 0.971 | 1.117 / 1.127 | 311.000 ms |
+| B1 | 0.292 / 0.285 | 0.661 / 0.702 | 0.882 / 0.994 | 392.669 ms |
+
+On A1, both left pads carried load in samples from 214 to 266.669 ms and again from 328 to 333 ms. The heel was unloaded at the stop. Neither A2 nor B1 loaded both left pads together. The original A2 handoff reached the end without engaging and finished 27.4 mm and 54.2 mm from the scripted left and right tool mounts.
+
+### Which tool stopped
+
+At each bounded stop the swept shaft clearance fell just below the blade bend allowance. The rigid contact guard never fired. These are terminal guard values. The shaft bound covers all tracked parts except the terminal sphere.
+
+| Start | Solve | Arm | Tip clearance (µm) | Shaft clearance (µm) | Bend allowance (µm) |
+|---|---:|---|---:|---:|---:|
+| A1 | 975,040 | Right | 240.581 | 0.455864 | 0.456370 |
+| A2 | 797,811 | Left | 405.941 | 1.238828 | 1.239395 |
+| B1 | 1,006,275 | Right | 296.614 | 1.112965 | 1.113320 |
+
+The comparison changes both the stride limit and how the controller carries targets across replans. Isolate those two choices on the saved predictions before training again. Keep the clearance guard and check for sustained pad loading.
+
+[Plate A](https://github.com/xeroxandrew/o-ring/releases/download/station-bounded-replans/hook-a-5aca65bd141d.mp4) on [a1cc351](https://github.com/xeroxandrew/o-ring/commit/a1cc351adf77c30ac3db65db93226887e253f3f1) · [Plate B](https://github.com/xeroxandrew/o-ring/releases/download/station-bounded-replans/hook-b-b5a19f6f7ee5.mp4) on [03df3c6](https://github.com/xeroxandrew/o-ring/commit/03df3c690bb7af2d29df1e0e581e1e9273b1b492) · [Protocol and commands](docs/cloud.md#live-bounded-replans)
+
+All nine C++ replays matched over 8,588,379 solves before repeats. Both builds passed 19 native tests. The first prediction and opening state traces matched the recorded controls through four commands or the earlier guard. The first B worker was preempted and returned no measurements. The retry and A used concurrent replay and a shared launch deadline.
+
 ## Handoff guards
 
 **Bounding motion on both arms brought all 24 replays to the first replan at 133.33125 ms.** None engaged the ring. The check ends before the next prediction. It covers three validation starts across eight grids each.
@@ -57,7 +99,7 @@ We chose the tangent limit because it brought the left pads closer to the script
 | [192 nodes](https://github.com/xeroxandrew/o-ring/releases/download/station-handoff-guards/hook-ab-940234460b43.mp4) | [f3904a3](https://github.com/xeroxandrew/o-ring/commit/f3904a347f130c49f730e938b83b8b37a693be79) | 12 |
 | [96 and 144 nodes](https://github.com/xeroxandrew/o-ring/releases/download/station-handoff-guards/hook-ab-e46a8ba37185.mp4) | [a9cfe2b](https://github.com/xeroxandrew/o-ring/commit/a9cfe2b52a015d996d92832d6198a6f614d73ac5) | 12 |
 
-All 57 trials replayed exactly, with 16,718,011 solves before repeats. Each worker passed 19 native tests. In the two refinement runs, the limiter saw only the recorded handoff. The three shared runs reproduced the earlier target and state hashes. Peak loads still depend on the mesh and timestep. Test the next prediction with fresh observations before further training.
+All 57 trials replayed exactly, with 16,718,011 solves before repeats. Each worker passed 19 native tests. In the two refinement runs, the limiter saw only the recorded handoff. The three shared runs reproduced the earlier target and state hashes. Peak loads still depend on the mesh and timestep. The [live comparison](#live-bounded-replans) continues from those observations.
 
 [Protocol and commands](docs/cloud.md#handoff-guards) · [Issue #50](https://github.com/xeroxandrew/o-ring/issues/50)
 
