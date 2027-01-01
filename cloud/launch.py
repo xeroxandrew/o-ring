@@ -93,7 +93,7 @@ def estimate(cfg, experiment=None):
 def outstanding(rows, phase):
     """Only settle unused headroom from a completed, previously approved phase."""
     total = Decimal(0)
-    groups, complete, failed, settled = {}, set(), set(), set()
+    groups, complete, failed, settled = {}, set(), set(), {}
     for row in rows:
         event = row["event"]
         if event == "reserve":
@@ -109,7 +109,11 @@ def outstanding(rows, phase):
             runs = groups.get(name, [])
             ids = [r["artifact_id"] for r in runs]
             release = amount(row["release"])
-            if (name == phase or name in settled or not ids or ids != row["completed"]
+            # Later approvals must name the cumulative amount already released.
+            # Replaying an old approval cannot release the same amount twice.
+            previous, last_meter = settled.get(name, (Decimal(0), Decimal(0)))
+            if (name == phase or amount(row.get("previous_release", 0)) != previous
+                    or not ids or ids != row["completed"]
                     or len(set(ids)) != len(ids) or not set(ids) <= complete - failed
                     or row["approved"] is not True or not release):
                 raise Blocked("Invalid reservation settlement.")
@@ -117,11 +121,12 @@ def outstanding(rows, phase):
             # this group. Never credit a failed or still running worker.
             gross = amount(row["workspace_metered"])
             start = amount(runs[0]["workspace_metered"])
-            if (gross < max(amount(r["workspace_metered"]) for r in runs)
-                    or release + gross - start > sum(amount(r["amount"]) for r in runs)):
+            cumulative = previous + release
+            if (gross < last_meter or gross < max(amount(r["workspace_metered"]) for r in runs)
+                    or cumulative + gross - start > sum(amount(r["amount"]) for r in runs)):
                 raise Blocked("Settlement exceeds unused reservations.")
             total -= release
-            settled.add(name)
+            settled[name] = cumulative, gross
     return total
 
 

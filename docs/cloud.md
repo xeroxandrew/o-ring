@@ -622,7 +622,7 @@ Check [rates](https://modal.com/pricing), eligible credits, storage and [workspa
 
 Use nonnegative amounts in one currency. The launcher uses the larger of reported usage and its itemized sum. Both can lag or include unrelated work. Reconcile again after metering settles. Failed runs retain their reservations in `.private/ledger.jsonl`. Preserve the ledger across cycles. If a launch stops unexpectedly, check the worker and its lock before resuming.
 
-A private `settle` event can release unused reservations once for a completed phase with explicit approval. It lists the completed runs in order and accounts for all metered usage since the first reservation. The launcher rejects releases for failed, incomplete or active phases and keeps the original records.
+A private `settle` event releases unused reservations from a completed phase with explicit approval. List the completed runs in order and account for all metered usage since the first reservation. Each further release requires separate approval. Record the amount already released in `previous_release` and only the new increment in `release`. The launcher checks their sum against the unused balance, rejects a lower meter reading and preserves all prior records. Failed, incomplete and active phases remain ineligible.
 
 ## Native build
 
