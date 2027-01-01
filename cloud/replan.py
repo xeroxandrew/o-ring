@@ -17,6 +17,10 @@ from cloud.station_report import _policy, player
 RECORDINGS = {"A": "hook-a-5aca65bd141d", "B": "hook-b-b5a19f6f7ee5"}
 FOURTH = "hook-b-f490e9911a77"
 SEATED = {"A": "hook-a-764e6b543163", "B": "hook-b-167c3ba53b87"}
+REPEATED = {"A": "hook-a-3b4a0c9dfffe", "B": "hook-b-d5cdaa33644c"}
+MIDPOINT = {("A", "valid1"): "hook-a-ed26ce064f5b", ("A", "valid2"): "hook-a-bf5156882a14",
+            ("B", "valid1"): "hook-b-2f82c602407a"}
+SWAPS = ("base", "arms", "clips", "both")
 ISOLATE = ("tangent", "fresh", "carry", "raw")
 CORRECTIONS = ("axis", "tube")
 CLIP = ("axis", "edge", "cap", "joint")
@@ -24,6 +28,7 @@ SEATING = ("reach", "seat")
 RATES = {"slow": 1.70, "fixed": 1.775, "fast": 1.85, "dense": 1.775}
 TITLES = {"tangent": "Carry + stride", "fresh": "Stride only", "carry": "Carry only", "raw": "Neither",
           "axis": "Along axis", "tube": "Bounded drift", "script": "Script",
+          "base": "Baseline", "arms": "π0.5 arms", "clips": "π0.5 clips", "both": "π0.5 both",
           "edge": "Carry right clip", "cap": "Cap right clip", "joint": "Carry + cap",
           "reach": "Depth limit", "seat": "Depth + grip",
           "mesh": "144 nodes, saved replies", "repeat": "96 nodes, first reply only",
@@ -36,6 +41,8 @@ CHUNK = handoff.CHUNK_BYTES
 def valid_grid(plate, experiment, grid):
     if plate not in RECORDINGS:
         return False
+    if experiment == "cross":
+        return any(grid == base+mode[-1] for base in ("fixed", "repeat") for mode, _ in bounded._cases(plate))
     if experiment == "speed":
         return any(mode == grid for mode, _ in bounded._cases(plate))
     if experiment == "steer":
@@ -47,6 +54,8 @@ def valid_grid(plate, experiment, grid):
 def _plan(plate, experiment, grid):
     if not valid_grid(plate, experiment, grid):
         raise ValueError("Unknown replan comparison")
+    if experiment == "cross":
+        return [("valid"+grid[-1], grid[:-1], v) for v in SWAPS]
     if experiment == "speed":
         # One start per worker keeps the four rates and mesh controls together.
         return [(grid, "fixed-speed", v) for v in RATES]
@@ -61,6 +70,86 @@ def _plan(plate, experiment, grid):
     else:
         variants = ("script", grid) if experiment == "steer" else CORRECTIONS
     return [(mode, label, variant) for mode, label in cases for variant in variants]
+
+
+def _control_digest(item):
+    return adapt.digest({k: item[k] for k in ("outcome", "steps", "states", "terminal", "overlap_m", *LOADS)})
+
+
+def cross_source(plate, grid, pins, lookup, volume):
+    """Transport the applied chunks, including the preview visible at each update."""
+    mode, baseline, _ = _plan(plate, "cross", grid)[0]
+    label = dict(bounded._cases(plate))[mode]
+    case, = [c for c, _ in validation.cases(plate)[::2] if c["mode"] == mode]
+    origin = MIDPOINT[plate, mode] if baseline == "fixed" else REPEATED[plate]
+
+    def reference(key, experiment, selection, variant):
+        report = bounded.contact._report(key, lookup, volume)
+        p = report["protocol"]
+        r, = [s for s in report["results"] if s["mode"] == mode and s["variant"] == variant]
+        if (report["plate"] != plate or report["experiment"] != experiment or p["grid"] != selection
+                or p["split"] != adapt.digest(pins) or not p["progressive"] or p["live"] != (variant == "seat")
+                or (p["window"], p["chunk"], p["horizon"], p["after_first"]) != (4, 16, 16, 16)
+                or r.get("nodes", p["nodes"]) != 96 or r["plate"] != plate or r["seed"] != case["seed"]
+                or r["label"] != ("fixed-speed" if variant == "fixed" else label)
+                or r["outcome"] != "prefix" or r["frames"] != 16 or r["steps"] != 1365328
+                or r["dt_s"] != 6.25e-6/16 or len(bytes.fromhex(r["applied"])) != 4*CHUNK):
+            raise ValueError("Unmatched seating recording")
+        return r, p
+
+    live, p = reference(SEATED[plate], "steer", "seat", "seat")
+    if p["recording"] != RECORDINGS[plate] or len(live["calls"]) != 4 or live["replan_count"] != 3:
+        raise ValueError("Missing live predictions")
+    if baseline == "fixed":
+        # B1 ran before the split into one numbered start per worker.
+        base, q = reference(origin, "speed", "speed" if plate == "B" else mode, baseline)
+        if q["model_input"] is not False or base["requests"] or base["strides_per_target"] != 1.775:
+            raise ValueError("Expected the fixed midpoint")
+    else:
+        base, q = reference(origin, "replan", "refine", baseline)
+        if (q["recording"] != SEATED[plate] or q["adapters"] != p["adapters"]
+                or base["raw"] != live["raw"][:1]*4 or base["applied"][:2*CHUNK] != live["applied"][:2*CHUNK]):
+            raise ValueError("Expected repeated first reply")
+    state = live["states"][0][5:19]
+    if state != base["states"][0][5:19]:
+        raise ValueError("Different initial joint states")
+    pin = dict(label=baseline, seed=case["seed"], state=state,
+               prefix=bytes.fromhex(base["applied"]+live["applied"]),
+               controls=dict(base=_control_digest(base), both=_control_digest(live)))
+    source = dict(pins=pins, experiment="cross", grid=grid, controller="primed",
+                  recordings=[origin, SEATED[plate]], starts={mode: pin})
+    check_cross(plate, source)
+    return source
+
+
+def check_cross(plate, source):
+    mode, baseline, _ = _plan(plate, "cross", source["grid"])[0]
+    origin = MIDPOINT[plate, mode] if baseline == "fixed" else REPEATED[plate]
+    pin = source["starts"][mode]
+    if (source["experiment"] != "cross" or source["controller"] != "primed"
+            or source["recordings"] != [origin, SEATED[plate]] or set(source["starts"]) != {mode}
+            or pin["label"] != baseline or len(pin["prefix"]) != 8*CHUNK or len(pin["state"]) != 14
+            or set(pin["controls"]) != {"base", "both"}):
+        raise ValueError("Unexpected arm and clip sources")
+
+
+def _verify_cross(item, pin, tape):
+    variant = item["variant"]
+    if (variant not in SWAPS or not tape or len(tape) > 4*CHUNK or len(tape) % CHUNK
+            or item["states"][0][5:19] != pin["state"]):
+        raise ValueError("Unexpected replay start or length")
+    # Check both clips and all twelve arm channels, including unused preview knots.
+    for offset in range(0, WIDTH, 4):
+        use_live = variant in ("both", "clips" if offset//4 in (6, 13) else "arms")
+        start = 4*CHUNK if use_live else 0
+        ref = pin["prefix"][start:start+len(tape)]
+        if any(tape[k::WIDTH] != ref[k::WIDTH] for k in range(offset, offset+4)):
+            raise ValueError("Changed arm or clip command")
+    if variant in pin["controls"] and _control_digest(item) != pin["controls"][variant]:
+        raise ValueError("Seat control did not reproduce")
+    if variant == "base":
+        item["title"] = "Fixed speed" if pin["label"] == "fixed" else "Repeat first"
+    item.update(baseline=pin["label"], requests=0, applied=tape.hex())
 
 
 def source(plate, replay, lookup, volume, experiment, grid):
@@ -334,10 +423,11 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
     from cloud import replan_video
     experiment = source["experiment"]
     fixed = experiment == "speed"
+    cross = experiment == "cross"
     grid = source["grid"]
     plan = _plan(plate, experiment, grid)
     live = experiment == "steer"
-    horizon = 16 if fixed or live or source["recording"] == FOURTH or grid == "refine" else 12
+    horizon = 16 if fixed or cross or live or source["recording"] == FOURTH or grid == "refine" else 12
     root = Path("/artifacts")
     mark("replan-fixtures")
     scenes = {}
@@ -352,6 +442,10 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
               if fixed else source["starts"])
     for mode in modes:
         (build/(mode+".bin")).write_bytes(inputs[mode]["prefix"])
+    if cross and grid.startswith("fixed"):
+        from cloud import stride_check
+        pin = inputs[plan[0][0]]
+        calibration = stride_check.audit(build, root, plate, source["pins"], pin["state"], pin["prefix"][:4*CHUNK])
     if live:
         starts = validation._starts(root, plate, source["pins"])
         models = paired.models(root, source["pins"], source["key"], source["summary"], mark,
@@ -371,7 +465,7 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
             pin = dict(pin, saved=pin["saved"][:1]*4)
         elif variant == "mesh":
             pin = dict(pin, observation=None)
-        flag = "--replan-full" if horizon == 16 and not live else "--"+experiment
+        flag = "--replan-full" if horizon == 16 and not live and not cross else "--"+experiment
         if fixed:
             flag = "--fixed-speed"
         cmd = [build/"oring_policy", scenes[nodes], out, frames, plate, "refined", "4", str(seed), flag, mode,
@@ -379,7 +473,7 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
         if variant != "script":
             cmd.append(build/(mode+".bin"))
         cmd = ["timeout", "--kill-after=2s", str(remaining()), *cmd]
-        if fixed:
+        if fixed or cross:
             tape, trace = _fixed_run(cmd, out)
             windows = trace
         else:
@@ -417,7 +511,9 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
             item["commands_sha256"] = rec["commands_sha256"]
         trace = paths._path(out, item)
         item.update(trace=trace, samples=len(trace), terminal=trace[-1])
-        if fixed:
+        if cross:
+            _verify_cross(item, pin, tape)
+        elif fixed:
             _verify_fixed(item, pin, tape, meta)
         else:
             _verify(item, client, tape, pin)
@@ -445,7 +541,12 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
                     learned_grippers=not fixed and grid not in ("clip", "fit", "refine", *SEATING),
                     clip_mode="speed" if fixed else grid,
                     horizon=horizon, fps=30, chunk=16, window=4, after_first=16)
-    if fixed:
+    if cross:
+        protocol.update(recordings=source["recordings"], baseline=grid[:-1], model_input=False,
+                        learned_grippers=["clips", "both"], learned_arms=["arms", "both"])
+        if grid.startswith("fixed"):
+            protocol["stride_check"] = calibration
+    elif fixed:
         protocol.update(rates=RATES, scripted_arm_targets=2, model_input=False)
     else:
         protocol.update(weights=pi05.REVISION, openpi=pi05.OPENPI, recording=source["recording"],
@@ -469,6 +570,8 @@ def render_report(run, tag):
     label = "Live feedback" if data["protocol"]["live"] else "Saved predictions"
     if data["experiment"] == "speed":
         label = "Fixed speed without model input"
+    if data["experiment"] == "cross":
+        label = "Replayed arm and clip commands"
     html = f"""<!doctype html><html lang="en"><meta charset="utf-8">{csp}
 <title>{label}</title><style>body{{font:16px system-ui;max-width:1150px;margin:3em auto;color:#18384a}}
 table{{border-collapse:collapse;width:100%}}td,th{{text-align:right;padding:7px;border-bottom:1px solid #ccc}}

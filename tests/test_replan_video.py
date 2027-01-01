@@ -20,6 +20,39 @@ class ReplanVideoTests(unittest.TestCase):
     @patch("cloud.replan_video._camera")
     @patch("cloud.replan_video._page")
     @patch("cloud.replan_video._text")
+    def test_arm_and_clip_sources_on_replayed_commands(self, text, page, camera):
+        page.return_value = MagicMock(), MagicMock()
+        items = [dict(trial(name, 16, horizon=16), case=base+"-"+name, nodes=96, baseline=base)
+                 for base in ("fixed", "repeat") for name in ("base", "arms", "clips", "both")]
+        groups = list(video._groups("A", items))
+        self.assertEqual(len(groups), 2)
+        for (group, clock), source in zip(groups, ("fixed", "first")):
+            text.reset_mock()
+            times = [[r["t_s"] for r in c["trace"]] for c in group]
+            video._frame(Path("build"), group, times, clock, (-13, 100), clock[-1])
+            self.assertEqual(page.call_args.args[2], "Arm and clip replay   /   96 nodes")
+            labels = [c.args[3] for c in text.call_args_list]
+            self.assertEqual([s for s in labels if s.startswith("Arms ")], [
+                f"Arms {source}   ·   Clips {source}", f"Arms π0.5   ·   Clips {source}",
+                f"Arms {source}   ·   Clips π0.5", "Arms π0.5   ·   Clips π0.5"])
+            self.assertTrue(any("without new predictions" in s for s in labels))
+            self.assertFalse(any("scheduled updates" in s for s in labels))
+            self.assertEqual(labels.count("16 commands complete"), 4)
+
+    def test_require_complete_matched_replays_in_panel_order(self):
+        items = [dict(trial(name, 16, horizon=16), nodes=96, baseline="repeat")
+                 for name in ("base", "arms", "clips", "both")]
+        for change in (dict(nodes=144), dict(live=True), dict(replan_count=1), dict(variant="mesh"),
+                       dict(horizon=12), dict(seed=2007), dict(baseline="fixed"), dict(baseline=None)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                list(video._groups("A", items[:3]+[dict(items[3], **change)]))
+        for group in (items[:3], items[::-1], [dict(c, baseline="bad") for c in items]):
+            with self.assertRaises(ValueError):
+                list(video._groups("A", group))
+
+    @patch("cloud.replan_video._camera")
+    @patch("cloud.replan_video._page")
+    @patch("cloud.replan_video._text")
     def test_fixed_speed_has_no_model_labels_or_update_marks(self, text, page, camera):
         draw = MagicMock()
         page.return_value = MagicMock(), draw

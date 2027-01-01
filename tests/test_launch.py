@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import tempfile
-from threading import Event
+from threading import Barrier, Event, current_thread
 import unittest
 from unittest.mock import Mock, patch
 
@@ -170,6 +170,91 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(validate.call_count, 3)
             self.assertEqual(launch.PHASE["speed"], "speed")
             self.assertNotIn("speed", launch.GPU)
+
+    @patch("cloud.launch.command", side_effect=AssertionError)
+    def test_cross_requires_fixed_kernels_and_matching_starts(self, command):
+        opts = dict(plate="AB", grid="fixed", tool="hook", primed=True, fixed_kernels=True)
+        for change in (dict(plate="A"), dict(plate="C"), dict(plate="B", grid="repeat2"),
+                       dict(grid="fixed1"), dict(grid="test"), dict(grid=None), dict(replay_from="source"),
+                       dict(tool="probe"), dict(primed=False), dict(fixed_kernels=False), dict(reload=True)):
+            with self.subTest(change=change), self.assertRaises(launch.Blocked):
+                launch.launch(dict(phase="cross"), "cross", **dict(opts, **change))
+        self.assertEqual(launch.PHASE["cross"], "cross")
+        self.assertNotIn("cross", launch.GPU)
+        self.assertEqual(launch._cross_starts("AB", "repeat"),
+                         [("A", "repeat1"), ("A", "repeat2"), ("B", "repeat1")])
+        for plate, grid in launch._cross_starts("AB", "fixed"):
+            self.assertEqual(launch._cross_starts(plate, grid), [(plate, grid)])
+        command.assert_not_called()
+
+    def test_cross_checks_all_reservations_before_parallel_calls_and_keeps_successes(self):
+        cfg = dict(self.cfg, phase="cross", per_run_reserve=90000, allocation=360000, max_runs=4,
+                   lifetime_limit=400000, verified_credit=400000, workspace_limit=400000)
+        opts = dict(plate="AB", grid="fixed", tool="hook", primed=True, fixed_kernels=True, video_draft="station-cross")
+        gate = Barrier(3, timeout=5)
+        caller = current_thread()
+
+        def ledger():
+            return [json.loads(line) for line in launch.LEDGER.read_text().splitlines()][1:]
+
+        def source(plate, grid, pins, lookup, volume):
+            return dict(experiment="cross", grid=grid, controller="primed", pins=pins)
+
+        def run(app, job, key, commit, plate, tool, tag, *, replay, fixed_kernels):
+            self.assertTrue(fixed_kernels and (launch.PRIVATE/"launch.lock").exists())
+            if replay["grid"].startswith("fixed"):
+                self.assertEqual([r["event"] for r in ledger()], ["reserve"]*3)
+                gate.wait()
+                if replay["grid"] == "fixed2":
+                    return dict(failure="simulation")
+            return dict(record=dict(artifact_id=key, git_commit=commit), video=b"example")
+
+        def publish(result, volume, key, commit, plate, tool, tag, draft):
+            self.assertIs(current_thread(), caller)
+            self.assertEqual(result["record"], dict(artifact_id=key, git_commit=commit))
+            launch.record("complete", artifact_id=key)
+
+        with (tempfile.TemporaryDirectory() as folder, patch.object(launch, "PRIVATE", Path(folder)),
+              patch.object(launch, "LEDGER", Path(folder)/"ledger"), patch.object(launch, "draft_id", return_value=42),
+              patch.object(launch, "current_source", return_value="a"*40), patch.object(launch, "volume_name", return_value="example"),
+              patch("cloud.ten.validate") as validate, patch("cloud.replan.cross_source", side_effect=source) as inputs,
+              patch.object(launch, "usage", return_value=(0, 0, 0, 0)) as usage, patch.object(launch, "reconcile") as meter,
+              patch("cloud.worker.make_job", return_value=(Mock(), Mock())) as make, contextlib.redirect_stdout(Mock()),
+              patch.object(launch, "_bounded_call", side_effect=run), patch.object(launch, "_publish", side_effect=publish)):
+            make.return_value[0].run.side_effect = contextlib.nullcontext
+            (launch.PRIVATE/"pilot-index.json").write_bytes(b"{}")
+            with self.assertRaisesRegex(launch.Blocked, "pilot index"):
+                launch.launch(cfg, "cross", **opts)
+            launch.record("complete", index_sha256=hashlib.sha256(b"{}").hexdigest())
+            for change in (dict(max_runs=2), dict(allocation=260000), dict(lifetime_limit=260000),
+                           dict(workspace_limit=260000), dict(overage_checks_passed=False)):
+                with self.subTest(change=change), self.assertRaises(launch.Blocked):
+                    launch.launch(dict(cfg, **change), "cross", **opts)
+            usage.return_value = (100000, 0, 0, 0)
+            with self.assertRaises(launch.Blocked):
+                launch.launch(cfg, "cross", **opts)
+            usage.return_value = (0, 0, 0, 0)
+            self.assertEqual(ledger(), [])
+            make.assert_not_called()
+            inputs.reset_mock()
+            with self.assertRaisesRegex(launch.Blocked, "1 arm"):
+                launch.launch(cfg, "cross", **opts)
+            validate.assert_called_with({})
+            make.assert_called_once_with("example", "cross")
+            make.return_value[0].run.assert_called_once()
+            meter.assert_called_once()
+            self.assertFalse((launch.PRIVATE/"launch.lock").exists())
+            self.assertEqual([c.args[:2] for c in inputs.call_args_list], launch._cross_starts("AB", "fixed"))
+            rows = ledger()
+            self.assertEqual([(r["plate"], r["grid"]) for r in rows[:3]], launch._cross_starts("AB", "fixed"))
+            self.assertEqual({r["artifact_id"]: r["event"] for r in rows[3:]},
+                             {r["artifact_id"]: "failed" if r["grid"] == "fixed2" else "complete" for r in rows[:3]})
+            self.assertEqual(launch.outstanding(rows, "cross"), 270000)
+            single = dict(opts, plate="A", grid="repeat2")
+            launch.launch(cfg, "cross", **single)
+            self.assertEqual(launch.outstanding(ledger(), "cross"), 360000)
+            with self.assertRaisesRegex(launch.Blocked, "run limit"):
+                launch.launch(cfg, "cross", **single)
 
     def test_replan_checks_the_grid_and_records_the_pinned_selection(self):
         cfg = dict(phase="replan")

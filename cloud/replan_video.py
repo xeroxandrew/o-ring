@@ -12,6 +12,7 @@ from cloud.validation_video import INK, LINE, MUTED, _text
 
 SIDES = (("left", "#5ce0bf"), ("right", "#84bbff"))
 FIXED_SPEED = ("slow", "fixed", "fast", "dense")
+SWAPS = ("base", "arms", "clips", "both")
 
 
 def _clock(horizon):
@@ -27,10 +28,15 @@ def _groups(plate, items):
     for c in items:
         if c["plate"] != plate or c["mode"] not in modes or c["horizon"] not in (12, 16):
             raise ValueError("Unexpected replan start or horizon")
-        groups.setdefault(c["mode"], []).append(c)
+        groups.setdefault((c["mode"], c.get("baseline")), []).append(c)
     for group in groups.values():
         if len(group) > 4:
             raise ValueError("Too many replan panels")
+        if any(c["variant"] in SWAPS or c.get("baseline") is not None for c in group):
+            if (tuple(c["variant"] for c in group) != SWAPS or group[0].get("baseline") not in ("fixed", "repeat")
+                    or len({c.get("seed") for c in group}) != 1
+                    or any(c["live"] or c["replan_count"] or c["horizon"] != 16 or c["nodes"] != 96 for c in group)):
+                raise ValueError("Unexpected arm and clip replay")
         if any(c["variant"] in FIXED_SPEED for c in group):
             if (tuple(c["variant"] for c in group) != FIXED_SPEED
                     or any(c["live"] or c["replan_count"] or c["horizon"] != 16
@@ -100,8 +106,18 @@ def _chart(draw, x, width, rows, end, span, top, updates):
 def _frame(build, group, times, clock, span, t):
     item = group[0]
     fixed = item["variant"] in FIXED_SPEED
-    title = "Fixed-speed approach" if fixed else f"π0.5   /   {SOURCES[item['plate'] == 'A'][0]}"
-    updates = () if fixed else clock[4:-1:4]
+    baseline = item.get("baseline")
+    if baseline:
+        title = "Arm and clip replay   /   96 nodes"
+        note = ("Fixed uses 1.775 strides per target and a 270 µm clip setting." if baseline == "fixed" else
+                "First repeats the initial reply at each update.")
+    elif fixed:
+        title = "Fixed-speed approach"
+        note = "Speeds are in initial strides per target. The depth target is 17.73 strides."
+    else:
+        title = f"π0.5   /   {SOURCES[item['plate'] == 'A'][0]}"
+        note = "Vertical marks indicate scheduled updates, including those beyond a stop."
+    updates = () if fixed or baseline else clock[4:-1:4]
     canvas, draw = _page(item["plate"], item["mode"][-1], title,
                          f"Simulation   {1000*t:.4f} ms     ·     Cameras at 30 Hz")
     width = min(760, (1840-24*(len(group)-1))//len(group))
@@ -109,7 +125,12 @@ def _frame(build, group, times, clock, span, t):
     for i, (c, grid) in enumerate(zip(group, times)):
         x = start+i*(width+24)
         frame, exposure, replans, ended = _exposure(c, t)
-        if fixed:
+        if baseline:
+            base = "fixed" if baseline == "fixed" else "first"
+            arms = "π0.5" if c["variant"] in ("arms", "both") else base
+            clips = "π0.5" if c["variant"] in ("clips", "both") else base
+            source = f"Arms {arms}   ·   Clips {clips}"
+        elif fixed:
             source = "No model input"
         elif c["variant"] == "script":
             source = "Scripted commands"
@@ -137,9 +158,9 @@ def _frame(build, group, times, clock, span, t):
                 duration = f"{1000*c[prefix+'_'+field+'_s']:.4f}" if ended else "—"
                 _text(draw, right, 875+36*j, duration, 22, right=True)
     draw.line((40, 947, 1880, 947), fill=LINE, width=2)
-    _text(draw, 40, 978, "Overhead and station views above both wrists. Each camera freezes at its final exposure.", 23)
-    note = ("Speeds are in initial strides per target. The depth target is 17.73 strides." if fixed else
-            "Vertical marks indicate scheduled updates, including those beyond a stop.")
+    caption = ("π0.5 replays commands recorded during the live approach. All four runs use the same start without new predictions."
+               if baseline else "Overhead and station views above both wrists. Each camera freezes at its final exposure.")
+    _text(draw, 40, 978, caption, 23)
     _text(draw, 40, 1016, "Lines show swept clearance by arm. "+note, 23, MUTED)
     _text(draw, 40, 1054, "Load requires each pad on the indicated arm or arms to exceed 0.1 µN. Durations end at the last valid solve.", 23, MUTED)
     return canvas
