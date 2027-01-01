@@ -1,5 +1,62 @@
 # Results
 
+## Replan clearance
+
+**Both arms stayed clear through 16 commands on A1, A2 and B1.** All four pads stayed loaded for the last 150 ms or longer. Repeating the first π0.5 prediction at every request also passed on all three starts. These results establish that the [controller](src/simulation/handoff_guards.h) can seat the tools here. They leave the benefit of fresh feedback unresolved.
+
+| Start | Minimum clearance, left / right (µm) | Peak overlap (µm) | Four pads loaded to end (ms) | Matched script (ms) |
+|---|---:|---:|---:|---:|
+| A1 | 33.533 / 56.611 | 0.431 | 156.170 | 152.385 |
+| A2 | 57.929 / 48.417 | 0.471 | 153.291 | 153.075 |
+| B1 | 21.506 / 48.396 | 0.677 | 150.889 | 152.395 |
+
+We reused the [three validation starts](#live-bounded-replans) from [#53](https://github.com/xeroxandrew/o-ring/issues/53). A1 and A2 use seeds 1007 and 1008 with the 49-update adapter. B1 uses seed 2007 with the one-update adapter. The simulation used 96 aligned nodes, 0.390625 µs steps, the progressive floor and the original guards, including the 5 µm overlap limit. Clearance includes the blade bend allowance. [C++](src/simulation/policy.cpp) counts uninterrupted intervals where every indicated pad exceeds 0.1 µN at every accepted solve. A rejected solve contributes no time.
+
+### Why the handoff stopped
+
+We replayed the three available replies per start. The first four commands matched the original run. At each subsequent request we independently switched off the stride bound and the carry of the two arm targets used by the preceding spline. Clip predictions stayed fixed. The original stops reproduced exactly. Removing either constraint made every start stop sooner.
+
+| Start | Both (ms) | Stride only (ms) | Carry only (ms) | Neither (ms) |
+|---|---:|---:|---:|---:|
+| A1 | 380.875 | 287.605 | 182.004 | 148.977 |
+| A2 | 311.645 | 295.263 | 198.820 | 154.955 |
+| B1 | 393.076 | 335.033 | 187.117 | 150.957 |
+
+A2 hit the left outer slide limit with stride alone and the right inner limit with carry alone. All other stops came from plate clearance. Despite the [groups of loaded samples on A1](#what-changed-after-the-first-prediction), its longest uninterrupted interval with both left pads loaded was only 0.702 ms.
+
+A per-step bound still allows drift to accumulate. Keeping the carry and limiting drift about the initial line cleared 400 ms on every recorded start. The worst margin was 68.582 µm with a narrow tube around the line and 74.955 µm with motion along the line. We tried the latter with fresh B1 feedback. At frame 12 the right clip request jumped from about 47% to 98% of full opening. Right clearance ran out at 404.289 ms.
+
+Replaying that fourth reply with only the first two right clip requests carried over delayed the stop to 460.206 ms. Capping the right request at 280 µm cleared 533.33125 ms with or without carry on that clip. None of these four controls kept all pads loaded for more than 0.327 ms at a time. Extending the approach to the calibrated depth with both clips capped still ended without four-pad contact on B1. Closing the clips after reaching depth gave 156.036 ms of contact on the same replies.
+
+### What the model controlled
+
+The first two scripted arm targets set each arm’s direction and stride in joint space. The controller projects model requests along that direction and limits the advance to 1.70–1.85 strides per target. It holds at 17.73 strides, a commanded position calibrated from the scripted approach. Each clip opens within a prescribed range, then closes over two intervals after its arm reaches depth. The controller uses no later scripted targets.
+
+With fixed kernels, π0.5 received three current views and joint state at frames 0, 4, 8 and 12. Simulation paused for inference. Both arms reached the commanded seat at target 11, counting from zero. **The frame-12 reply had no effect on the last four commands.** The prior targets already determined the hold and closure.
+
+| Start | Commands changed by fresh replies (of 16) | Repeated first reply, four pads (ms) | 144 nodes, minimum clearance (µm) | 144 nodes, four pads (ms) |
+|---|---:|---:|---:|---:|
+| A1 | 9 | 139.968 | 33.528 | 156.130 |
+| A2 | 6 | 156.690 | 48.420 | 153.375 |
+| B1 | 9 | 156.036 | 21.503 | 150.862 |
+
+Each count compares executed 14-channel targets with the first prediction repeated on 96 nodes. Durations end at the last solve. The 144-node check replayed the exact live commands without new inference. The minimum clearance changed by less than 0.005 µm and final four-pad duration by less than 0.084 ms. Force convergence, lift and new placements remain untested here. A fixed-speed approach with no model input would isolate how much π0.5 contributes.
+
+### Replan recordings
+
+All 42 runs matched an independent C++ replay. Each of the 13 builds passed 19 native tests. The links pair the [GitHub recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-replan-clearance) with the commits used for each run. [Commands and inputs](docs/cloud.md#replan-clearance).
+
+| Comparison | Plate A | Plate B |
+|---|---|---|
+| Carry and stride, first start | [hook-a-7164d26ae054](https://github.com/xeroxandrew/o-ring/releases/download/station-replan-clearance/hook-a-7164d26ae054.mp4) [`2f209c0`](https://github.com/xeroxandrew/o-ring/commit/2f209c04e7ff67578389facd2afe16e8616b4caf) | [hook-b-c105c1b0535f](https://github.com/xeroxandrew/o-ring/releases/download/station-replan-clearance/hook-b-c105c1b0535f.mp4) [`0edc9b9`](https://github.com/xeroxandrew/o-ring/commit/0edc9b95eb334728ad92fb92f42621c0fe3938a6) |
+| Carry and stride, second start | [hook-a-e9c8d4eeeecf](https://github.com/xeroxandrew/o-ring/releases/download/station-replan-clearance/hook-a-e9c8d4eeeecf.mp4) [`6b007ac`](https://github.com/xeroxandrew/o-ring/commit/6b007ac305c950ea9d75706f9ad27ea006b614da) | — |
+| Axis and tube | [hook-a-76df1239601c](https://github.com/xeroxandrew/o-ring/releases/download/station-replan-clearance/hook-a-76df1239601c.mp4) [`eb15a3c`](https://github.com/xeroxandrew/o-ring/commit/eb15a3ca8527c95395c065461fbdd5034ba6019e) | [hook-b-76bedff0fadd](https://github.com/xeroxandrew/o-ring/releases/download/station-replan-clearance/hook-b-76bedff0fadd.mp4) [`f438d35`](https://github.com/xeroxandrew/o-ring/commit/f438d35ac89a4b215cd037c2acc7e7d68979d882) |
+| Live axis | — | [hook-b-f490e9911a77](https://github.com/xeroxandrew/o-ring/releases/download/station-replan-clearance/hook-b-f490e9911a77.mp4) [`be9cb88`](https://github.com/xeroxandrew/o-ring/commit/be9cb88c518bb29529e2f11f0e215acfcfa700b7) |
+| Right clip at frame 12 | — | [hook-b-007ca305df07](https://github.com/xeroxandrew/o-ring/releases/download/station-replan-clearance/hook-b-007ca305df07.mp4) [`2f462d3`](https://github.com/xeroxandrew/o-ring/commit/2f462d3588ae1f85301deccba7a820df3ef7855e) |
+| Depth and grip | [hook-a-453695673679](https://github.com/xeroxandrew/o-ring/releases/download/station-replan-clearance/hook-a-453695673679.mp4) [`2593ce9`](https://github.com/xeroxandrew/o-ring/commit/2593ce94d743147f6d1a5c364178aae5a615fcf2) | [hook-b-480c023ef223](https://github.com/xeroxandrew/o-ring/releases/download/station-replan-clearance/hook-b-480c023ef223.mp4) [`9ea38ac`](https://github.com/xeroxandrew/o-ring/commit/9ea38ac2f9c159cd5cb9693a04a97ef20a531baa) |
+| Live seating | [hook-a-764e6b543163](https://github.com/xeroxandrew/o-ring/releases/download/station-replan-clearance/hook-a-764e6b543163.mp4) [`712912e`](https://github.com/xeroxandrew/o-ring/commit/712912e2aa3ca75be3cb092709cc8494b9d505b2) | [hook-b-167c3ba53b87](https://github.com/xeroxandrew/o-ring/releases/download/station-replan-clearance/hook-b-167c3ba53b87.mp4) [`fa39f36`](https://github.com/xeroxandrew/o-ring/commit/fa39f361a086d768ec6ff33919eb2957f5b03f89) |
+| Mesh and repeated reply | [hook-a-3b4a0c9dfffe](https://github.com/xeroxandrew/o-ring/releases/download/station-replan-clearance/hook-a-3b4a0c9dfffe.mp4) [`a8c6d4e`](https://github.com/xeroxandrew/o-ring/commit/a8c6d4ecb0860221da5cf1a194ff8db1d057ec73) | [hook-b-d5cdaa33644c](https://github.com/xeroxandrew/o-ring/releases/download/station-replan-clearance/hook-b-d5cdaa33644c.mp4) [`41aaa68`](https://github.com/xeroxandrew/o-ring/commit/41aaa680848e945d5bcaa5fe938eec587f9804c1) |
+
 ## Live bounded replans
 
 **All three bounded handoffs reached two live replans. All three ran out of plate clearance before the third.** A1 briefly engaged the ring. Only the three scripts finished 16 commands with both left pads still loaded.
@@ -36,7 +93,7 @@ At each bounded stop the swept shaft clearance fell just below the blade bend al
 | A2 | 797,811 | Left | 405.941 | 1.238828 | 1.239395 |
 | B1 | 1,006,275 | Right | 296.614 | 1.112965 | 1.113320 |
 
-The comparison changes both the stride limit and how the controller carries targets across replans. Isolate those two choices on the saved predictions before training again. Keep the clearance guard and check for sustained pad loading.
+The comparison changes both the stride limit and how the controller carries targets across replans. The [follow-up](#replan-clearance) separates their effects and measures continuous pad loading.
 
 [Plate A](https://github.com/xeroxandrew/o-ring/releases/download/station-bounded-replans/hook-a-5aca65bd141d.mp4) on [a1cc351](https://github.com/xeroxandrew/o-ring/commit/a1cc351adf77c30ac3db65db93226887e253f3f1) · [Plate B](https://github.com/xeroxandrew/o-ring/releases/download/station-bounded-replans/hook-b-b5a19f6f7ee5.mp4) on [03df3c6](https://github.com/xeroxandrew/o-ring/commit/03df3c690bb7af2d29df1e0e581e1e9273b1b492) · [Protocol and commands](docs/cloud.md#live-bounded-replans)
 

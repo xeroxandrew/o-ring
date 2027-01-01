@@ -42,6 +42,8 @@ When [π0.5 took over after two scripted arm targets](STATUS.md#two-target-arm-h
 
 With [fresh predictions](STATUS.md#live-bounded-replans), all three bounded handoffs replanned twice. A1 briefly engaged the ring. All three stopped on plate clearance before the third replan. [Watch A](https://github.com/xeroxandrew/o-ring/releases/download/station-bounded-replans/hook-a-5aca65bd141d.mp4) · [Watch B](https://github.com/xeroxandrew/o-ring/releases/download/station-bounded-replans/hook-b-b5a19f6f7ee5.mp4)
 
+[Constraining the approach and closing the clips at depth](STATUS.md#replan-clearance) kept both arms clear through three replans. All four pads stayed loaded for at least the last 150 ms on each start. Repeating the first prediction also worked on all three. [Watch A](https://github.com/xeroxandrew/o-ring/releases/download/station-replan-clearance/hook-a-764e6b543163.mp4) · [Watch B](https://github.com/xeroxandrew/o-ring/releases/download/station-replan-clearance/hook-b-167c3ba53b87.mp4) · [All controls](https://github.com/xeroxandrew/o-ring/releases/tag/station-replan-clearance)
+
 ## Run the station
 
 Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5. See the [contact and camera checks](docs/cloud.md#contact-and-camera-checks) to reproduce the refinement. For [repeatable first predictions](STATUS.md#first-prediction-across-workers), use [the same compiler setting](docs/cloud.md#first-prediction-across-workers) on both runs.

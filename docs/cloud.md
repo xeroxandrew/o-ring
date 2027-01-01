@@ -571,13 +571,44 @@ Both handoffs start with the same two scripted arm targets. At frames 0, 4, 8 an
 
 Check the first four commands or earlier stop against the recorded control, compare noise draws on shared requests and replay the applied targets from reset in a second C++ simulation. The two simulations run concurrently and must produce identical results. A single launch deadline covers any replacement workers. Tool offsets use the last sampled solve shared with the script. Terminal clearance uses the final solve of each run, even between camera exposures. Keep both command streams and the measurements private.
 
+### Replan clearance
+
+Use phase `replan` for both experiments and the same private inputs as [live bounded replans](#live-bounded-replans). Keep those two bounded reports available. The [input checks](../cloud/replan.py) pin the original replies, adapter pair, initial observations, noise and placements. Only the maintainers with the corresponding private records can reproduce these runs.
+
+Use a new draft tag. Set `$experiment`, `$plate` and `$grid` from one row at a time. For rows with two plates, run each separately. Review the video and commit the recording index after every run.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run $experiment --plate $plate --grid $grid --tool hook --fixed-kernels --primed --video-draft $tag
+```
+
+| Experiment | Plate | Grid | Inputs and comparison |
+|---|---|---|---|
+| `replan` | A, B | `isolate1` | First start, four combinations of stride limit and carry |
+| `replan` | A | `isolate2` | Same four controls on the second start |
+| `replan` | A, B | `compare` | Axis against bounded lateral drift on three saved replies |
+| `steer` | B | `axis` | Live axial control and matched script |
+| `replan` | B | `clip` | Four right clip controls on the saved live axis replies |
+| `replan` | B, A | `fit` | Depth alone against depth with grip, 16 commands on B and 12 on A |
+| `steer` | A, B | `seat` | Live seating and matched script |
+| `replan` | A, B | `refine` | Live seating commands on 144 nodes and first reply repeated on 96 |
+
+Each job uses eight CPU cores with a one-hour deadline shared across restarts. `replan` uses 16 GiB of memory and archived replies. `steer` uses 64 GiB and one A100 80 GB. The two B controls after `axis` use its pinned report. Both `refine` jobs use the corresponding pinned `seat` report. See the [recordings and revisions](../STATUS.md#replan-recordings) for the exact inputs. A new launch does not replace a pin.
+
+The [C++ controller](../src/simulation/preview.h) executes four targets per 16-target reply. For isolation it matches the opening window and then carries arm slots 4 and 5 into slots 0 and 1 or starts again from the new prediction. With the limiter alone, slot 3 of the previous chunk anchors the next step. The baseline must reproduce the saved commands, states, terminal measurements and stop step. Three saved replies support at most 12 commands.
+
+For each arm, let `d = q1 - q0` from the scripted pair. The axis control limits projected advances to 0.90–1.10 times `d`. The tube control limits each deviation from the next step to half a stride, then bounds the distance from `q0 + k*d` to 0.125 strides at absolute index `k`. Both carry the two preview targets. The B clip comparison changes only right clip commands at the frame-12 request.
+
+The [seating rule](../src/simulation/handoff_guards.h) advances 1.70–1.85 strides up to 17.73. In `reach`, cap both opening requests at 280 µm. In `seat`, also ramp the minimum to 260 µm over the first 2.5 strides with cubic smoothstep. Normalize against the 380 µm full opening. After each arm first commands its seat, halve that clip’s request at the next target and set it to zero thereafter. Read prior executed targets across chunk boundaries. These limits use commanded progress, without sensing insertion depth.
+
+Check [clearance and continuous contact](../STATUS.md#replan-clearance) separately. The native replay must agree with each run. The mesh check also requires identical applied targets to the live run. The repeated-reply control reuses the entire first prediction at every request and runs the same controller. Keep observations, commands and per-solve measurements private.
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, `paths` for scripted and learned arm trajectories, `preview` for first-interval swaps, `armhandoff` for three replans, `handoffcontact` for the transition to learned targets, `handoffimpulse` for CPU impulse checks, `handoffguards` for arm and clip comparisons, `bounded` for live replans, or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, `paths` for scripted and learned arm trajectories, `preview` for first-interval swaps, `armhandoff` for three replans, `handoffcontact` for the transition to learned targets, `handoffimpulse` for CPU impulse checks, `handoffguards` for arm and clip comparisons, `bounded` for live replans, `replan` for recorded and live clearance checks, or `reference` for the sphere drop |
 | `allow_comparison` | Enable `approachcheck` only if the allocation covers validation after continued training |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |
@@ -586,7 +617,7 @@ Check [rates](https://modal.com/pricing), eligible credits, storage and [workspa
 | `cpu_second`, `gib_second` | Rates per physical core-second and GiB-second |
 | `overhead_reserve`, `per_run_reserve` | Allowance for builds, restarts, transfer and storage, then full reservation including worker time |
 | `max_runs` | Number of authorized launches |
-| `cpu_runs`, `gpu_runs` | Separate launch limits within the `policy` and `handoffcontact` phases |
+| `cpu_runs`, `gpu_runs` | Separate launch limits within the `policy`, `handoffcontact` and `replan` phases |
 | `gpu_second`, `gpu_overhead`, `gpu_reserve` | All GPU phases. Rate for one accelerator, allowance for overhead and total reservation for one GPU job |
 
 Use nonnegative amounts in one currency. The launcher uses the larger of reported usage and its itemized sum. Both can lag or include unrelated work. Reconcile again after metering settles. Failed runs retain their reservations in `.private/ledger.jsonl`. Preserve the ledger across cycles. If a launch stops unexpectedly, check the worker and its lock before resuming.
