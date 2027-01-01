@@ -7,30 +7,12 @@
 
 namespace {
 using namespace oring::policy;
-using Pairs=std::array<std::array<State,2>,5>;
 using Tape=std::array<Chunk,4>;
 static_assert(sizeof(State)==14*4 && std::endian::native==std::endian::little);
 
-State read_state(std::istream& in) {
-  State q;
-  if(!in.read(reinterpret_cast<char*>(q.data()),sizeof q))
-    throw std::runtime_error("Missing stride input");
-  for(float x:q) if(!std::isfinite(x)) throw std::runtime_error("Nonfinite stride input");
-  return q;
-}
-
-Tape predict(const Pairs& train,const State& measured) {
-  std::array<double,14> stride{};
-  for(int j=0;j<14;++j) if(j%7!=6) {
-    std::array<double,5> steps;
-    for(int i=0;i<5;++i) steps[i]=double(train[i][1][j])-train[i][0][j];
-    std::sort(steps.begin(),steps.end());
-    stride[j]=steps[2];
-  }
-  // Keep the stride in double precision even if the second float target
-  // rounds to the starting angle. Do not reconstruct it from that target.
+Tape predict(const Stride& stride,const State& measured) {
   Tape result;
-  for(int i=0;i<4;++i) result[i]=PreviewPlan::fixed_targets(4*i,measured,stride,1.775);
+  for(int i=0;i<4;++i) result[i]=PreviewPlan::fixed_targets(4*i,measured,stride,training_rate);
   return result;
 }
 
@@ -61,7 +43,7 @@ Difference compare(const Tape& predicted,const Tape& archived) {
 }
 
 void test() {
-  Pairs train{};
+  TrainingPairs train{};
   for(int i=0;i<5;++i) {
     train[i][0][0]=i;
     train[i][1][0]=2*i-1;
@@ -71,7 +53,18 @@ void test() {
   State q{};
   q[0]=5;
   q[2]=1;
-  const auto tape=predict(train,q);
+  const std::string bytes(reinterpret_cast<const char*>(&train),sizeof train);
+  std::istringstream in(bytes),run(bytes);
+  const auto tape=predict(read_training_stride(in),q);
+  const auto plan=PreviewPlan::bounded("measured",&run,"--measured");
+  if(plan.start || !plan.training_stride || plan.frames!=16 || !plan.replan_test ||
+     plan.fixed_speed!=1.775 || !plan.crossed.empty())
+    throw std::runtime_error("Unexpected measured control");
+  for(int i=0;i<4;++i) {
+    const auto chunk=plan.fixed_targets(4*i,q);
+    if(std::memcmp(chunk.data(),tape[i].data(),sizeof chunk))
+      throw std::runtime_error("Measured control differs from stride audit");
+  }
   if(tape[0][0]!=q || tape[0][1][0]!=6 || tape[0][1][7]!=-2 ||
      tape[0][1][2]!=1 || tape[0][11][2]<=1 || compare(tape,tape).knots)
     throw std::runtime_error("Incorrect measured-start reconstruction");
@@ -92,9 +85,8 @@ void test() {
 int main(int argc,char** argv) try {
   if(argc==2 && std::string_view(argv[1])=="--test") { test(); return 0; }
   if(argc!=1) throw std::runtime_error("Unexpected stride arguments");
-  Pairs train;
-  for(auto& pair:train) for(auto& q:pair) q=read_state(std::cin);
-  const auto tape=predict(train,read_state(std::cin));
+  const auto stride=read_training_stride(std::cin);
+  const auto tape=predict(stride,read_stride_state(std::cin));
   Tape archived;
   for(auto& chunk:archived) chunk=oring::policy::read_chunk(std::cin);
   if(std::cin.peek()!=std::char_traits<char>::eof() || !std::cin.eof() || std::cin.bad())

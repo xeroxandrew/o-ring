@@ -181,6 +181,9 @@ class LaunchTests(unittest.TestCase):
                 launch.launch(dict(phase="cross"), "cross", **dict(opts, **change))
         self.assertEqual(launch.PHASE["cross"], "cross")
         self.assertNotIn("cross", launch.GPU)
+        self.assertEqual(launch._cross_starts("AB", "measured"), [("AB", "measured")])
+        with self.assertRaises(launch.Blocked):
+            launch._cross_starts("A", "measured")
         self.assertEqual(launch._cross_starts("AB", "repeat"),
                          [("A", "repeat1"), ("A", "repeat2"), ("B", "repeat1")])
         for plate, grid in launch._cross_starts("AB", "fixed"):

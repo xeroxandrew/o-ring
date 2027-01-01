@@ -94,3 +94,43 @@ class StrideCheckTests(unittest.TestCase):
                             (self.state, self.tape[:-1]), (self.state, self.tape*2)):
             with self.assertRaises(ValueError):
                 stride_check.audit(None, None, "A", {}, state, tape)
+
+    @patch("cloud.stride_check.subprocess.run")
+    def test_measured_preview_verification_at_every_stop(self, run):
+        pairs = stride_check._training_pairs(self.root, "A", self.pins)
+        run.return_value.stdout = json.dumps(dict(changed_knots=0, changed_unique_knots=0,
+                                                  changed_targets=0, max_joint_delta_rad=0))
+        rows = [collection.JOINTS.pack(*([min(i, 13)]*14)) for i in range(28)]
+        tape = b"".join(b"".join(rows[i:i+16]) for i in range(0, 16, 4))
+        for chunks in range(1, 5):
+            applied = tape[:16*chunks*collection.JOINTS.size]
+            result = stride_check.verify_measured(self.root, self.root, "A", self.pins, self.state, applied, pairs)
+            self.assertEqual(run.call_args.kwargs["input"], pairs+collection.JOINTS.pack(*self.state)+tape)
+            self.assertTrue(result["matched"])
+            self.assertEqual(result["chunks"], chunks)
+            self.assertEqual(result["partial"], chunks < 4)
+
+    @patch("cloud.stride_check.subprocess.run")
+    def test_measured_rejects_wrong_preset_and_changed_commands(self, run):
+        pairs = stride_check._training_pairs(self.root, "A", self.pins)
+
+        def verify(tape, preset):
+            return stride_check.verify_measured(self.root, self.root, "A", self.pins, self.state, tape, preset)
+
+        for tape in (b"", self.tape[:-1], self.tape+collection.JOINTS.pack(*self.state)*16):
+            with self.assertRaises(ValueError):
+                verify(tape, pairs)
+        with self.assertRaises(ValueError):
+            verify(self.tape, pairs[:-1])
+        run.assert_not_called()
+        run.return_value.stdout = json.dumps(dict(changed_knots=0, changed_unique_knots=0,
+                                                  changed_targets=0, max_joint_delta_rad=0))
+        with self.assertRaisesRegex(ValueError, "different training pairs"):
+            verify(self.tape, pairs[:-1]+b"x")
+        self.assertTrue(run.call_args.kwargs["input"].startswith(pairs))
+        # A changed preview is enough to reject a run, even with identical executed targets.
+        run.return_value.stdout = json.dumps(dict(changed_knots=1, changed_unique_knots=1,
+                                                  changed_targets=0, max_joint_delta_rad=0))
+        for tape in (self.tape, self.tape[:16*collection.JOINTS.size]):
+            with self.assertRaisesRegex(ValueError, "native reconstruction"):
+                verify(tape, pairs)

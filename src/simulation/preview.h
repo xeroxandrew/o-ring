@@ -9,6 +9,37 @@
 
 namespace oring::policy {
 
+using TrainingPairs=std::array<std::array<State,2>,5>;
+using Stride=std::array<double,14>;
+constexpr double training_rate=1.775;
+
+inline State read_stride_state(std::istream& in) {
+  State q;
+  if(!in.read(reinterpret_cast<char*>(q.data()),sizeof q))
+    throw std::runtime_error("Missing stride input");
+  for(float x:q) if(!std::isfinite(x)) throw std::runtime_error("Nonfinite stride input");
+  return q;
+}
+
+// The worker supplies the first two arm targets from each training placement.
+// Retain the median displacement in double precision. Rounding a synthetic
+// second pose and subtracting the measured start would change the stride.
+inline Stride read_training_stride(std::istream& in) {
+  TrainingPairs train;
+  for(auto& pair:train) for(auto& q:pair) {
+    q=read_stride_state(in);
+    if(q[6]!=0 || q[13]!=0) throw std::runtime_error("Unexpected training clip input");
+  }
+  Stride stride{};
+  for(int j=0;j<14;++j) if(j%7!=6) {
+    std::array<double,5> steps;
+    for(int i=0;i<5;++i) steps[i]=double(train[i][1][j])-train[i][0][j];
+    std::sort(steps.begin(),steps.end());
+    stride[j]=steps[2];
+  }
+  return stride;
+}
+
 // Each bit selects the source of one entire arm target. The script is
 // also run separately with its own grippers to measure reference poses.
 struct PreviewPlan {
@@ -19,6 +50,7 @@ struct PreviewPlan {
   bool replan_test=false;
   double fixed_speed=0;
   std::vector<Chunk> crossed{};
+  std::optional<Stride> training_stride{};
 
   // One-interval swaps use saved predictions. For the longer handoff
   // the model must see its own observations again at frames 4, 8 and 12.
@@ -73,6 +105,13 @@ struct PreviewPlan {
   // The live controller gets just two rows of the verified handoff.
   // The separate script client supplies all of its own requests.
   static PreviewPlan bounded(std::string_view code,std::istream* in,std::string_view mode="--bounded") {
+    if(mode=="--measured") {
+      if(!in || code!="measured") throw std::runtime_error("Invalid measured start");
+      PreviewPlan result{code,{},handoff_frames,{},true,training_rate};
+      result.training_stride=read_training_stride(*in);
+      require_end(*in);
+      return result;
+    }
     if(mode=="--cross") {
       const bool arms=code=="arms" || code=="both";
       const bool clips=code=="clips" || code=="both";
@@ -114,6 +153,12 @@ struct PreviewPlan {
     }
     require_end(*in);
     return result;
+  }
+
+  // The measured controller always uses the same reset observation.
+  Chunk fixed_targets(int frame,const State& initial) const {
+    if(!training_stride) return fixed_targets(frame);
+    return fixed_targets(frame,initial,*training_stride,fixed_speed);
   }
 
   // Only the arm angles in the scripted pair enter this control.
@@ -456,6 +501,18 @@ inline void test_preview() {
     throw std::runtime_error("Accepted malformed preview");
   };
   const auto rows=bytes.substr(0,2*sizeof(State));
+  const std::string pairs(10*sizeof(State),'\0');
+  reject([] { PreviewPlan::bounded("measured",nullptr,"--measured"); });
+  reject([&] { std::istringstream in(pairs); PreviewPlan::bounded("fixed",&in,"--measured"); });
+  reject([&] { std::istringstream in(pairs); PreviewPlan::bounded("measured",&in,"--measured").apply(0,learned); });
+  for(const auto& bad:{pairs.substr(1),pairs+"x",rows,bytes})
+    reject([&] { std::istringstream in(bad); PreviewPlan::bounded("measured",&in,"--measured"); });
+  for(int j:{0,6,13}) {
+    std::string bad=pairs;
+    const float value=j?.25f:std::numeric_limits<float>::infinity();
+    bad.replace(9*sizeof(State)+j*sizeof(float),sizeof value,reinterpret_cast<const char*>(&value),sizeof value);
+    reject([&] { std::istringstream in(bad); PreviewPlan::bounded("measured",&in,"--measured"); });
+  }
   reject([] { PreviewPlan::bounded("base",nullptr,"--cross"); });
   reject([&] {
     std::istringstream in(bytes+bytes+bytes+bytes);

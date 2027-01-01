@@ -6,13 +6,14 @@ import math
 import os
 
 from cloud.handoff_video import _exposure
-from cloud.slide_video import SOURCES, _page, _verdict
+from cloud.slide_video import BACKGROUND, SOURCES, _page, _verdict
 from cloud.validation_video import INK, LINE, MUTED, _text
 
 
 SIDES = (("left", "#5ce0bf"), ("right", "#84bbff"))
 FIXED_SPEED = ("slow", "fixed", "fast", "dense")
 SWAPS = ("base", "arms", "clips", "both")
+MEASURED = (("A", "valid1", 1007), ("A", "valid2", 1008), ("B", "valid1", 2007))
 
 
 def _clock(horizon):
@@ -22,13 +23,22 @@ def _clock(horizon):
 
 def _groups(plate, items):
     modes = {"A": ("valid1", "valid2"), "B": ("valid1",)}.get(plate)
-    if not modes or not items or len({c["case"] for c in items}) != len(items):
+    if not items or len({c["case"] for c in items}) != len(items):
         raise ValueError("Expected distinct replan trials")
     groups = {}
-    for c in items:
-        if c["plate"] != plate or c["mode"] not in modes or c["horizon"] not in (12, 16):
-            raise ValueError("Unexpected replan start or horizon")
-        groups.setdefault((c["mode"], c.get("baseline")), []).append(c)
+    if plate == "AB":
+        if (tuple((c["plate"], c["mode"], c.get("seed")) for c in items) != MEASURED
+                or any(c["variant"] != "measured" or c["live"] or c["replan_count"] or c.get("requests")
+                       or c["horizon"] != 16 or c["nodes"] != 96 or "baseline" in c
+                       or c["title"] != f"Plate {c['plate']} · Start {c['mode'][-1]}" for c in items)):
+            raise ValueError("Expected the three measured starts in A1, A2, B1 order")
+        groups[plate] = items
+    else:
+        for c in items:
+            if (not modes or c["plate"] != plate or c["mode"] not in modes or c["variant"] == "measured"
+                    or c["horizon"] not in (12, 16)):
+                raise ValueError("Unexpected replan start or horizon")
+            groups.setdefault((c["mode"], c.get("baseline")), []).append(c)
     for group in groups.values():
         if len(group) > 4:
             raise ValueError("Too many replan panels")
@@ -103,11 +113,26 @@ def _chart(draw, x, width, rows, end, span, top, updates):
         draw.ellipse((a-4, b-4, a+4, b+4), fill=color)
 
 
+def _measured_page(title, timing):
+    from PIL import Image, ImageDraw
+
+    canvas = Image.new("RGB", (1920, 1080), BACKGROUND)
+    draw = ImageDraw.Draw(canvas)
+    _text(draw, 40, 46, title, 38, bold=True)
+    _text(draw, 1880, 46, timing, 25, MUTED, right=True)
+    draw.line((40, 88, 1880, 88), fill=LINE, width=2)
+    return canvas, draw
+
+
 def _frame(build, group, times, clock, span, t):
     item = group[0]
+    measured = item["variant"] == "measured"
     fixed = item["variant"] in FIXED_SPEED
     baseline = item.get("baseline")
-    if baseline:
+    if measured:
+        title = "Plates A + B   /   Fixed speed from measured joints"
+        note = "Each run starts from a calibrated reset on 96 nodes."
+    elif baseline:
         title = "Arm and clip replay   /   96 nodes"
         note = ("Fixed uses 1.775 strides per target and a 270 µm clip setting." if baseline == "fixed" else
                 "First repeats the initial reply at each update.")
@@ -117,9 +142,10 @@ def _frame(build, group, times, clock, span, t):
     else:
         title = f"π0.5   /   {SOURCES[item['plate'] == 'A'][0]}"
         note = "Vertical marks indicate scheduled updates, including those beyond a stop."
-    updates = () if fixed or baseline else clock[4:-1:4]
-    canvas, draw = _page(item["plate"], item["mode"][-1], title,
-                         f"Simulation   {1000*t:.4f} ms     ·     Cameras at 30 Hz")
+    updates = () if fixed or baseline or measured else clock[4:-1:4]
+    timing = f"Simulation   {1000*t:.4f} ms     ·     Cameras at 30 Hz"
+    canvas, draw = (_measured_page(title, timing) if measured else
+                    _page(item["plate"], item["mode"][-1], title, timing))
     width = min(760, (1840-24*(len(group)-1))//len(group))
     start = (1920-(width+24)*len(group)+24)//2
     for i, (c, grid) in enumerate(zip(group, times)):
@@ -130,6 +156,8 @@ def _frame(build, group, times, clock, span, t):
             arms = "π0.5" if c["variant"] in ("arms", "both") else base
             clips = "π0.5" if c["variant"] in ("clips", "both") else base
             source = f"Arms {arms}   ·   Clips {clips}"
+        elif measured:
+            source = "Fixed controller   ·   No predictions"
         elif fixed:
             source = "No model input"
         elif c["variant"] == "script":
@@ -158,8 +186,12 @@ def _frame(build, group, times, clock, span, t):
                 duration = f"{1000*c[prefix+'_'+field+'_s']:.4f}" if ended else "—"
                 _text(draw, right, 875+36*j, duration, 22, right=True)
     draw.line((40, 947, 1880, 947), fill=LINE, width=2)
-    caption = ("π0.5 replays commands recorded during the live approach. All four runs use the same start without new predictions."
-               if baseline else "Overhead and station views above both wrists. Each camera freezes at its final exposure.")
+    if measured:
+        caption = "Each arm starts at its measured joint angles. Five training demonstrations per plate set the stride."
+    elif baseline:
+        caption = "π0.5 replays commands recorded during the live approach. All four runs use the same start without new predictions."
+    else:
+        caption = "Overhead and station views above both wrists. Each camera freezes at its final exposure."
     _text(draw, 40, 978, caption, 23)
     _text(draw, 40, 1016, "Lines show swept clearance by arm. "+note, 23, MUTED)
     _text(draw, 40, 1054, "Load requires each pad on the indicated arm or arms to exceed 0.1 µN. Durations end at the last valid solve.", 23, MUTED)

@@ -18,6 +18,38 @@ def trial(variant, n, mode="valid1", live=False, horizon=12):
 
 class ReplanVideoTests(unittest.TestCase):
     @patch("cloud.replan_video._camera")
+    @patch("cloud.replan_video._measured_page")
+    @patch("cloud.replan_video._text")
+    def test_measured_starts_share_one_clock_across_plates(self, text, page, camera):
+        page.return_value = MagicMock(), MagicMock()
+        items = [dict(trial("measured", 16, mode, horizon=16), plate=p, case=p+mode, seed=seed,
+                      title=f"Plate {p} · Start {mode[-1]}", nodes=96, requests=0)
+                 for p, mode, seed in (("A", "valid1", 1007), ("A", "valid2", 1008), ("B", "valid1", 2007))]
+        (group, clock), = video._groups("AB", items)
+        times = [[r["t_s"] for r in c["trace"]] for c in group]
+        video._frame(Path("build"), group, times, clock, (-13, 100), clock[-1])
+        self.assertEqual(page.call_args.args[0], "Plates A + B   /   Fixed speed from measured joints")
+        self.assertEqual([c.args[0].parents[1].name for c in camera.call_args_list], ["Avalid1", "Avalid2", "Bvalid1"])
+        labels = [c.args[3] for c in text.call_args_list]
+        self.assertEqual([s for s in labels if s.startswith("Plate ")], [c["title"] for c in items])
+        self.assertEqual(labels.count("Fixed controller   ·   No predictions"), 3)
+        self.assertEqual(labels.count("16 commands complete"), 3)
+        self.assertTrue(any("training demonstrations" in s for s in labels))
+        self.assertTrue(any("calibrated reset" in s for s in labels))
+        self.assertFalse(any("scheduled updates" in s for s in labels))
+        with patch.object(video, "_frame") as frame, patch.object(video.os, "link"):
+            self.assertEqual(video.compose(MagicMock(), "AB", items), 240)
+            self.assertEqual(frame.call_count, 151)
+        for change in (dict(nodes=144), dict(live=True), dict(replan_count=1), dict(requests=1),
+                       dict(variant="fixed"), dict(seed=1007), dict(horizon=12), dict(baseline="repeat"),
+                       dict(title="Plate A · Start 1")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                list(video._groups("AB", items[:2]+[dict(items[2], **change)]))
+        for plate, rows in (("A", items[:2]), ("AB", items[:2]), ("AB", items[::-1])):
+            with self.assertRaises(ValueError):
+                list(video._groups(plate, rows))
+
+    @patch("cloud.replan_video._camera")
     @patch("cloud.replan_video._page")
     @patch("cloud.replan_video._text")
     def test_arm_and_clip_sources_on_replayed_commands(self, text, page, camera):

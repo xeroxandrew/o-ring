@@ -325,7 +325,7 @@ def make_job(volume_name: str, experiment: str):
             sweep = experiment in HANDOFF_SWEEPS
             if experiment in HANDOFF_CONTACT and plate != "AB":
                 raise ValueError
-            if plate == "AB" and not (combined or sweep):
+            if plate == "AB" and not (combined or sweep or experiment == "cross" and replay.get("grid") == "measured"):
                 raise ValueError
             if collection and (fixed_kernels is not True or tool != "hook" or plate not in ("A", "B")
                                or (experiment in ("control", "outward")) != bool(replay)):

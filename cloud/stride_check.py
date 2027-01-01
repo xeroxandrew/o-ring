@@ -64,3 +64,24 @@ def audit(build, root, plate, pins, state, applied):
         raise ValueError("Inconsistent stride comparison")
     return dict(result, method="training_median", training_pairs=5, chunks=4, matched=knots == 0,
                 calibration_sha256=hashlib.sha256(pairs).hexdigest())
+
+
+def verify_measured(build, root, plate, pins, state, applied, pairs):
+    """Require every emitted preview to match the training-only reconstruction."""
+    width = collection.JOINTS.size
+    if (not isinstance(pairs, bytes) or len(pairs) != 10*width
+            or not isinstance(applied, bytes) or len(applied) not in (16*width, 32*width, 48*width, 64*width)):
+        raise ValueError("Expected five training pairs and one to four measured previews")
+    chunks = len(applied)//(16*width)
+    # Even the first preview includes the terminal hold. For an early stop,
+    # complete only the checker input by shifting four rows and copying the
+    # last held row. The native checker independently predicts all 64 rows.
+    check = applied
+    for _ in range(chunks, 4):
+        check += check[-12*width:] + check[-width:]*4
+    result = audit(build, root, plate, pins, state, check)
+    if result["calibration_sha256"] != hashlib.sha256(pairs).hexdigest():
+        raise ValueError("Measured run used different training pairs")
+    if not result["matched"]:
+        raise ValueError("Measured targets differ from native reconstruction")
+    return dict(result, chunks=chunks, partial=chunks < 4)

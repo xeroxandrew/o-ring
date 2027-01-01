@@ -9,6 +9,20 @@ def knot(x, clip=.5):
 
 
 class ReplanTests(unittest.TestCase):
+    def test_measured_plan_never_loads_archived_commands(self):
+        lookup = Mock(side_effect=AssertionError)
+        source = r.cross_source("AB", "measured", {}, lookup, None)
+        self.assertEqual(source, dict(experiment="cross", controller="primed", grid="measured", pins={}))
+        self.assertEqual(r._plan("AB", "cross", "measured"), [
+            ("valid1", "A", "measured"), ("valid2", "A", "measured"), ("valid1", "B", "measured")])
+        for plate in ("A", "B", "C"):
+            with self.assertRaises(ValueError):
+                r.check_cross(plate, source)
+        for key in ("starts", "prefix", "recordings"):
+            with self.assertRaises(ValueError):
+                r.check_cross("AB", dict(source, **{key: {}}))
+        lookup.assert_not_called()
+
     def test_cross_uses_only_the_three_matched_starts(self):
         for plate, number in (("A", "1"), ("A", "2"), ("B", "1")):
             for baseline in ("fixed", "repeat"):

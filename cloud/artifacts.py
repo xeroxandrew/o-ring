@@ -298,7 +298,7 @@ def recording(bundle, alias):
     combined = isinstance(alias, str) and alias.startswith("hook-ab-")
     contact = bundle["name"] in {_RECORDINGS[k]["name"] for k in
                                  ("handoffseed", "handoffcontact", "handoffimpulse", "handoffguards")}
-    if bundle["name"] != _RECORDINGS["armhandoff"]["name"] and combined != contact:
+    if bundle["name"] not in {_RECORDINGS[k]["name"] for k in ("armhandoff", "cross")} and combined != contact:
         raise ValueError("Recording plate does not match the experiment")
     return _index_row({
         "type": "recording", "access": "public", "measurements": "private",
