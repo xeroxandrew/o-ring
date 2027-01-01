@@ -1,5 +1,5 @@
 // The inference process sees only three unannotated images and the joint state.
-// Stop on a measured fault, then replay the same actions from a clean reset.
+// Stop on a measured fault and verify the same actions from a clean reset.
 #include "../robotics/policy.h"
 #include "../rendering/policy.h"
 #include "../physics/policy.h"
@@ -14,9 +14,11 @@
 #include "paths.h"
 #include "preview.h"
 #include "slides.h"
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -341,6 +343,35 @@ struct Result {
   bool operator==(const Result&) const = default;
 };
 
+// One applied prediction per four commands. Only the live simulation
+// publishes chunks. The replay owns its tape and never requests inference.
+using Sender=std::array<std::promise<Chunk>,PreviewPlan::handoff_frames/4>;
+using Receiver=std::array<std::future<Chunk>,PreviewPlan::handoff_frames/4>;
+
+Receiver subscribe(Sender& sender) {
+  Receiver receiver;
+  for(std::size_t i=0;i<sender.size();++i) receiver[i]=sender[i].get_future();
+  return receiver;
+}
+
+void test_early_stop() {
+  Receiver receiver;
+  Chunk first{};
+  first[0][0]=1;
+  {
+    Sender sender;
+    receiver=subscribe(sender);
+    sender[0].set_value(first);
+  }
+  if(receiver[0].get()!=first) throw std::runtime_error("Changed live prediction");
+  try { receiver[1].get(); }
+  catch(const std::future_error& e) {
+    if(e.code()==std::future_errc::broken_promise) return;
+    throw;
+  }
+  throw std::runtime_error("Accepted prediction after guard");
+}
+
 void observe_drive(std::ostream& out,const mjModel* m,const mjData* d,int frame,double t) {
   out<<frame<<','<<t;
   for (std::string prefix:{"left_","right_"}) {
@@ -362,7 +393,8 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
            const std::string& controller="hold",const std::string& model_label="",
            std::ostream* diagnostics=nullptr,
            std::ostream* margins=nullptr,SlideMode slide_mode=SlideMode::off,PathPlan paths={},
-           const PreviewPlan& isolation={},bool grid=false,bool integrate=false,int matched_step=0) {
+           const PreviewPlan& isolation={},bool grid=false,bool integrate=false,int matched_step=0,
+           Sender* sender=nullptr,Receiver* receiver=nullptr) {
   const bool replay=task=="replay";
   const bool handoff=grid || isolation.frames==PreviewPlan::handoff_frames;
   const bool mixed=slide_mode==SlideMode::mixed;
@@ -447,7 +479,10 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
         tape.push_back(request(frame,drive.read(observation.get()),*cam));
         // Store the applied chunk before deriving any preview knots.
         // Replay consumes this same tape without querying the model again.
-        isolation.apply(frame,tape.back());
+        isolation.apply(frame,tape.back(),tape.size()>1?&tape[tape.size()-2]:nullptr);
+        if(sender) sender->at(frame/window).set_value(tape.back());
+      } else if(receiver) {
+        tape.push_back(receiver->at(frame/window).get());
       }
       refresh(plan,frame,tape.at(frame/window));
     }
@@ -704,6 +739,7 @@ int main(int argc,char** argv) try {
     test_floor_response();
     test_contact_targets();
     test_validation();
+    test_early_stop();
     test_paths();
     test_preview();
     test_slide_targets();
@@ -717,7 +753,8 @@ int main(int argc,char** argv) try {
   const bool script=argc==13 && std::string_view(argv[8])=="--paths-script";
   const bool isolate=(argc==11 || argc==12) && std::string_view(argv[8])=="--preview";
   const auto variant=(argc==11 || argc==12)?std::string_view(argv[8]):std::string_view{};
-  const int handoff=variant=="--handoff-fine"?4:variant=="--handoff"?1:0;
+  const bool bounded=variant=="--bounded";
+  const int handoff=bounded?16:variant=="--handoff-fine"?4:variant=="--handoff"?1:0;
   if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11 && !script && !isolate && !handoff && !grid)
     throw std::runtime_error("Invalid policy arguments");
   auto model=oring::variation::load(argv[1],replay?argv[6]:"");
@@ -821,9 +858,17 @@ int main(int argc,char** argv) try {
   // oring_policy scene output frames plate refined 4 seed --handoff mode 111
   // oring_policy scene output frames plate refined 4 seed --handoff mode script stop1,stop2,...
   // --handoff-fine accepts the same arguments and refines frames 1 through 15.
+  // oring_policy scene output frames plate refined 4 seed --bounded mode tangent|original prefix.bin
+  // oring_policy scene output frames plate refined 4 seed --bounded mode script
   const auto counts=argc==12?std::optional<std::string_view>(argv[11]):std::nullopt;
   PreviewPlan isolation;
-  if(handoff && argc==12 && std::string_view(argv[10])=="001") {
+  if(bounded) {
+    if(seed==2008) throw std::runtime_error("Unexpected handoff start");
+    std::ifstream input;
+    if(argc==12) input.open(argv[11],std::ios::binary);
+    isolation=PreviewPlan::bounded(argv[10],argc==12?&input:nullptr);
+    progressive_floor(m,6.25e-6/handoff);
+  } else if(handoff && argc==12 && std::string_view(argv[10])=="001") {
     std::ifstream input(argv[11],std::ios::binary);
     isolation=PreviewPlan::handoff(input);
   } else if(isolate || handoff) isolation=PreviewPlan::parse(argv[10],counts,handoff);
@@ -863,13 +908,32 @@ int main(int argc,char** argv) try {
     for(int j:{0,1}) m->cam_intrinsic[4*id+j]*=.75f;
   }
   Cameras cam(m);
+  // Destroy the sender before joining the worker, including during stack
+  // unwinding. A replay that tries to pass a live stop gets a broken promise.
+  std::future<Result> parallel;
+  std::optional<Sender> sender;
+  if(bounded) {
+    std::unique_ptr<mjModel,decltype(&mj_deleteModel)> copy(mj_copyModel(nullptr,m),mj_deleteModel);
+    if(!copy) throw std::runtime_error("Missing replay model");
+    parallel=std::async(std::launch::async,[&,model=std::move(copy),receiver=subscribe(sender.emplace())]() mutable {
+      std::unique_ptr<mjData,decltype(&mj_deleteData)> state(mj_makeData(model.get()),mj_deleteData);
+      if(!state) throw std::runtime_error("Missing replay state");
+      std::vector<Chunk> actions;
+      return run(model.get(),state.get(),nullptr,{},plate,task,window,seed,actions,nodes,factor,shifted,
+                 first_command,placement,control,label,nullptr,nullptr,slides,paths,isolation,false,false,0,
+                 nullptr,&receiver);
+    });
+  }
   auto sample=run(m,d.get(),&cam,argv[3],plate,task,window,seed,tape,nodes,factor,shifted,
-                  first_command,placement,control,label,nullptr,nullptr,slides,paths,isolation);
+                  first_command,placement,control,label,nullptr,nullptr,slides,paths,isolation,false,false,0,
+                  sender?&*sender:nullptr);
+  sender.reset();
   // Restore the nominal integration step before constructing the replay.
   if(task=="refined" || task=="fine_start") m->opt.timestep=6.25e-6;
-  if(sample!=run(m,d.get(),nullptr,argv[3],plate,task,window,seed,tape,nodes,factor,shifted,
-                 first_command,placement,control,label,nullptr,nullptr,slides,paths,isolation))
-    throw std::runtime_error("Policy replay mismatch");
+  const auto repeated=bounded?parallel.get():
+    run(m,d.get(),nullptr,argv[3],plate,task,window,seed,tape,nodes,factor,shifted,
+        first_command,placement,control,label,nullptr,nullptr,slides,paths,isolation);
+  if(sample!=repeated) throw std::runtime_error("Policy replay mismatch");
   if(isolation.enabled()) {
     const auto chunks=std::size_t((isolation.frames+window-1)/window);
     if(tape.empty() || tape.size()>chunks || (isolate && sample.blend_start!=replay_frames))

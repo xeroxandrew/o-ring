@@ -59,15 +59,16 @@ def source(recording, lookup, volume, pins):
     return dict(replay, pins=pins, references=refs)
 
 
-def _check_bound(variant, tape, handoff):
+def _check_bound(variant, tape, handoff, *, initial=None):
     """Audit the native projection along the requested direction, allowing float32 rounding."""
     actual = list(collection.JOINTS.iter_unpack(tape))
     raw = list(collection.JOINTS.iter_unpack(handoff))
+    stride = raw if initial is None else list(collection.JOINTS.iter_unpack(initial))
     if tape[:2*collection.JOINTS.size] != handoff[:2*collection.JOINTS.size]:
         raise ValueError("Changed the handoff anchor")
     for offset in (0, 7):
         arm = slice(offset, offset+6)
-        delta = [b-a for a, b in zip(raw[0][arm], raw[1][arm])]
+        delta = [b-a for a, b in zip(stride[0][arm], stride[1][arm])]
         radius = math.hypot(*delta)*BOUNDS[variant]
         for i in range(2, 16):
             clip = (14*i+offset+6)*4

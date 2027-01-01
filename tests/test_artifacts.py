@@ -158,6 +158,25 @@ class ArtifactTests(unittest.TestCase):
         self.assertNotIn(self.key, public)
         self.assertNotIn(bundle["experiment_id"], public)
 
+    def test_bounded_replans_publish_only_single_plate_recording_links(self):
+        from cloud import launch
+
+        for name in artifacts._STATION_FILES:
+            (self.run / name).write_bytes(b"test")
+        video = dict(tag="station-bounded-replans", sha256="a"*64, size_bytes=321)
+        cfg = dict(experiment="bounded", plate="A", video=video)
+        bundle = artifacts.register(self.root, self.key, "b"*40, cfg)
+        alias = launch.recording_name("hook", "A", bundle)
+        public = artifacts.recording(bundle, alias)
+        self.assertNotIn(self.key, json.dumps(public))
+        self.assertEqual(public["video"], video)
+        self.assertEqual(public["measurements"], "private")
+        with self.assertRaises(ValueError):
+            artifacts.recording(bundle, launch.recording_name("hook", "AB", bundle))
+        (self.run / "views.mp4").write_bytes(b"test")
+        with self.assertRaises(ValueError):
+            artifacts.verify(self.root, self.key)
+
     def test_combined_arm_handoff_has_one_opaque_recording(self):
         from cloud import launch
 

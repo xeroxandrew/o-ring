@@ -40,6 +40,8 @@ When [π0.5 took over after two scripted arm targets](STATUS.md#two-target-arm-h
 
 [Limiting both arms at handoff](STATUS.md#handoff-guards) brought all 24 replays to the first replan. None engaged the ring in those four commands. [Watch the command swaps and mesh checks](https://github.com/xeroxandrew/o-ring/releases/tag/station-handoff-guards)
 
+With [fresh predictions](STATUS.md#live-bounded-replans), all three bounded handoffs replanned twice. A1 briefly engaged the ring. All three stopped on plate clearance before the third replan. [Watch A](https://github.com/xeroxandrew/o-ring/releases/download/station-bounded-replans/hook-a-5aca65bd141d.mp4) · [Watch B](https://github.com/xeroxandrew/o-ring/releases/download/station-bounded-replans/hook-b-b5a19f6f7ee5.mp4)
+
 ## Run the station
 
 Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5. See the [contact and camera checks](docs/cloud.md#contact-and-camera-checks) to reproduce the refinement. For [repeatable first predictions](STATUS.md#first-prediction-across-workers), use [the same compiler setting](docs/cloud.md#first-prediction-across-workers) on both runs.

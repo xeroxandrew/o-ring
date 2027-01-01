@@ -556,13 +556,28 @@ The [native limiter](../src/simulation/handoff_guards.h) works on each arm’s s
 
 Use the [recorded builds](../STATUS.md#handoff-guards) to reproduce the original comparisons. The refinement build accepts only the verified handoff recording for either limiter. Its first two arm targets already come from the script. C++ rejects a second tape. The earlier comparison supplied both tapes and checked that changing the script tail had no effect.
 
+### Live bounded replans
+
+Use phase `bounded` and a new [draft release](#run-an-experiment). Each plate runs on one A100 80 GB with eight CPU cores, 64 GiB of memory and a one-hour timeout. Keep the private validation scripts, both adapters, the prediction recording and the [96-node mesh references](#handoff-guards) available. Run one plate at a time. Review its recording and commit the index entry before the next launch.
+
+```powershell
+$plate = 'B'  # repeat with A
+.\.venv\Scripts\python.exe -B -m cloud.launch run bounded --plate $plate --tool hook --fixed-kernels --primed --video-draft $tag
+```
+
+Use the 49-update adapter on A1 and A2 and the one-update adapter on B1. For each placement, compare the script, the original handoff and the [bounded handoff](../src/simulation/preview.h). All three use 96 aligned nodes, the progressive floor and 0.390625 µs steps. Stop at the first guard or after 16 commands. The simulation waits for inference.
+
+Both handoffs start with the same two scripted arm targets. At frames 0, 4, 8 and 12, π0.5 sees the current three camera views and joint state. It returns 16 targets. The original handoff replaces its preview at each replan. The bounded handoff keeps arm targets 4 and 5 from the last applied prediction as targets 0 and 1 of the next. Those two targets set the endpoint and outgoing direction of the preceding segment. Apply the [tangent limit](#handoff-guards) to indices 2 through 15 using the **initial** stride throughout. Both clip channels always come from the new prediction.
+
+Check the first four commands or earlier stop against the recorded control, compare noise draws on shared requests and replay the applied targets from reset in a second C++ simulation. The two simulations run concurrently and must produce identical results. A single launch deadline covers any replacement workers. Tool offsets use the last sampled solve shared with the script. Terminal clearance uses the final solve of each run, even between camera exposures. Keep both command streams and the measurements private.
+
 ## Private limits
 
 Check [rates](https://modal.com/pricing), eligible credits, storage and [workspace limits](https://modal.com/docs/guide/budgets). Confirm the allocation and overage protection before running. Create `.private/limits.json` as a flat JSON object. Keep credentials elsewhere.
 
 | Fields | Values |
 |---|---|
-| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, `paths` for scripted and learned arm trajectories, `preview` for first-interval swaps, `armhandoff` for three replans, `handoffcontact` for the transition to learned targets, `handoffimpulse` for CPU impulse checks, `handoffguards` for arm and clip comparisons, or `reference` for the sphere drop |
+| `phase` | `station` for inspection or press tests, `extraction` for the scripted sequence, `policy` for interface and model checks, `collection` for scripted episodes, `adaptation` for LoRA, `validation` for paired rollouts, `approach` for continued training and evaluation, `slides` for clip isolation, `paths` for scripted and learned arm trajectories, `preview` for first-interval swaps, `armhandoff` for three replans, `handoffcontact` for the transition to learned targets, `handoffimpulse` for CPU impulse checks, `handoffguards` for arm and clip comparisons, `bounded` for live replans, or `reference` for the sphere drop |
 | `allow_comparison` | Enable `approachcheck` only if the allocation covers validation after continued training |
 | `approved_until_utc` | ISO 8601 timestamp with UTC offset before the next credit or billing boundary |
 | `overage_checks_passed` | Boolean set after checking provider safeguards |

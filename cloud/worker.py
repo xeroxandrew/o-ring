@@ -42,7 +42,7 @@ STATION = (
 INFERENCE = ("pi05block", "pi05ring", "yamcheck", "pi05refined", "pi05repeat")
 POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE)
 TRAINING = ("lora", "approach")
-DIAGNOSTICS = ("slides", "paths", "preview", "armhandoff")
+DIAGNOSTICS = ("slides", "paths", "preview", "armhandoff", "bounded")
 HANDOFF_SWEEPS = ("handoffcontact", "handoffimpulse", "handoffguards")
 HANDOFF_CONTACT = ("handoffseed", *HANDOFF_SWEEPS)
 PAIRED = ("paired", "approachcheck", *DIAGNOSTICS, *HANDOFF_CONTACT)
@@ -66,7 +66,7 @@ def worker_memory_gib(experiment):
 
 
 def worker_timeout(experiment):
-    if experiment in ("outward", *HANDOFF_SWEEPS):
+    if experiment in ("outward", "bounded", *HANDOFF_SWEEPS):
         return 3600
     if experiment == "lora" or experiment in PILOT:
         return 2100
@@ -178,7 +178,7 @@ def make_job(volume_name: str, experiment: str):
     memory = worker_memory_gib(experiment)*1024
     collection = experiment in COLLECTION
     paired = experiment in PAIRED
-    trace_paths = experiment in ("paths", "preview", "armhandoff", *HANDOFF_CONTACT)
+    trace_paths = experiment in ("paths", "preview", "armhandoff", "bounded", *HANDOFF_CONTACT)
     policy = paired or experiment in POLICY
     gpu = experiment in GPU
     capture = experiment in DUAL_ARM
@@ -233,16 +233,18 @@ def make_job(volume_name: str, experiment: str):
             extra += ("cloud/slides.py", "cloud/slide_video.py")
         if trace_paths:
             extra += ("cloud/paths.py", "cloud/path_reference.py", "cloud/path_video.py")
-        if experiment in ("preview", "armhandoff", *HANDOFF_CONTACT):
+        if experiment in ("preview", "armhandoff", "bounded", *HANDOFF_CONTACT):
             extra += ("cloud/preview.py", "cloud/preview_video.py")
-        if experiment in ("armhandoff", *HANDOFF_CONTACT):
+        if experiment in ("armhandoff", "bounded", *HANDOFF_CONTACT):
             extra += ("cloud/handoff.py", "cloud/handoff_video.py")
-        if experiment in HANDOFF_CONTACT:
+        if experiment in ("bounded", *HANDOFF_CONTACT):
             extra += ("cloud/handoff_contact.py", "cloud/handoff_contact_video.py")
-        if experiment in ("handoffimpulse", "handoffguards"):
+        if experiment in ("bounded", "handoffimpulse", "handoffguards"):
             extra += ("cloud/handoff_impulse.py",)
-        if experiment == "handoffguards":
+        if experiment in ("bounded", "handoffguards"):
             extra += ("cloud/handoff_guards.py", "cloud/handoff_guards_video.py")
+        if experiment == "bounded":
+            extra += ("cloud/bounded.py", "cloud/bounded_video.py")
     if collection:
         if experiment in ("collect", "readback", *PILOT):
             from cloud.episodes import configure
@@ -276,17 +278,27 @@ def make_job(volume_name: str, experiment: str):
         scaledown_window=2,
     )
     def run_job(artifact_id: str, commit: str, plate: str, tool: str, video_draft=None, replay=None,
-                fixed_kernels=False) -> dict:
+                fixed_kernels=False, deadline=None) -> dict:
         import hashlib
         import json
         import re
         import shutil
         import subprocess
         import tempfile
+        import time
         from pathlib import Path
+
+        def remaining():
+            if experiment != "bounded":
+                return None
+            seconds = deadline - time.time()
+            if not 0 < seconds <= 3610:
+                raise TimeoutError("Live handoff deadline")
+            return seconds
 
         stage = "inputs"
         try:
+            remaining()
             from cloud.artifacts import VIDEO_LIMIT, VIDEO_TAG, register, verify
             if not re.fullmatch(r"art_[0-9a-f]{32}", artifact_id) or not re.fullmatch(
                 r"[0-9a-f]{40}", commit
@@ -312,6 +324,8 @@ def make_job(volume_name: str, experiment: str):
             if paired and (fixed_kernels is not True or not replay or tool != "hook"
                            or plate not in ("A", "B", "AB") or combined != ("retry" in replay)
                            or (experiment not in ("paired", *HANDOFF_SWEEPS)) != ("parent" in replay)):
+                raise ValueError
+            if experiment == "bounded" and "grid" in replay:
                 raise ValueError
             if sweep:
                 if experiment == "handoffcontact":
@@ -356,7 +370,7 @@ def make_job(volume_name: str, experiment: str):
 
             def execute(*args, cwd="/root"):
                 return subprocess.run(
-                    args, cwd=cwd, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+                    args, cwd=cwd, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=remaining()
                 ).stdout
 
             def test_contact(build, run):
@@ -512,8 +526,8 @@ def make_job(volume_name: str, experiment: str):
                 # An offline worker cannot stage a large return value in blob
                 # storage. Budget the clip plus its burst and metadata
                 # below the 2 MiB inline limit, preserving all camera frames.
-                # Leave room for up to 28 s of impulse or guard comparisons.
-                peak = "500k" if experiment in ("handoffimpulse", "handoffguards") else "540k"
+                # Leave room for up to 28 s of handoff comparisons.
+                peak = "500k" if experiment in ("handoffimpulse", "handoffguards", "bounded") else "540k"
                 rate = ("-maxrate", peak, "-bufsize", "900k") if trace_paths else ()
                 execute(*encode, "-framerate", "30" if policy or collection else "20", "-i", frames / "%d.ppm", "-an", "-c:v",
                         "libx264", "-threads", "2", "-crf", "17", *rate, "-pix_fmt", "yuv420p",
@@ -543,9 +557,12 @@ def make_job(volume_name: str, experiment: str):
                 def mark(label):
                     nonlocal stage
                     stage = label
+                    remaining()
 
                 if paired:
-                    if experiment == "handoffguards":
+                    if experiment == "bounded":
+                        from cloud.bounded import evaluate, render_report
+                    elif experiment == "handoffguards":
                         from cloud.handoff_guards import evaluate, render_report
                     elif experiment == "handoffimpulse":
                         from cloud.handoff_impulse import evaluate, render_report
@@ -561,7 +578,8 @@ def make_job(volume_name: str, experiment: str):
                         from cloud.slides import evaluate, render_report
                     else:
                         from cloud.validation import evaluate, render_report
-                    evaluate(build, run, plate, replay, execute, mark)
+                    options = {"remaining": remaining} if experiment == "bounded" else {}
+                    evaluate(build, run, plate, replay, execute, mark, **options)
                 elif experiment == "outward":
                     from cloud.outward import evaluate, render_report
                     evaluate(build, run, plate, replay, execute, mark)
@@ -707,7 +725,8 @@ def make_job(volume_name: str, experiment: str):
             if collection or paired:
                 import traceback
                 sites = [str(f.lineno) for f in traceback.extract_tb(exc.__traceback__)
-                         if Path(f.filename).name in ("handoff_guards.py", "handoff_guards_video.py",
+                         if Path(f.filename).name in ("bounded.py", "bounded_video.py",
+                                                      "handoff_guards.py", "handoff_guards_video.py",
                                                       "handoff_impulse.py", "handoff_contact.py", "handoff_contact_video.py",
                                                       "handoff.py", "handoff_video.py",
                                                       "preview.py", "preview_video.py",

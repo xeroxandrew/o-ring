@@ -13,6 +13,8 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import warnings
 
 from cloud import artifacts
@@ -189,6 +191,19 @@ def command(*args):
     # Never stream Git or GitHub diagnostics, which can include private URLs.
     return subprocess.run(args, capture_output=True, check=True, timeout=120,
                           stdin=subprocess.DEVNULL).stdout.strip()
+
+
+def _bounded_call(app, job, *args, **kwargs):
+    # Infrastructure restarts get a new function timeout, even with retries=0.
+    # One deadline covers the whole input, including replacement containers.
+    seconds = worker_timeout("bounded")
+    deadline = time.time() + seconds
+    timer = threading.Timer(seconds, app.stop)
+    timer.start()
+    try:
+        return job.remote(*args, deadline=deadline, **kwargs)
+    finally:
+        timer.cancel()
 
 
 def current_source():
@@ -546,10 +561,16 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
                 except (IndexError, KeyError, OSError, TypeError, ValueError):
                     raise Blocked("Unable to verify both original handoffs.") from None
             else:
-                replay = slides.source(plate, source, prior, lookup, volume_name(),
-                                       frames=16 if experiment == "armhandoff" else None)
-        if experiment in HANDOFF_CONTACT and replay.get("controller") != "primed":
-            raise Blocked("Handoff contact checks require the original controller.")
+                try:
+                    replay = slides.source(plate, source, prior, lookup, volume_name(),
+                                           frames=16 if experiment in ("armhandoff", "bounded") else None)
+                    if experiment == "bounded":
+                        from cloud import bounded
+                        replay = bounded.source(plate, replay, lookup, volume_name())
+                except (IndexError, KeyError, OSError, TypeError, ValueError):
+                    raise Blocked("Unable to verify the recorded comparison.") from None
+        if experiment in ("bounded", *HANDOFF_CONTACT) and replay.get("controller") != "primed":
+            raise Blocked("Handoff checks require the original controller.")
         metered, billed, _, _ = usage()
         reserved = check(cfg, rows, metered, billed, experiment)
         key = artifacts.new_id()
@@ -570,6 +591,8 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
                     kwargs["fixed_kernels"] = True
                 if training:
                     result = job.remote(key, commit, replay, fixed_kernels=True, reload_from=reload_from)
+                elif experiment == "bounded":
+                    result = _bounded_call(app, job, key, commit, plate, tool, video_draft, **kwargs)
                 else:
                     result = job.remote(key, commit, plate, tool, video_draft, **kwargs)
             if "failure" in result:
