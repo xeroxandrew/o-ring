@@ -5,6 +5,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace oring::variation {
 using Model=std::unique_ptr<mjModel,decltype(&mj_deleteModel)>;
@@ -58,22 +59,111 @@ inline void verify(const mjModel* m,const Spec& p) {
   }
 }
 
-inline Model load(const char* file,std::string_view mode) {
+inline Model compile(mjSpec* scene) {
+  Model m(mj_compile(scene,nullptr),mj_deleteModel);
+  if (!m) throw std::runtime_error(mjs_getError(scene));
+  if (mjs_numWarnings(scene)) throw std::runtime_error(mjs_getWarning(scene,0));
+  return m;
+}
+
+// Translate the whole seated fixture before compilation. Moving only the
+// plate in mjModel would leave its static collision tree at the old location.
+inline Model offset_plate(mjSpec* scene,int um) {
+  if (um!=-25 && um!=25) throw std::runtime_error("Unexpected plate displacement");
+  const double dx=um*1e-6;
+  const auto base=compile(scene);
+  const int plate=mj_name2id(base.get(),mjOBJ_BODY,"plate");
+  if (plate<=0 || base->body_dofnum[plate] || base->body_pos[3*plate]!=0 ||
+      base->nflex!=1 || base->flex_dim[0]!=1)
+    throw std::runtime_error("Expected a centered plate and one ring");
+  std::vector<bool> moved(base->nbody);
+  auto translate=[&](int id) {
+    if (id<=0 || base->body_parentid[id] || moved[id])
+      throw std::runtime_error("Expected independent world bodies");
+    const char* name=mj_id2name(base.get(),mjOBJ_BODY,id);
+    auto* body=name?mjs_findBody(scene,name):nullptr;
+    if (!body) throw std::runtime_error("Missing fixture body");
+    body->pos[0]+=dx;
+    moved[id]=true;
+  };
+  translate(plate);
+  // Resolve the generated bodies from the flex, without assuming their
+  // names or changing slide coordinates, spring references or velocities.
+  for (int i=0;i<base->flex_vertnum[0];++i) {
+    const int id=base->flex_vertbodyid[i];
+    if (base->body_dofnum[id]!=3) throw std::runtime_error("Expected unpinned ring vertices");
+    translate(id);
+  }
+  auto model=compile(scene);
+  if (base->nbody!=model->nbody || base->ngeom!=model->ngeom || base->ncam!=model->ncam ||
+      base->nq!=model->nq || model->nflex!=1 || base->flex_vertnum[0]!=model->flex_vertnum[0] ||
+      base->flex_edgenum[0]!=model->flex_edgenum[0])
+    throw std::runtime_error("Changed fixture topology");
+  auto pose=[](const mjModel* m) {
+    std::unique_ptr<mjData,decltype(&mj_deleteData)> d(mj_makeData(m),mj_deleteData);
+    if (!d) throw std::runtime_error("Missing fixture state");
+    mj_fwdPosition(m,d.get());
+    return d;
+  };
+  const auto a=pose(base.get()),b=pose(model.get());
+  auto check=[](double actual,double expected) {
+    if (!(std::abs(actual-expected)<1e-12)) throw std::runtime_error("Incorrect plate transform");
+  };
+  auto world=[&](const mjtNum* p,const mjtNum* q,bool shift) {
+    for (int j=0;j<3;++j) check(q[j],p[j]+(shift && j==0?dx:0));
+  };
+  for (int i=0;i<base->nq;++i) check(b->qpos[i],a->qpos[i]);
+  for (int i=0;i<base->nbody;++i) world(a->xpos+3*i,b->xpos+3*i,moved[i]);
+  for (int i=0;i<base->ngeom;++i)
+    world(a->geom_xpos+3*i,b->geom_xpos+3*i,base->geom_bodyid[i]==plate);
+  for (int i=0;i<base->ncam;++i) {
+    world(a->cam_xpos+3*i,b->cam_xpos+3*i,false);
+    for (int j=0;j<9;++j) check(b->cam_xmat[9*i+j],a->cam_xmat[9*i+j]);
+  }
+  for (int i=0;i<base->flex_vertnum[0];++i)
+    world(a->flexvert_xpos+3*i,b->flexvert_xpos+3*i,true);
+  for (int i=0;i<base->flex_edgenum[0];++i)
+    check(model->flexedge_length0[i],base->flexedge_length0[i]);
+  return model;
+}
+
+inline Model load(const char* file,std::string_view mode,int plate_um=0) {
   char error[2048]{};
   const auto* p=find(mode);
-  if (!p) {
+  if (plate_um && !mode.empty()) throw std::runtime_error("Cannot combine fixture calibrations");
+  if (!p && !plate_um) {
     Model m(mj_loadXML(file,nullptr,error,sizeof(error)),mj_deleteModel);
     if (!m || *error) throw std::runtime_error(*error?error:"Missing scene");
     return m;
   }
   std::unique_ptr<mjSpec,decltype(&mj_deleteSpec)> scene(
       mj_parseXML(file,nullptr,error,sizeof(error)),mj_deleteSpec);
-  if (!scene || *error) throw std::runtime_error(*error?error:"Cannot parse stress case");
+  if (!scene || *error) throw std::runtime_error(*error?error:"Cannot parse fixture");
+  if (plate_um) return offset_plate(scene.get(),plate_um);
   calibrate(scene.get(),*p);
-  Model m(mj_compile(scene.get(),nullptr),mj_deleteModel);
-  if (!m) throw std::runtime_error(mjs_getError(scene.get()));
-  if (mjs_numWarnings(scene.get())) throw std::runtime_error(mjs_getWarning(scene.get(),0));
+  auto m=compile(scene.get());
   verify(m.get(),*p);
   return m;
+}
+
+inline void test_plate_offset() {
+  constexpr auto xml=R"(<mujoco><worldbody>
+    <body name="plate"><geom name="groove_floor" type="box" pos="0 0 .00265" size=".03 .023 .00265"/></body>
+    <body name="arm" pos="-.34 0 0"><camera name="wrist" pos=".01 0 .1"/></body>
+    <camera name="overhead" pos="0 0 1"/>
+    <flexcomp name="ring" type="direct" dim="1" radius=".001765" mass=".001"
+              point=".01426 0 .007065 0 .01426 .007065 -.01426 0 .007065 0 -.01426 .007065"
+              element="0 1 1 2 2 3 3 0"><contact selfcollide="none"/><edge equality="true"/></flexcomp>
+  </worldbody></mujoco>)";
+  for (int um:{-25,25}) {
+    char error[1024]{};
+    std::unique_ptr<mjSpec,decltype(&mj_deleteSpec)> scene(
+        mj_parseXMLString(xml,nullptr,error,sizeof(error)),mj_deleteSpec);
+    if (!scene || *error) throw std::runtime_error(*error?error:"Missing offset test fixture");
+    const auto m=offset_plate(scene.get(),um);
+    const int id=mj_name2id(m.get(),mjOBJ_BODY,"plate");
+    if (id<=0 || m->body_pos[3*id]!=um*1e-6)
+      throw std::runtime_error("Incorrect plate direction");
+  }
 }
 }  // namespace oring::variation

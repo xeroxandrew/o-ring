@@ -107,10 +107,11 @@ class Pads {
       if (model!=m || other->model!=m || other->body==body || center<0 || heel<0 || other->heel<0)
         throw std::runtime_error("Expected two independent pad pairs");
       const auto* p=d->site_xpos+3*center;
-      const double radius=std::hypot(p[0],p[1]);
+      const double x=p[0]-d->xpos[3*plate],y=p[1]-d->xpos[3*plate+1];
+      const double radius=std::hypot(x,y);
       if (!(radius>0)) throw std::runtime_error("Undefined clip meridian");
-      inward_x=-p[0]/radius;
-      inward_y=-p[1]/radius;
+      inward_x=-x/radius;
+      inward_y=-y/radius;
     }
     bool check=false;
     for (int i=0; i<d->ncon; ++i) {

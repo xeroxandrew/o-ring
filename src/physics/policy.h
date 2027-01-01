@@ -237,6 +237,11 @@ class Extraction : public Sequence {
   double center;
   LiftScore lift;
 
+  deposit::Inspection inspect(const mjData* d) const {
+    const auto& groove=left.clearance.plate;
+    return {d->flexvert_xpos,nodes,groove.floor,groove.center_x};
+  }
+
  public:
   int hits=0;
   int stopped_slide=-1;
@@ -268,10 +273,27 @@ class Extraction : public Sequence {
                        [&](double t){return initial.picker(t);},.30,
                        [&](double t){return initial.receiver(t);},55);
     opening=tray::Opening::from(m,d);
-    const double phase=std::atan2(d->flexvert_xpos[1],d->flexvert_xpos[0]);
+    const double dx=left.clearance.plate.center_x;
+    const double phase=std::atan2(d->flexvert_xpos[1],d->flexvert_xpos[0]-dx);
     if (std::abs(phase-(shifted?std::numbers::pi/nodes:0))>1e-8)
       throw std::runtime_error("Unexpected ring mesh phase");
-    hits=deposit::Inspection(d->flexvert_xpos,nodes,left.clearance.plate.floor).hits;
+    if (dx!=0) {
+      // The approach stays in world coordinates. Check the physical sites
+      // after ContactDrive has reset the joints, independently of its IK.
+      const double z=center+.00116;
+      const mjtNum picker[]{-capture::radius-trial.radial()*1e-6,0,z+trial.shallow()*1e-6};
+      const mjtNum receiver[]{capture::radius,0,z};
+      if (!(mju_dist3(picker,d->site_xpos+3*left.clearance.site)<1e-7 &&
+            mju_dist3(receiver,d->site_xpos+3*right.clearance.site)<1e-7))
+        throw std::runtime_error("Arms followed the shifted plate");
+      for (int i=0;i<nodes;++i) {
+        const double angle=2*std::numbers::pi*i/nodes;
+        const mjtNum target[]{dx+capture::radius*std::cos(angle),capture::radius*std::sin(angle),center};
+        if (!(mju_dist3(target,d->flexvert_xpos+3*i)<1e-12))
+          throw std::runtime_error("Ring not seated on shifted plate");
+      }
+    }
+    hits=inspect(d).hits;
     if (hits!=128) throw std::runtime_error("Incomplete initial groove occupancy");
     if (matched) m->opt.timestep=dt/factor;
   }
@@ -394,7 +416,7 @@ class Extraction : public Sequence {
     // Whole-ring clearance is impossible while any segment is under
     // the lip. Once clear, test the groove on every step through landing.
     if (e.lip>=.0005 || cleared) {
-      const deposit::Inspection scan(v,nodes,left.clearance.plate.floor);
+      const auto scan=inspect(d);
       e.empty=scan.clear && !scan.hits;
     }
     e.top=motion.top;
@@ -407,7 +429,7 @@ class Extraction : public Sequence {
   }
 
   void finish(const mjData* d) {
-    hits=deposit::Inspection(d->flexvert_xpos,nodes,left.clearance.plate.floor).hits;
+    hits=inspect(d).hits;
   }
 
   // Read the active constraint before forward kinematics refreshes contacts.

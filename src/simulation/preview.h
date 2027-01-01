@@ -59,6 +59,7 @@ struct PreviewPlan {
   static constexpr int lift_frames=28;
   bool enabled() const { return frames!=0; }
   bool lifting() const { return frames==lift_frames; }
+  bool offset_test() const { return lifting() && crossed.empty(); }
   bool cached() const { return frames==1 && code!="script" && code!="111"; }
 
   // Zero selects the original single interval. Both handoff grids keep
@@ -107,6 +108,12 @@ struct PreviewPlan {
   // The live controller gets just two rows of the verified handoff.
   // The separate script client supplies all of its own requests.
   static PreviewPlan bounded(std::string_view code,std::istream* in,std::string_view mode="--bounded") {
+    if(mode=="--offset") {
+      if(!in || (code!="seat" && code!="fixed")) throw std::runtime_error("Invalid alignment controller");
+      auto result=bounded(code,in,code=="seat"?"--steer":"--fixed-speed");
+      result.frames=lift_frames;
+      return result;
+    }
     if(mode=="--retention") {
       if(!in || code!="lift") throw std::runtime_error("Expected a seated approach");
       PreviewPlan result{code,{},lift_frames,{},true};
