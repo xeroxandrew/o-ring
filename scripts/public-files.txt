@@ -58,6 +58,7 @@ cloud/scene.py
 cloud/slide_video.py
 cloud/slides.py
 cloud/station_report.py
+cloud/stride_check.py
 cloud/tray_report.py
 cloud/trials.py
 cloud/validation.py
@@ -117,6 +118,7 @@ src/simulation/preview.h
 src/simulation/slides.h
 src/simulation/reference.cpp
 src/simulation/station.cpp
+src/simulation/stride_check.cpp
 tests/reference.cmake
 tests/test_adapt.py
 tests/test_adaptation_worker.py
@@ -158,6 +160,7 @@ tests/test_recorded.py
 tests/test_repeat.py
 tests/test_report.py
 tests/test_station_report.py
+tests/test_stride_check.py
 tests/test_ten.py
 tests/test_tray_report.py
 tests/test_validation.py

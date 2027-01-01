@@ -504,7 +504,8 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   int blend_start=controller=="blend"?0:length;
   std::vector<Chunk> plan(preview?(length+15)/16:0);
   const auto& knots=preview?plan:tape;
-  const bool live=preview && cam && !mixed && !isolation.cached() && !isolation.fixed_speed;
+  const bool live=preview && cam && !mixed && !isolation.cached() && !isolation.fixed_speed &&
+                  isolation.crossed.empty();
   std::unique_ptr<mjData,decltype(&mj_deleteData)> observation(live?mj_makeData(m):nullptr,mj_deleteData);
   if(live && !observation) throw std::runtime_error("Missing observation buffer");
   double moved[2]{},finger[2]{};
@@ -527,6 +528,8 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
         isolation.apply(frame,tape.back(),tape.size()>1?&tape[tape.size()-2]:nullptr);
       } else if(receiver) {
         tape.push_back(receiver->at(frame/window).get());
+      } else if(!isolation.crossed.empty()) {
+        tape.push_back(isolation.crossed.at(frame/window));
       } else if(isolation.fixed_speed) {
         tape.push_back(isolation.fixed_targets(frame));
       }
@@ -806,8 +809,8 @@ int main(int argc,char** argv) try {
   const bool script=argc==13 && std::string_view(argv[8])=="--paths-script";
   const bool isolate=(argc==11 || argc==12) && std::string_view(argv[8])=="--preview";
   const auto variant=(argc==11 || argc==12)?std::string_view(argv[8]):std::string_view{};
-  const bool fixed=variant=="--fixed-speed";
-  const bool bounded=fixed || variant=="--bounded" || variant=="--replan" || variant=="--replan-full" ||
+  const bool fixed=variant=="--fixed-speed",cross=variant=="--cross";
+  const bool bounded=fixed || cross || variant=="--bounded" || variant=="--replan" || variant=="--replan-full" ||
                      variant=="--steer";
   const int handoff=bounded?16:variant=="--handoff-fine"?4:variant=="--handoff"?1:0;
   if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11 && !script && !isolate && !handoff && !grid)
@@ -818,8 +821,8 @@ int main(int argc,char** argv) try {
   const bool dense=fixed?std::string_view(argv[10])=="dense":
                    variant=="--replan-full" && std::string_view(argv[10])=="seat" &&
                    m->nflex==1 && m->flex_vertnum[0]==144;
-  if(fixed && (m->nflex!=1 || m->flex_vertnum[0]!=(dense?144:96)))
-    throw std::runtime_error("Unexpected fixed-speed mesh");
+  if((fixed || cross) && (m->nflex!=1 || m->flex_vertnum[0]!=(dense?144:96)))
+    throw std::runtime_error("Unexpected seating mesh");
   std::unique_ptr<mjData,decltype(&mj_deleteData)> d(mj_makeData(m),mj_deleteData);
   if(!d) throw std::runtime_error("Missing policy state");
   if(argc==3) {
@@ -926,6 +929,7 @@ int main(int argc,char** argv) try {
   // oring_policy scene output frames plate refined 4 seed --steer mode axis|tube|reach|seat prefix.bin
   // oring_policy scene output frames plate refined 4 seed --steer mode script
   // oring_policy scene output frames plate refined 4 seed --fixed-speed mode slow|fixed|fast|dense prefix.bin
+  // oring_policy scene output frames plate refined 4 seed --cross mode base|arms|clips|both tapes.bin
   const auto counts=argc==12?std::optional<std::string_view>(argv[11]):std::nullopt;
   PreviewPlan isolation;
   if(bounded) {
