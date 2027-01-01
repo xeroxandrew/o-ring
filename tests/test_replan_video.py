@@ -16,7 +16,70 @@ def trial(variant, n, mode="valid1", live=False, horizon=12):
                        for i, t in enumerate(clock[:n])])
 
 
+def lift_case(variant, n=28):
+    score = dict(node=48, samples=1024016, hold_samples=341328, cross_step=1620000, loss_step=-1,
+                 left_loss_step=-1, right_loss_step=-1, peak_m=.00142, held_m=.00132, slip_m=.000074,
+                 hold_slip_m=.000019, hold_s=.13333, loaded=1, passed=int(n == 28))
+    return dict(trial(variant, n, horizon=28), nodes=96, seed=1007, requests=0, lift=score)
+
+
 class ReplanVideoTests(unittest.TestCase):
+    @patch("cloud.replan_video._camera")
+    @patch("cloud.replan_video._page")
+    @patch("cloud.replan_video._text")
+    def test_lift_comparison_shows_only_measured_values_at_each_stop(self, text, page, camera):
+        page.return_value = MagicMock(), MagicMock()
+        items = [lift_case(v) for v in video.LIFT[0]]
+        items[0] = lift_case("midpoint", 22)
+        items[0]["lift"].update(cross_step=-1, hold_samples=0, peak_m=.00045)
+        items[1]["lift"].update(loaded=0, passed=0, left_loss_step=1730000, loss_step=1730000)
+        items[2]["lift"].update(passed=0, hold_slip_m=.00014)
+        (group, clock), = video._groups("A", items)
+        times = [[r["t_s"] for r in c["trace"]] for c in group]
+        video._frame(Path("build"), group, times, clock, (0, 150), clock[20])
+        labels = [c.args[3] for c in text.call_args_list]
+        self.assertEqual(labels.count("Left lift"), 4)
+        self.assertNotIn("Retained", labels)
+        self.assertNotIn("1.420 / 1.320", labels)
+        text.reset_mock()
+        camera.reset_mock()
+        video._frame(Path("build"), group, times, clock, (0, 150), clock[-1])
+        self.assertEqual([c.args[0].name for c in camera.call_args_list], ["22.ppm"]+["28.ppm"]*3)
+        self.assertEqual(page.call_args.args[2], "Lift and retention")
+        labels = [c.args[3] for c in text.call_args_list]
+        for label in ("Plate clearance", "Grip loss  ·  left", "Slip exceeded 100 µm", "Retained",
+                      "0.450 / —", "— / —", "1.420 / 1.320", "74.00 / 19.00", "133.330"):
+            self.assertIn(label, labels)
+        self.assertEqual(labels.count("Retained"), 1)
+        self.assertFalse(any("scheduled updates" in label for label in labels))
+
+    def test_lift_guard_side_and_missing_material(self):
+        c = lift_case("first", 22)
+        c["outcome"] = "grip_loss"
+        c["trace"][-1].update(left_tip_n=1., left_heel_n=1., right_tip_n=1e-7, right_heel_n=1.)
+        self.assertEqual(video._lift_verdict(c)[0], "Grip loss  ·  right")
+        c["lift"].update(left_loss_step=12, node=-1)
+        self.assertEqual(video._lift_verdict(c)[0], "Grip loss  ·  left + right")
+        with patch.object(video, "_text") as text:
+            video._lift_metrics(MagicMock(), 0, 442, c["lift"], True)
+            self.assertEqual([a.args[3] for a in text.call_args_list[1::2]], ["— / —", "— / —", "—"])
+
+    @patch("cloud.replan_video.os.link")
+    @patch("cloud.replan_video._frame")
+    def test_four_matched_lifts_on_one_clock(self, frame, link):
+        for variants in video.LIFT:
+            rows = [lift_case(v) for v in variants]
+            self.assertEqual(video.compose(MagicMock(), "A", rows), 240)
+            self.assertAlmostEqual(frame.call_args.args[3][24], .8)
+            self.assertAlmostEqual(frame.call_args.args[-1], .93333125)
+            for change in (dict(seed=2007), dict(nodes=144), dict(requests=1), dict(replan_count=1),
+                           dict(horizon=16), dict(live=True), dict(mode="valid2"), dict(outcome="grip_loss")):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    list(video._groups("A", rows[:3]+[dict(rows[3], **change)]))
+            for bad in (rows[:3], rows[::-1], rows[:3]+[trial("other", 28, horizon=28)]):
+                with self.assertRaises(ValueError):
+                    list(video._groups("A", bad))
+
     @patch("cloud.replan_video._camera")
     @patch("cloud.replan_video._measured_page")
     @patch("cloud.replan_video._text")

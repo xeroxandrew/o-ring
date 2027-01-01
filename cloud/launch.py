@@ -21,7 +21,7 @@ import warnings
 from cloud import artifacts
 from cloud.trials import DUAL_ARM, SHALLOW
 from cloud.worker import (BOUNDED, COLLECTION, DIAGNOSTICS, GPU, HANDOFF_CONTACT, HANDOFF_SWEEPS, INFERENCE, PAIRED,
-                          POLICY, REPLANS, TRAINING, worker_cores, worker_memory_gib, worker_timeout)
+                          PARALLEL, POLICY, REPLANS, TRAINING, worker_cores, worker_memory_gib, worker_timeout)
 
 PRIVATE = Path(".private")
 LEDGER = PRIVATE / "ledger.jsonl"
@@ -201,17 +201,23 @@ def command(*args):
                           stdin=subprocess.DEVNULL).stdout.strip()
 
 
-def _bounded_call(app, job, *args, **kwargs):
+@contextlib.contextmanager
+def _deadline(app):
     # Infrastructure restarts get a new function timeout, even with retries=0.
-    # One deadline covers the whole input, including replacement containers.
+    # One deadline covers the whole batch, including replacement containers.
     seconds = worker_timeout("bounded")
     deadline = time.time() + seconds
     timer = threading.Timer(seconds, app.stop)
     timer.start()
     try:
-        return job.remote(*args, deadline=deadline, **kwargs)
+        yield deadline
     finally:
         timer.cancel()
+
+
+def _bounded_call(app, job, *args, **kwargs):
+    with _deadline(app) as deadline:
+        return job.remote(*args, deadline=deadline, **kwargs)
 
 
 def current_source():
@@ -444,31 +450,35 @@ def _publish(result, volume, key, commit, plate, tool, video_draft, draft):
     print(f"Verified {entry['artifact_id']}. Review the public index before committing.")
 
 
-def _cross_starts(plate, grid):
+def _batch_starts(experiment, plate, grid):
     from cloud import replan
 
-    starts = [(plate, grid)]
-    if plate == "AB" and grid in ("fixed", "repeat"):
-        starts = [("A", grid+"1"), ("A", grid+"2"), ("B", grid+"1")]
-    if not all(replan.valid_grid(p, "cross", g) for p, g in starts):
-        raise Blocked("Expected fixed or repeat for AB, or one matching plate and numbered start.")
+    groups = {"cross": ("fixed", "repeat"), "retention": ("core", "mix")}[experiment]
+    if plate == "AB" and (grid in groups or experiment == "retention" and grid == "all"):
+        selected = groups if grid == "all" else (grid,)
+        starts = [(p, group+i) for group in selected for p, i in (("A", "1"), ("A", "2"), ("B", "1"))]
+    else:
+        starts = [(plate, grid)]
+    if not all(replan.valid_grid(p, experiment, g) for p, g in starts):
+        raise Blocked("Expected a comparison group for AB, or one matching plate and numbered start.")
     return starts
 
 
-def _cross(cfg, rows, starts, pins, commit, video_draft, draft):
+def _launch_batch(cfg, rows, experiment, starts, pins, commit, video_draft, draft):
     from cloud import replan
     from cloud.worker import make_job
 
     volume = volume_name()
     inputs = {}
+    source = replan.retention_source if experiment == "retention" else replan.cross_source
     for plate, grid in starts:
         try:
-            replay = replan.cross_source(plate, grid, pins, lookup, volume)
+            replay = source(plate, grid, pins, lookup, volume)
         except (IndexError, KeyError, OSError, TypeError, ValueError):
-            raise Blocked("Unable to verify the arm and clip recordings.") from None
-        if (replay.get("controller") != "primed" or replay.get("experiment") != "cross"
+            raise Blocked("Unable to verify the seating recordings.") from None
+        if (replay.get("controller") != "primed" or replay.get("experiment") != experiment
                 or replay.get("grid") != grid or replay.get("pins") != pins):
-            raise Blocked("Changed arm and clip comparison.")
+            raise Blocked("Changed seating comparison.")
         inputs[artifacts.new_id()] = plate, grid, replay
     if len(inputs) != len(starts):
         raise Blocked("Expected distinct run identifiers.")
@@ -478,12 +488,12 @@ def _cross(cfg, rows, starts, pins, commit, video_draft, draft):
     metered, billed, _, _ = usage()
     pending, reservations = Decimal(0), []
     for key, (plate, grid, _) in inputs.items():
-        reserve = check(cfg, rows + reservations, metered + pending, billed, "cross")
+        reserve = check(cfg, rows + reservations, metered + pending, billed, experiment)
         pending += reserve
-        reservations.append(dict(event="reserve", phase="cross", experiment="cross", plate=plate,
+        reservations.append(dict(event="reserve", phase=experiment, experiment=experiment, plate=plate,
                                  tool="hook", grid=grid, artifact_id=key, commit=commit, amount=str(reserve),
                                  workspace_metered=str(metered), workspace_billed=str(billed)))
-    app, job = make_job(volume, "cross")
+    app, job = make_job(volume, experiment)
     for row in reservations:
         record(**row)
         print("Run reserved for", row["artifact_id"], flush=True)
@@ -491,9 +501,10 @@ def _cross(cfg, rows, starts, pins, commit, video_draft, draft):
     remaining = set(inputs)
     failed = 0
     try:
-        with app.run(), ThreadPoolExecutor(max_workers=len(inputs)) as pool:
-            runs = {pool.submit(_bounded_call, app, job, key, commit, plate, "hook", video_draft,
-                                replay=replay, fixed_kernels=True): key for key, (plate, _, replay) in inputs.items()}
+        with app.run(), _deadline(app) as deadline, ThreadPoolExecutor(max_workers=len(inputs)) as pool:
+            runs = {pool.submit(job.remote, key, commit, plate, "hook", video_draft,
+                                replay=replay, fixed_kernels=True, deadline=deadline): key
+                    for key, (plate, _, replay) in inputs.items()}
             # Only the caller writes the ledger, manifests and GitHub draft.
             for run in as_completed(runs):
                 key = runs[run]
@@ -518,7 +529,7 @@ def _cross(cfg, rows, starts, pins, commit, video_draft, draft):
             record("failed", artifact_id=key, stage="interrupted")
         _reconcile_after_run()
     if failed:
-        raise Blocked(f"{failed} arm and clip comparison(s) incomplete. Check the ledger before retrying.")
+        raise Blocked(f"{failed} {experiment} comparison(s) incomplete. Check the ledger before retrying.")
 
 
 def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
@@ -532,8 +543,8 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
     sweep = experiment in HANDOFF_SWEEPS
     if experiment in HANDOFF_CONTACT and plate != "AB":
         raise Blocked("Handoff contact checks use both plates.")
-    if experiment == "cross":
-        starts = _cross_starts(plate, grid)
+    if experiment in PARALLEL:
+        starts = _batch_starts(experiment, plate, grid)
     elif experiment in ("speed", *REPLANS):
         from cloud import replan
         if experiment == "speed" and plate == "B" and grid is None:
@@ -559,7 +570,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
                 raise Blocked("Expected the original handoff seed.")
         if grid not in GRIDS:
             raise Blocked("Expected a handoff contact grid.")
-    elif plate not in ("A", "B") and experiment != "cross":
+    elif plate not in ("A", "B") and experiment not in PARALLEL:
         raise Blocked("Use a single development plate.")
     if phase == "collection" and (fixed_kernels is not True or plate not in ("A", "B") or tool != "hook"):
         raise Blocked("Collection requires A or B, the hook and --fixed-kernels.")
@@ -653,7 +664,7 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
             previous = reload_from["summary"] if reload_from else None
         elif training:
             reload_from, previous = _adapter_source(rows, replay, raw_index, reload)
-        elif experiment in ("speed", "cross"):
+        elif experiment in ("speed", *PARALLEL):
             from cloud import ten
             raw = (PRIVATE/"pilot-index.json").read_bytes()
             digest = hashlib.sha256(raw).hexdigest()
@@ -662,8 +673,8 @@ def launch(cfg, experiment, plate, tool, video_draft=None, replay_from=None, *,
                 raise Blocked("Expected the verified pilot index.")
             pins = json.loads(raw)
             ten.validate(pins)
-            if experiment == "cross":
-                return _cross(cfg, rows, starts, pins, commit, video_draft, draft)
+            if experiment in PARALLEL:
+                return _launch_batch(cfg, rows, experiment, starts, pins, commit, video_draft, draft)
             replay = dict(pins=pins, controller="primed", experiment="speed", grid=grid)
         elif experiment == "paired":
             replay = dict(_validation_source(rows), controller="primed" if primed else "hold")
@@ -815,12 +826,13 @@ def main():
     run = cmds.add_parser("run")
     run.add_argument("experiment", choices=tuple(PHASE), nargs="?", default="reference")
     run.add_argument("--plate", choices=("A", "B", "AB"), default="A",
-                     help="AB selects combined handoff, contact or parallel arm and clip checks.")
+                     help="AB selects combined handoff, contact or parallel seating and retention checks.")
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")
     run.add_argument("--replay-from", metavar="ID", help="Source recording or comma-separated A,B handoff recordings")
-    run.add_argument("--grid", help="Handoff, replan or speed grid. Cross accepts fixed or repeat for AB, "
-                                     "or the same name with a start number for a single plate.")
+    run.add_argument("--grid", help="Handoff, replan or speed grid. For AB, cross accepts fixed, repeat or measured. "
+                                     "Retention accepts core, mix or all. Append a start number to core or mix "
+                                     "for a single worker.")
     run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning.")
     run.add_argument("--reload", action="store_true", help="Recheck the private LoRA adapter without training.")
     run.add_argument("--primed", action="store_true", help="Run both policies with the demonstration tracker.")

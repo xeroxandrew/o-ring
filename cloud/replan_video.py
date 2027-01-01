@@ -6,13 +6,15 @@ import math
 import os
 
 from cloud.handoff_video import _exposure
-from cloud.slide_video import BACKGROUND, SOURCES, _page, _verdict
+from cloud.slide_video import BACKGROUND, SOURCES, STOP, _page, _verdict
 from cloud.validation_video import INK, LINE, MUTED, _text
 
 
 SIDES = (("left", "#5ce0bf"), ("right", "#84bbff"))
 FIXED_SPEED = ("slow", "fixed", "fast", "dense")
 SWAPS = ("base", "arms", "clips", "both")
+LIFT = (("midpoint", "first", "recorded", "calibrated"),
+        ("move_fixed", "grip_fixed", "move_first", "grip_first"))
 MEASURED = (("A", "valid1", 1007), ("A", "valid2", 1008), ("B", "valid1", 2007))
 
 
@@ -26,7 +28,15 @@ def _groups(plate, items):
     if not items or len({c["case"] for c in items}) != len(items):
         raise ValueError("Expected distinct replan trials")
     groups = {}
-    if plate == "AB":
+    if any("lift" in c or c["horizon"] == 28 or any(c["variant"] in row for row in LIFT) for c in items):
+        mode, seed = items[0]["mode"], items[0].get("seed")
+        if ((plate, mode, seed) not in MEASURED or tuple(c["variant"] for c in items) not in LIFT
+                or any(c["plate"] != plate or c["mode"] != mode or c.get("seed") != seed or c["live"]
+                       or c["horizon"] != 28 or c["nodes"] != 96 or c.get("requests") != 0 or c["replan_count"]
+                       or "lift" not in c or c["lift"]["passed"] and c["outcome"] != "prefix" for c in items)):
+            raise ValueError("Expected four matched lift trials")
+        groups[plate] = items
+    elif plate == "AB":
         if (tuple((c["plate"], c["mode"], c.get("seed")) for c in items) != MEASURED
                 or any(c["variant"] != "measured" or c["live"] or c["replan_count"] or c.get("requests")
                        or c["horizon"] != 16 or c["nodes"] != 96 or "baseline" in c
@@ -124,12 +134,54 @@ def _measured_page(title, timing):
     return canvas, draw
 
 
+def _lift_verdict(case):
+    m = case["lift"]
+    lost = [side for side in ("left", "right") if m[side+"_loss_step"] > 0]
+    if case["outcome"] != "prefix":
+        # A guard's rejected solve can show a loss before any accepted
+        # interruption. It never counts toward the measured hold.
+        if case["outcome"] == "grip_loss":
+            row = case["trace"][-1]
+            lost = [s for s in ("left", "right") if s in lost or
+                    min(row[s+"_tip_n"], row[s+"_heel_n"]) <= 1e-7]
+        label, color = _verdict(case)
+        return (label + "  ·  " + " + ".join(lost) if lost else label), color
+    if lost:
+        return "Grip loss  ·  " + " + ".join(lost), STOP
+    if m["passed"]:
+        return "Retained", "#5ce0bf"
+    if m["cross_step"] < 0:
+        return "No loaded rise to 0.50 mm", STOP
+    if max(m["slip_m"], m["hold_slip_m"]) > .0001:
+        return "Slip exceeded 100 µm", STOP
+    return "Incomplete hold", STOP
+
+
+def _lift_metrics(draw, x, width, m, ended):
+    tracked = ended and m["samples"] and m["node"] >= 0
+    holding = tracked and m["hold_samples"]
+    peak = f'{1000*m["peak_m"]:.3f}' if tracked else "—"
+    held = f'{1000*m["held_m"]:.3f}' if holding else "—"
+    slip = f'{1e6*m["slip_m"]:.2f}' if tracked and m["cross_step"] > 0 else "—"
+    dwell = f'{1e6*m["hold_slip_m"]:.2f}' if holding else "—"
+    duration = f'{1000*m["hold_s"]:.3f}' if holding else "—"
+    for i, (key, value) in enumerate((("Peak / min hold (mm)", f"{peak} / {held}"),
+                                     ("Slip from rise / hold (µm)", f"{slip} / {dwell}"),
+                                     ("Final four-pad hold (ms)", duration))):
+        _text(draw, x, 839+36*i, key, 19, MUTED)
+        _text(draw, x+width, 839+36*i, value, 20, right=True)
+
+
 def _frame(build, group, times, clock, span, t):
     item = group[0]
+    lift = "lift" in item
     measured = item["variant"] == "measured"
     fixed = item["variant"] in FIXED_SPEED
     baseline = item.get("baseline")
-    if measured:
+    if lift:
+        title = "Lift and retention"
+        note = "Marks show the start of the 1.50 mm left lift sequence and the scored hold. The right arm stays in place."
+    elif measured:
         title = "Plates A + B   /   Fixed speed from measured joints"
         note = "Each run starts from a calibrated reset on 96 nodes."
     elif baseline:
@@ -142,7 +194,7 @@ def _frame(build, group, times, clock, span, t):
     else:
         title = f"π0.5   /   {SOURCES[item['plate'] == 'A'][0]}"
         note = "Vertical marks indicate scheduled updates, including those beyond a stop."
-    updates = () if fixed or baseline or measured else clock[4:-1:4]
+    updates = (clock[16], clock[24]) if lift else () if fixed or baseline or measured else clock[4:-1:4]
     timing = f"Simulation   {1000*t:.4f} ms     ·     Cameras at 30 Hz"
     canvas, draw = (_measured_page(title, timing) if measured else
                     _page(item["plate"], item["mode"][-1], title, timing))
@@ -151,7 +203,9 @@ def _frame(build, group, times, clock, span, t):
     for i, (c, grid) in enumerate(zip(group, times)):
         x = start+i*(width+24)
         frame, exposure, replans, ended = _exposure(c, t)
-        if baseline:
+        if lift:
+            source = "Seating" if exposure < clock[16] else "Left lift" if exposure < clock[24] else "Hold"
+        elif baseline:
             base = "fixed" if baseline == "fixed" else "first"
             arms = "π0.5" if c["variant"] in ("arms", "both") else base
             clips = "π0.5" if c["variant"] in ("clips", "both") else base
@@ -172,10 +226,15 @@ def _frame(build, group, times, clock, span, t):
         canvas.paste(_camera(build/c["case"]/"frames"/f"{frame}.ppm", width), (x, 178))
         y = 204+round(width*672/1280)
         verdict, color = "Running", INK
-        if ended:
+        if lift and ended:
+            verdict, color = _lift_verdict(c)
+        elif ended:
             verdict, color = (f'{c["horizon"]} commands complete', INK) if c["outcome"] == "prefix" else _verdict(c)
         _text(draw, x, y, verdict, min(23, int(width/(.72*len(verdict)))), color, bold=True)
         _chart(draw, x, width, c["trace"][:bisect_right(grid, t)], clock[-1], span, y+71, updates)
+        if lift:
+            _lift_metrics(draw, x, width, c["lift"], ended)
+            continue
         _text(draw, x, 838, "Load (ms)", 20, MUTED)
         for j, (prefix, caption) in enumerate((("left", "Left"), ("both", "Both arms"))):
             _text(draw, x, 875+36*j, caption, 21)
@@ -186,7 +245,9 @@ def _frame(build, group, times, clock, span, t):
                 duration = f"{1000*c[prefix+'_'+field+'_s']:.4f}" if ended else "—"
                 _text(draw, right, 875+36*j, duration, 22, right=True)
     draw.line((40, 947, 1880, 947), fill=LINE, width=2)
-    if measured:
+    if lift:
+        caption = "Same calibrated reset. π0.5 uses recorded commands. First repeats the initial reply. No new predictions."
+    elif measured:
         caption = "Each arm starts at its measured joint angles. Five training demonstrations per plate set the stride."
     elif baseline:
         caption = "π0.5 replays commands recorded during the live approach. All four runs use the same start without new predictions."
@@ -194,7 +255,9 @@ def _frame(build, group, times, clock, span, t):
         caption = "Overhead and station views above both wrists. Each camera freezes at its final exposure."
     _text(draw, 40, 978, caption, 23)
     _text(draw, 40, 1016, "Lines show swept clearance by arm. "+note, 23, MUTED)
-    _text(draw, 40, 1054, "Load requires each pad on the indicated arm or arms to exceed 0.1 µN. Durations end at the last valid solve.", 23, MUTED)
+    rule = ("All pads >0.1 µN throughout. Ring rise ≥0.50 mm for ≥100 ms. Slip ≤100 µm from crossing and hold onset. Dashes mark missing data."
+            if lift else "Load requires each pad on the indicated arm or arms to exceed 0.1 µN. Durations end at the last valid solve.")
+    _text(draw, 40, 1054, rule, 23, MUTED)
     return canvas
 
 

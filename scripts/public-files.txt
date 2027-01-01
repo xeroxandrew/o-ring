@@ -50,6 +50,7 @@ cloud/preview.py
 cloud/preview_video.py
 cloud/replan.py
 cloud/replan_video.py
+cloud/retention_score.py
 cloud/recorded.py
 cloud/repeat.py
 cloud/report.py
@@ -154,6 +155,7 @@ tests/test_policy.py
 tests/test_preview.py
 tests/test_replan.py
 tests/test_replan_video.py
+tests/test_retention_score.py
 tests/test_slides.py
 tests/test_publication.py
 tests/test_recorded.py

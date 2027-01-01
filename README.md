@@ -48,6 +48,8 @@ With [fresh predictions](STATUS.md#live-bounded-replans), all three bounded hand
 
 [Swapping arms and clips separately](STATUS.md#arm-and-clip-contributions) showed where fresh predictions helped on A1. The arm targets gained 15.8 ms of contact over repeating the first reply and just 0.1 ms over fixed speed. [Starting from measured joints](STATUS.md#starting-without-the-scripted-pair) also seated both tools on all three calibrated starts without validation targets. [Watch all three](https://github.com/xeroxandrew/o-ring/releases/download/station-arm-clip-contributions/hook-ab-55cea9c8b177.mp4) · [All comparisons](https://github.com/xeroxandrew/o-ring/releases/tag/station-arm-clip-contributions)
 
+All eight [seating strategies](STATUS.md#lift-after-seating) retained the ring on A1, A2 and B1 through the same 1.50 mm picker lift. Every hold lasted 133 ms. Worst slip was 5.42 µm. On these calibrated starts, the fixed controller matched the retention result with no model input. [Watch the six comparisons](https://github.com/xeroxandrew/o-ring/releases/tag/station-seating-retention)
+
 ## Run the station
 
 Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5. See the [contact and camera checks](docs/cloud.md#contact-and-camera-checks) to reproduce the refinement. For [repeatable first predictions](STATUS.md#first-prediction-across-workers), use [the same compiler setting](docs/cloud.md#first-prediction-across-workers) on both runs.

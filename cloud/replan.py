@@ -21,6 +21,14 @@ REPEATED = {"A": "hook-a-3b4a0c9dfffe", "B": "hook-b-d5cdaa33644c"}
 MIDPOINT = {("A", "valid1"): "hook-a-ed26ce064f5b", ("A", "valid2"): "hook-a-bf5156882a14",
             ("B", "valid1"): "hook-b-2f82c602407a"}
 SWAPS = ("base", "arms", "clips", "both")
+SEATS = {"A1": ("hook-a-69f049411f3f", "hook-a-6c4270987c11"),
+         "A2": ("hook-a-e06ffa561fe5", "hook-a-ef619be27f94"),
+         "B1": ("hook-b-ab644e1209d8", "hook-b-89441816a940")}
+MEASURED = "hook-ab-55cea9c8b177"
+LIFTS = {"core": {"midpoint": ("fixed", "base"), "first": ("repeat", "base"),
+                  "recorded": ("fixed", "both"), "calibrated": ("measured", "measured")},
+         "mix": {"move_fixed": ("fixed", "arms"), "grip_fixed": ("fixed", "clips"),
+                 "move_first": ("repeat", "arms"), "grip_first": ("repeat", "clips")}}
 ISOLATE = ("tangent", "fresh", "carry", "raw")
 CORRECTIONS = ("axis", "tube")
 CLIP = ("axis", "edge", "cap", "joint")
@@ -31,6 +39,10 @@ TITLES = {"tangent": "Carry + stride", "fresh": "Stride only", "carry": "Carry o
           "base": "Baseline", "arms": "π0.5 arms", "clips": "π0.5 clips", "both": "π0.5 both",
           "edge": "Carry right clip", "cap": "Cap right clip", "joint": "Carry + cap",
           "reach": "Depth limit", "seat": "Depth + grip",
+          "midpoint": "Fixed speed", "first": "Repeat first", "recorded": "Recorded π0.5",
+          "calibrated": "Measured start", "move_fixed": "π0.5 arms + fixed clips",
+          "grip_fixed": "Fixed arms + π0.5 clips", "move_first": "π0.5 arms + first clips",
+          "grip_first": "First arms + π0.5 clips",
           "mesh": "144 nodes, saved replies", "repeat": "96 nodes, first reply only",
           **{v: f"{rate:g} strides · {144 if v == 'dense' else 96} nodes" for v, rate in RATES.items()}}
 LOADS = ("left_longest_s", "left_final_s", "both_longest_s", "both_final_s")
@@ -43,6 +55,8 @@ def valid_grid(plate, experiment, grid):
         return plate == "AB"
     if plate not in RECORDINGS:
         return False
+    if experiment == "retention":
+        return any(grid == group+k[1] for k in SEATS if k[0] == plate for group in LIFTS)
     if experiment == "cross":
         return any(grid == base+mode[-1] for base in ("fixed", "repeat") for mode, _ in bounded._cases(plate))
     if experiment == "speed":
@@ -58,6 +72,8 @@ def _plan(plate, experiment, grid):
         raise ValueError("Unknown replan comparison")
     if grid == "measured":
         return [(mode, p, "measured") for p, mode, _ in bounded.contact.CASES]
+    if experiment == "retention":
+        return [("valid"+grid[-1], grid[:-1], v) for v in LIFTS[grid[:-1]]]
     if experiment == "cross":
         return [("valid"+grid[-1], grid[:-1], v) for v in SWAPS]
     if experiment == "speed":
@@ -78,6 +94,82 @@ def _plan(plate, experiment, grid):
 
 def _control_digest(item):
     return adapt.digest({k: item[k] for k in ("outcome", "steps", "states", "terminal", "overlap_m", *LOADS)})
+
+
+def _lift_inputs(plate, grid):
+    mode, group, _ = _plan(plate, "retention", grid)[0]
+    case, = [c for c, _ in validation.cases(plate)[::2] if c["mode"] == mode]
+    keys = dict(zip(("fixed", "repeat"), SEATS[plate+grid[-1]], strict=True))
+    if group == "core":
+        keys["measured"] = MEASURED
+    return mode, group, case["seed"], keys
+
+
+def retention_source(plate, grid, pins, lookup, volume):
+    """Replay each seated approach from reset, including all unused preview rows."""
+    mode, group, seed, keys = _lift_inputs(plate, grid)
+    rows = {}
+    for baseline, key in keys.items():
+        report = bounded.contact._report(key, lookup, volume)
+        p = report["protocol"]
+        measured = baseline == "measured"
+        if (report["experiment"] != "cross" or report["plate"] != ("AB" if measured else plate)
+                or p["grid"] != ("measured" if measured else baseline+grid[-1])
+                or p["split"] != adapt.digest(pins) or p["live"] or p["model_input"] or not p["progressive"]
+                or (p["nodes"], p["window"], p["chunk"], p["horizon"], p["after_first"]) != (96, 4, 16, 16, 16)):
+            raise ValueError("Changed seating protocol")
+        for v in ("measured",) if measured else SWAPS:
+            r, = [s for s in report["results"] if (s["plate"], s["mode"], s["variant"]) == (plate, mode, v)]
+            if (r["seed"] != seed or r["nodes"] != 96 or r["requests"] or r["steps"] != 1365328
+                    or r["outcome"] != "prefix" or r["dt_s"] != 6.25e-6/16 or len(r["states"]) != 16
+                    or not r["both_final_s"] > 0 or measured and not r["stride_check"]["matched"]):
+                raise ValueError("Incomplete seating control")
+            rows[baseline, v] = r
+    a, b = rows["fixed", "both"], rows["repeat", "both"]
+    if (a["applied"] != b["applied"] or _control_digest(a) != _control_digest(b)
+            or any(r["states"][0][5:19] != a["states"][0][5:19] for r in rows.values())):
+        raise ValueError("Different starting joints or recorded controls")
+    starts = {}
+    for variant, origin in LIFTS[group].items():
+        r = rows[origin]
+        starts[variant] = dict(label=group, seed=seed, prefix=bytes.fromhex(r["applied"]),
+                               expected=adapt.digest(r["states"]))
+    source = dict(pins=pins, controller="primed", experiment="retention", grid=grid,
+                  recordings=list(keys.values()), starts=starts)
+    check_retention(plate, source)
+    return source
+
+
+def check_retention(plate, source):
+    _, group, seed, keys = _lift_inputs(plate, source["grid"])
+    if (source["experiment"] != "retention" or source["controller"] != "primed"
+            or source["recordings"] != list(keys.values()) or source["starts"].keys() != LIFTS[group].keys()):
+        raise ValueError("Unexpected seating sources")
+    for pin in source["starts"].values():
+        prefix = pin["prefix"]
+        if (pin["label"] != group or pin["seed"] != seed or len(pin["expected"]) != 64
+                or not isinstance(prefix, bytes) or len(prefix) != 4*CHUNK):
+            raise ValueError("Unexpected seating input")
+        last = list(collection.JOINTS.iter_unpack(prefix[-CHUNK:]))
+        if last[3][6] or last[3][13] or last[1:7] != [last[3]]*6:
+            raise ValueError("Expected a stationary seat with both clips closed")
+
+
+def _verify_lift(item, pin, tape):
+    if (not tape.startswith(pin["prefix"]) or len(tape) not in (5*CHUNK, 6*CHUNK, 7*CHUNK)
+            or adapt.digest(item["states"][:16]) != pin["expected"]):
+        raise ValueError("Lift changed the seated approach")
+    seat = collection.JOINTS.unpack_from(tape, 3*CHUNK+3*WIDTH)
+    for offset in range(4*CHUNK, len(tape), CHUNK):
+        chunk = list(collection.JOINTS.iter_unpack(tape[offset:offset+CHUNK]))
+        if offset == 4*CHUNK:
+            if chunk[:3] != [seat]*3 or chunk[3] == seat or chunk[6:] != [chunk[6]]*10 or chunk[6] == seat:
+                raise ValueError("Changed lift timing")
+        elif tape[offset:offset+12*WIDTH] != tape[offset-12*WIDTH:offset] or chunk[-4:] != [chunk[-5]]*4:
+            raise ValueError("Changed lift preview")
+        if any(q[0] != seat[0] or q[4:] != seat[4:] or not all(map(math.isfinite, q)) for q in chunk):
+            raise ValueError("Changed receiver, wrist or clips")
+    item.update(requests=0, applied=tape.hex())
 
 
 def cross_source(plate, grid, pins, lookup, volume):
@@ -433,15 +525,19 @@ def _verify_mesh(results):
 
 
 def evaluate(build, run, plate, source, execute, mark, *, remaining):
-    from cloud import replan_video
+    from cloud import replan_video, retention_score
     experiment = source["experiment"]
     fixed = experiment == "speed"
     cross = experiment == "cross"
+    lift = experiment == "retention"
     grid = source["grid"]
     measured = cross and grid == "measured"
     plan = _plan(plate, experiment, grid)
     live = experiment == "steer"
-    horizon = 16 if fixed or cross or live or source["recording"] == FOURTH or grid == "refine" else 12
+    if lift:
+        horizon = 28
+    else:
+        horizon = 16 if fixed or cross or live or source["recording"] == FOURTH or grid == "refine" else 12
     root = Path("/artifacts")
     mark("replan-fixtures")
     scenes, placements = {}, {}
@@ -462,8 +558,8 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
     else:
         inputs = ({m: _script_pair(root, plate, source["pins"], placements[plate][m]) for m in modes}
                   if fixed else source["starts"])
-        for mode in modes:
-            (build/(mode+".bin")).write_bytes(inputs[mode]["prefix"])
+        for key in inputs if lift else modes:
+            (build/(key+".bin")).write_bytes(inputs[key]["prefix"])
     if cross and grid.startswith("fixed"):
         from cloud import stride_check
         pin = inputs[plan[0][0]]
@@ -477,7 +573,8 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
         mode, label, variant = trial
         p = label if measured else plate
         case = placements[p][mode]
-        pin = None if measured else inputs[mode]
+        key = variant if lift else mode
+        pin = None if measured else inputs[key]
         seed, name = case["seed"], (p+"-" if measured else "")+mode+"-"+variant
         if not measured and (pin["label"] != label or pin["seed"] != seed):
             raise ValueError("Unexpected replan case")
@@ -495,11 +592,11 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
         elif fixed:
             flag = "--fixed-speed"
         cmd = [build/"oring_policy", scenes[p, nodes], out, frames, p, "refined", "4", str(seed), flag, mode,
-               "seat" if grid == "refine" else variant]
+               "lift" if lift else "seat" if grid == "refine" else variant]
         if variant != "script":
-            cmd.append(build/((p if measured else mode)+".bin"))
+            cmd.append(build/((p if measured else key)+".bin"))
         cmd = ["timeout", "--kill-after=2s", str(remaining()), *cmd]
-        if fixed or cross:
+        if fixed or cross or lift:
             tape, trace = _fixed_run(cmd, out)
             windows = trace
         else:
@@ -513,7 +610,7 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
         result, = csv.reader((out/"result.csv").read_text().splitlines())
         item = policy.check(result, windows, "refined", 4, after_first=16)
         states = [list(map(float, row)) for row in csv.reader((out/"states.csv").read_text().splitlines())]
-        commands = handoff._commands(tape, len(trace))
+        commands = handoff._commands(tape, len(trace), frames=max(horizon, handoff.FRAMES))
         validation._check_trace(states, commands, item, trace, after_first=16)
         loads = list(map(float, (out/"load.csv").read_text().split(",")))
         item.update(zip(LOADS, loads, strict=True))
@@ -525,7 +622,8 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
                     mujoco_version=meta["mujoco_version"])
         if (len(states) > horizon or item["success"] or item["deposited"] or item["dt_s"] != 6.25e-6/16
                 or item["outcome"] in ("invalid_warning", "invalid_solver")
-                or item["outcome"] == "prefix" and (len(states) != horizon or item["steps"] != (1365328 if horizon == 16 else 1024000))
+                or item["outcome"] == "prefix" and (len(states) != horizon or
+                    item["steps"] != {12: 1024000, 16: 1365328, 28: 2389328}[horizon])
                 or (item["slide_stop"] != "none") != (item["outcome"] == "slide_limit")
                 or not 0 <= loads[3] <= loads[1] <= loads[0] <= item["elapsed_s"]+1e-9
                 or not loads[3] <= loads[2] <= loads[0] or bool(loads[0]) != bool(item["engaged"])
@@ -543,6 +641,9 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
             item.update(requests=0, applied=tape.hex(), stride_check=audit)
         elif cross:
             _verify_cross(item, pin, tape)
+        elif lift:
+            _verify_lift(item, pin, tape)
+            item["lift"] = retention_score.read(out/"lift.csv", item)
         elif fixed:
             _verify_fixed(item, pin, tape, meta)
         else:
@@ -560,11 +661,13 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
         trajectory = csv.DictWriter(stream, fieldnames=["case", *paths.HEADER])
         trajectory.writeheader()
         cols = ["case", "seed", "variant", "guard_pair", "slide_stop", "replan_count", "samples", *LOADS, *policy.FIELDS]
+        if lift:
+            cols.extend("lift_"+k for k in retention_score.FIELDS)
         scores = csv.DictWriter(table, fieldnames=cols, extrasaction="ignore")
         scores.writeheader()
         for item in results:
             trajectory.writerows(dict(r, case=item["case"]) for r in item.pop("trace"))
-            scores.writerow(item)
+            scores.writerow(dict(item, **{"lift_"+k: v for k, v in item.get("lift", {}).items()}))
     protocol = dict(compiler_flag=pi05.FIXED_KERNELS,
                     controller="primed", split=adapt.digest(source["pins"]), grid=grid, live=live,
                     progressive=True, nodes=meshes if len(meshes) > 1 else 96,
@@ -574,6 +677,14 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
     if measured:
         protocol.update(scripted_arm_targets=0, learned_grippers=False, model_input=False,
                         stride="training_median", strides_per_target=1.775)
+    elif lift:
+        protocol.update(recordings=source["recordings"], model_input=False, seating=LIFTS[grid[:-1]],
+                        lift_m=.0015, start_frame=16, hold_frame=24, min_rise_m=.0005,
+                        max_slip_m=.0001, min_hold_s=.100, clip_mode="closed_after_seating",
+                        learned_grippers=[v for v, (base, part) in LIFTS[grid[:-1]].items()
+                                          if base == "repeat" or part in ("both", "clips")],
+                        learned_arms=[v for v, (base, part) in LIFTS[grid[:-1]].items()
+                                      if base == "repeat" or part in ("both", "arms")])
     elif cross:
         protocol.update(recordings=source["recordings"], baseline=grid[:-1], model_input=False,
                         learned_grippers=["clips", "both"], learned_arms=["arms", "both"])
@@ -594,15 +705,29 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
 def render_report(run, tag):
     data = json.loads((run/"summary.json").read_text())
     rows = []
+    extra = ""
     for r in data["results"]:
         t = r["terminal"]
         values = [r["mode"], r["title"], r["outcome"], f'{1000*r["elapsed_s"]:.4f}',
                   *(f'{1e6*t[s+"_margin_m"]:.5f}' for s in paths.SIDES), *(f'{1000*r[k]:.4f}' for k in LOADS)]
+        if data["experiment"] == "retention":
+            s = r["lift"]
+            extra = ("<th>Peak (µm)</th><th>Held (µm)</th><th>Slip (µm)</th><th>Hold slip (µm)</th>"
+                     "<th>Hold (ms)</th><th>Left loss step</th><th>Right loss step</th><th>Retained</th>")
+            tracked = s["node"] >= 0
+            held = tracked and s["hold_samples"]
+            values.extend([f'{1e6*s["peak_m"]:.2f}' if tracked else "–", f'{1e6*s["held_m"]:.2f}' if held else "–",
+                           f'{1e6*s["slip_m"]:.2f}' if s["cross_step"] >= 0 else "–",
+                           f'{1e6*s["hold_slip_m"]:.2f}' if held else "–", f'{1000*s["hold_s"]:.2f}' if held else "–",
+                           *(s[k] if s[k] >= 0 else "–" for k in ("left_loss_step", "right_loss_step")),
+                           "yes" if s["passed"] else "no"])
         rows.append("<tr>"+"".join(f"<td>{escape(str(c))}</td>" for c in values)+"</tr>")
     csp = _policy(tag).replace("script-src 'unsafe-inline'", "script-src 'none'")
     label = "Live feedback" if data["protocol"]["live"] else "Saved predictions"
     if data["experiment"] == "speed":
         label = "Fixed speed without model input"
+    if data["experiment"] == "retention":
+        label = "Picker lift and retention after seating"
     if data["experiment"] == "cross":
         label = ("Measured starting joints and a fixed stride" if data["protocol"]["grid"] == "measured"
                  else "Replayed arm and clip commands")
@@ -614,5 +739,5 @@ table{{border-collapse:collapse;width:100%}}td,th{{text-align:right;padding:7px;
 A prefix ends after {data["protocol"]["horizon"]} commands. The views freeze at each stop.</p>
 {player(run.name, tag)}<table><tr><th>Start</th><th>Controller</th><th>Stop</th><th>End (ms)</th>
 <th>Left (µm)</th><th>Right (µm)</th><th>Longest left (ms)</th><th>End left (ms)</th>
-<th>Longest both (ms)</th><th>End both (ms)</th></tr>{"".join(rows)}</table></html>"""
+<th>Longest both (ms)</th><th>End both (ms)</th>{extra}</tr>{"".join(rows)}</table></html>"""
     (run/"report.html").write_text(html, encoding="utf8")
