@@ -15,10 +15,12 @@ struct PreviewPlan {
   std::vector<int> stops;
   int frames=0;
   std::optional<Chunk> start;
+  bool replan_test=false;
 
   // One-interval swaps use saved predictions. For the longer handoff
   // the model must see its own observations again at frames 4, 8 and 12.
   static constexpr int handoff_frames=16;
+  static constexpr int replan_frames=12;
   bool enabled() const { return frames!=0; }
   bool cached() const { return frames==1 && code!="script" && code!="111"; }
 
@@ -67,10 +69,15 @@ struct PreviewPlan {
 
   // The live controller gets just two rows of the verified handoff.
   // The separate script client supplies all of its own requests.
-  static PreviewPlan bounded(std::string_view code,std::istream* in) {
-    PreviewPlan result{code,{},handoff_frames,{}};
-    if(code=="script" && !in) return result;
-    if((code!="original" && code!="tangent") || !in)
+  static PreviewPlan bounded(std::string_view code,std::istream* in,std::string_view mode="--bounded") {
+    const bool saved=mode=="--replan",live=mode=="--steer";
+    if(!saved && !live && mode!="--bounded") throw std::runtime_error("Unknown handoff mode");
+    PreviewPlan result{code,{},saved?replan_frames:handoff_frames,{},saved || live};
+    if(!saved && code=="script" && !in) return result;
+    const bool candidate=code=="axis" || code=="tube";
+    const bool control=code=="tangent" || code=="fresh" || code=="carry" || code=="raw";
+    if(!in || (saved && !candidate && !control) || (live && !candidate) ||
+       (mode=="--bounded" && code!="original" && code!="tangent"))
       throw std::runtime_error("Invalid bounded handoff");
     auto& prefix=result.start.emplace();
     for(int i=0;i<2;++i) {
@@ -83,10 +90,16 @@ struct PreviewPlan {
   }
 
   void apply(int frame,Chunk& prediction,const Chunk* previous=nullptr) const {
-    if(code=="original" || code=="tangent") {
-      if(!start || frame<0 || frame>=handoff_frames || frame%4 || (frame && !previous))
+    if(code=="original" || code=="tangent" || (replan_test && code!="script")) {
+      if(!start || frame<0 || frame>=frames || frame%4 || (frame && !previous))
         throw std::runtime_error("Missing handoff history");
-      if(frame && code=="original") return;
+      // Match the bounded opening on all four replay controls. After that,
+      // independently disable carry (fresh) and the limiter (carry), or both (raw).
+      if(frame && (code=="original" || code=="raw")) return;
+      if(frame && code=="fresh") {
+        limit_strides(prediction,true,*start,&(*previous)[3]);
+        return;
+      }
       // The preceding segment ended at knot 4 with a tangent set by
       // knots 3, 4 and 5. Keep that endpoint and its forward neighbour.
       // Both clips take the new prediction immediately.
@@ -94,7 +107,8 @@ struct PreviewPlan {
         const auto& q=frame?(*previous)[4+i]:(*start)[i];
         std::copy_n(q.begin()+arm,6,prediction[i].begin()+arm);
       }
-      if(code=="tangent") limit_strides(prediction,true,*start);
+      if(code=="axis" || code=="tube") steer_arms(prediction,*start,frame,code=="axis");
+      else if(code!="original" && !(frame && code=="carry")) limit_strides(prediction,true,*start);
       return;
     }
     if(frame==0 && start) replace_arms(*start,prediction);
@@ -186,8 +200,75 @@ inline void test_bounded_handoff() {
   }
 }
 
+inline void test_replans() {
+  Chunk prefix{},raw{};
+  prefix[1][0]=1;
+  prefix[1][7]=-2;
+  for(auto& row:raw) row[0]=row[7]=100;
+  const std::string bytes(reinterpret_cast<const char*>(&prefix),2*sizeof(State));
+  auto plan=[&](std::string_view code,std::string_view mode="--replan") {
+    std::istringstream in(bytes);
+    return PreviewPlan::bounded(code,&in,mode);
+  };
+  auto first=raw;
+  plan("tangent","--bounded").apply(0,first);
+  for(std::string_view code:{"tangent","fresh","carry","raw"}) {
+    auto control=plan(code);
+    auto initial=raw;
+    control.apply(0,initial);
+    if(initial!=first || !control.replan_test || control.frames!=12)
+      throw std::runtime_error("Changed replan opening");
+    auto next=raw;
+    for(auto& row:next) { row[0]=-100; row[6]=.5f; }
+    control.apply(4,next,&initial);
+    const bool carry=code=="tangent" || code=="carry";
+    const bool limited=code=="tangent" || code=="fresh";
+    if(next[0][0]!=(carry?5.5f:limited?4.5f:-100.f) ||
+       next[1][0]!=(carry?7.f:limited?5.f:-100.f) ||
+       next[2][0]!=(limited?(carry?7.5f:5.5f):-100.f) || next[0][6]!=.5f)
+      throw std::runtime_error("Coupled stride and carry");
+  }
+  for(std::string_view code:{"axis","tube"}) {
+    auto live=plan(code,"--steer"),saved=plan(code);
+    Chunk previous{};
+    for(int frame:{0,4,8,12}) {
+      auto targets=raw;
+      for(auto& row:targets) { row[6]=frame/16.f; row[13]=1-row[6]; }
+      const auto* last=frame?&previous:nullptr;
+      auto replay=targets;
+      live.apply(frame,targets,last);
+      if(frame<12) {
+        saved.apply(frame,replay,last);
+        if(replay!=targets) throw std::runtime_error("Changed saved steering");
+      }
+      for(int i=0;i<16;++i) {
+        const int k=frame+i;
+        const double left=k<2?k:code=="axis"?1+1.1*(k-1):k+.125;
+        const double right=k<2?-2*k:code=="axis"?-2-1.8*(k-1):-2*k+.25;
+        if(std::abs(targets[i][0]-left)>2e-5 || std::abs(targets[i][7]-right)>2e-5 ||
+           targets[i][6]!=frame/16.f || targets[i][13]!=1-frame/16.f)
+          throw std::runtime_error("Steering drift or stale clip");
+      }
+      previous=targets;
+    }
+  }
+  // A lateral request, then an axial one. The second step must be limited
+  // before projecting onto the line's tube. The other arm stays stationary.
+  prefix[1][7]=0;
+  auto tube=prefix;
+  tube[2][0]=2; tube[2][1]=100; tube[2][7]=100;
+  tube[3][0]=100; tube[3][1]=.125f;
+  auto axis=tube;
+  steer_arms(axis,prefix,0,true);
+  steer_arms(tube,prefix,0,false);
+  if(axis[2][0]!=2 || axis[2][1]!=0 || axis[2][7]!=0 || tube[2][7]!=0 ||
+     tube[2][1]!=.125f || tube[3][1]!=float(.125/std::sqrt(17.)))
+    throw std::runtime_error("Unexpected lateral correction");
+}
+
 inline void test_preview() {
   test_bounded_handoff();
+  test_replans();
   Chunk script{},learned{};
   for(int k=0;k<16;++k) for(int j=0;j<14;++j) {
     script[k][j]=1+14*k+j;
@@ -215,6 +296,15 @@ inline void test_preview() {
     throw std::runtime_error("Accepted malformed preview");
   };
   const auto rows=bytes.substr(0,2*sizeof(State));
+  for(auto code:{"tangent","fresh","carry","raw","original"})
+    reject([&] { std::istringstream in(rows); PreviewPlan::bounded(code,&in,"--steer"); });
+  for(auto code:{"axis","tube","raw","fresh","carry"})
+    reject([&] { std::istringstream in(rows); PreviewPlan::bounded(code,&in); });
+  reject([&] { std::istringstream in(rows); PreviewPlan::bounded("original",&in,"--replan"); });
+  reject([] { PreviewPlan::bounded("script",nullptr,"--replan"); });
+  reject([] { PreviewPlan::bounded("tube",nullptr,"--steer"); });
+  if(PreviewPlan::bounded("script",nullptr,"--steer").frames!=16)
+    throw std::runtime_error("Unexpected script horizon");
   for(const auto& bad:{rows.substr(1),rows+"x",bytes})
     reject([&] { std::istringstream in(bad); PreviewPlan::bounded("tangent",&in); });
   for(auto code:{"script","001","111"})

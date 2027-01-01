@@ -13,7 +13,7 @@ namespace oring::policy {
 
 // The initial two knots set each arm's stride for the whole handoff.
 // Recomputing it on a later preview would compound earlier corrections.
-inline void limit_strides(Chunk& targets,bool tangent,const Chunk& initial) {
+inline void limit_strides(Chunk& targets,bool tangent,const Chunk& initial,const State* boundary=nullptr) {
   using Vector=std::array<double,6>;
   auto norm=[](const Vector& x) {
     double sum=0;
@@ -24,8 +24,9 @@ inline void limit_strides(Chunk& targets,bool tangent,const Chunk& initial) {
     Vector stride;
     for(int j=0;j<6;++j) stride[j]=double(initial[1][arm+j])-initial[0][arm+j];
     const double radius=norm(stride)*(tangent?.5:1.);
-    for(int i=2;i<16;++i) {
-      const auto& prev=targets[i-1];
+    // Without carry, redecide knots 0 and 1 from the last executed knot.
+    for(int i=boundary?0:2;i<16;++i) {
+      const auto& prev=i?targets[i-1]:*boundary;
       auto& next=targets[i];
       if(radius==0) {
         std::copy_n(prev.begin()+arm,6,next.begin()+arm);
@@ -46,6 +47,56 @@ inline void limit_strides(Chunk& targets,bool tangent,const Chunk& initial) {
 
 inline void limit_strides(Chunk& targets,bool tangent) {
   limit_strides(targets,tangent,targets);
+}
+
+// The first two commanded poses define a line per arm. Use absolute knot
+// numbers so neither the origin nor the stride moves at a replan.
+inline void steer_arms(Chunk& targets,const Chunk& initial,int frame,bool axis) {
+  using Vector=std::array<double,6>;
+  auto dot=[](const Vector& a,const Vector& b) {
+    double sum=0;
+    for(int j=0;j<6;++j) sum+=a[j]*b[j];
+    return sum;
+  };
+  for(int arm:{0,7}) {
+    Vector stride;
+    for(int j=0;j<6;++j) stride[j]=double(initial[1][arm+j])-initial[0][arm+j];
+    const double squared=dot(stride,stride);
+    auto project=[&](Vector& point,const Vector& center,double radius) {
+      Vector delta;
+      for(int j=0;j<6;++j) delta[j]=point[j]-center[j];
+      const double length=std::sqrt(dot(delta,delta));
+      if(length<=radius) return;
+      const double scale=radius/length;
+      for(int j=0;j<6;++j) point[j]=center[j]+scale*delta[j];
+    };
+    for(int i=2;i<16;++i) {
+      const auto& prev=targets[i-1];
+      auto& next=targets[i];
+      if(squared==0) {
+        std::copy_n(prev.begin()+arm,6,next.begin()+arm);
+        continue;
+      }
+      Vector candidate;
+      if(axis) {
+        Vector step;
+        for(int j=0;j<6;++j) step[j]=double(next[arm+j])-prev[arm+j];
+        const double speed=std::clamp(dot(step,stride)/squared,.9,1.1);
+        for(int j=0;j<6;++j) candidate[j]=prev[arm+j]+speed*stride[j];
+      } else {
+        Vector advance,line;
+        for(int j=0;j<6;++j) {
+          candidate[j]=next[arm+j];
+          advance[j]=prev[arm+j]+stride[j];
+          line[j]=initial[0][arm+j]+(frame+i)*stride[j];
+        }
+        // Limit each correction, then bound its accumulated displacement.
+        project(candidate,advance,.5*std::sqrt(squared));
+        project(candidate,line,.125*std::sqrt(squared));
+      }
+      for(int j=0;j<6;++j) next[arm+j]=static_cast<float>(candidate[j]);
+    }
+  }
 }
 
 // Apply the correction before the tracker sees any preview.

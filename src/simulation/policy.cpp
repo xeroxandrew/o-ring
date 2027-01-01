@@ -319,6 +319,8 @@ void test_clock() {
     if(fine.boundary(1)!=first || end!=85328+16000*factor ||
        fine.boundary(16)!=85328+80000*factor)
       throw std::runtime_error("Wrong handoff step count");
+    if(factor==16 && fine.boundary(PreviewPlan::replan_frames)!=1024000)
+      throw std::runtime_error("Wrong archived prediction horizon");
     if(fine.time(1)!=reference.dt/16 ||
        std::abs(fine.time(end)-fine.time(end-1)-reference.dt/factor)>1e-15)
       throw std::runtime_error("Changed first or last handoff interval");
@@ -333,13 +335,55 @@ void test_clock() {
   }
 }
 
+// Count accepted solves, including the first loaded solve. Both replan
+// experiments use the same integration step before and after frame one.
+struct LoadIntervals {
+  struct Run {
+    int longest=0,current=0;
+    void sample(bool loaded) {
+      current=loaded?current+1:0;
+      longest=std::max(longest,current);
+    }
+  } left,both;
+
+  void sample(const std::array<double,4>& pads) {
+    const bool picker=std::min(pads[0],pads[1])>oring::extraction::loaded;
+    left.sample(picker);
+    both.sample(picker && std::min(pads[2],pads[3])>oring::extraction::loaded);
+  }
+
+  std::string row(const Clock& clock) const {
+    if(clock.ratio!=1) throw std::runtime_error("Expected uniform load intervals");
+    std::ostringstream out;
+    out<<std::setprecision(17)<<left.longest*clock.dt<<','<<left.current*clock.dt<<','
+       <<both.longest*clock.dt<<','<<both.current*clock.dt<<'\n';
+    return out.str();
+  }
+};
+
+void test_load_intervals() {
+  const double threshold=oring::extraction::loaded,high=threshold+1;
+  LoadIntervals loads;
+  loads.sample({high,high,high,high});
+  loads.sample({high,high,high,high});
+  loads.sample({high,threshold,high,high});
+  loads.sample({high,high,threshold,high});
+  loads.sample({high,high,high,threshold});
+  loads.sample({high,high,high,high});
+  if(loads.row(Clock{.25,1})!="0.75,0.75,0.5,0.25\n")
+    throw std::runtime_error("Joined disjoint load intervals");
+  loads.sample({threshold,high,high,high});
+  if(loads.row(Clock{.25,1})!="0.75,0,0.5,0\n")
+    throw std::runtime_error("Lost longest load interval");
+}
+
 struct Result {
   std::string trace,metrics,pair,impact,views;
   double gap;
   int blend_start;
   std::string slides,extrema,paths,slide_stop;
   std::pair<std::string,std::string> contacts;
-  std::string impulse,guards;
+  std::string impulse,guards,load;
   bool operator==(const Result&) const = default;
 };
 
@@ -396,7 +440,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
            const PreviewPlan& isolation={},bool grid=false,bool integrate=false,int matched_step=0,
            Sender* sender=nullptr,Receiver* receiver=nullptr) {
   const bool replay=task=="replay";
-  const bool handoff=grid || isolation.frames==PreviewPlan::handoff_frames;
+  const bool handoff=grid || isolation.frames==PreviewPlan::handoff_frames || isolation.replan_test;
   const bool mixed=slide_mode==SlideMode::mixed;
   const bool validation=task=="refined" && placement!="nominal";
   const auto caption=plate+"   "+placement+"   "+model_label;
@@ -435,6 +479,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   }
   const double dt=m->opt.timestep;
   const Clock clock=handoff?Clock::handoff(dt,factor):Clock{dt,refined?16:1,replay?factor:1};
+  LoadIntervals loads;
   if(paths.frames && (paths.frames>length ||
      !paths.ends_in(clock.boundary(paths.frames-1),clock.boundary(paths.frames))))
     throw std::runtime_error("Script prefix does not end in the last guard frame");
@@ -574,6 +619,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
         stop=block->stop;
       }
       for(const auto& w:d->warning) if(w.number) stop="invalid_warning";
+      if(isolation.replan_test && stop.empty()) loads.sample(seal->pad_loads);
       if(hit) hit->sample(m,d,step,!stop.empty() || step+1==last);
       if(contacts) {
         const int period=frame==0?64:4*factor;
@@ -659,7 +705,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
           slides?slides->trace():"",slides?slides->extrema(d,seal->stopped_slide):"",path.str(),
           (grid || isolation.enabled())?preview_stop(m,d,seal->stopped_slide):"",
           contacts?contacts->finish():std::pair<std::string,std::string>{},
-          impulses?impulses->finish():"",guards?guards->finish():""};
+          impulses?impulses->finish():"",guards?guards->finish():"",isolation.replan_test?loads.row(clock):""};
 }
 
 void save(const fs::path& dir,const Result& sample) {
@@ -691,6 +737,10 @@ void save(const fs::path& dir,const Result& sample) {
   if(!sample.guards.empty()) {
     std::ofstream guards(dir/"guards.csv");
     if(!(guards<<sample.guards)) throw std::runtime_error("Guard output");
+  }
+  if(!sample.load.empty()) {
+    std::ofstream load(dir/"load.csv");
+    if(!(load<<sample.load)) throw std::runtime_error("Load interval output");
   }
 }
 
@@ -732,6 +782,7 @@ void test_contact_targets() {
 int main(int argc,char** argv) try {
   if(argc==2 && std::string_view(argv[1])=="--test") {
     test_clock();
+    test_load_intervals();
     test_contact_grid();
     test_guard_targets();
     test_guard_trace();
@@ -753,7 +804,7 @@ int main(int argc,char** argv) try {
   const bool script=argc==13 && std::string_view(argv[8])=="--paths-script";
   const bool isolate=(argc==11 || argc==12) && std::string_view(argv[8])=="--preview";
   const auto variant=(argc==11 || argc==12)?std::string_view(argv[8]):std::string_view{};
-  const bool bounded=variant=="--bounded";
+  const bool bounded=variant=="--bounded" || variant=="--replan" || variant=="--steer";
   const int handoff=bounded?16:variant=="--handoff-fine"?4:variant=="--handoff"?1:0;
   if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11 && !script && !isolate && !handoff && !grid)
     throw std::runtime_error("Invalid policy arguments");
@@ -860,13 +911,16 @@ int main(int argc,char** argv) try {
   // --handoff-fine accepts the same arguments and refines frames 1 through 15.
   // oring_policy scene output frames plate refined 4 seed --bounded mode tangent|original prefix.bin
   // oring_policy scene output frames plate refined 4 seed --bounded mode script
+  // oring_policy scene output frames plate refined 4 seed --replan mode tangent|fresh|carry|raw|axis|tube prefix.bin
+  // oring_policy scene output frames plate refined 4 seed --steer mode axis|tube prefix.bin
+  // oring_policy scene output frames plate refined 4 seed --steer mode script
   const auto counts=argc==12?std::optional<std::string_view>(argv[11]):std::nullopt;
   PreviewPlan isolation;
   if(bounded) {
     if(seed==2008) throw std::runtime_error("Unexpected handoff start");
     std::ifstream input;
     if(argc==12) input.open(argv[11],std::ios::binary);
-    isolation=PreviewPlan::bounded(argv[10],argc==12?&input:nullptr);
+    isolation=PreviewPlan::bounded(argv[10],argc==12?&input:nullptr,variant);
     progressive_floor(m,6.25e-6/handoff);
   } else if(handoff && argc==12 && std::string_view(argv[10])=="001") {
     std::ifstream input(argv[11],std::ios::binary);
