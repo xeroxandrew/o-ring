@@ -98,6 +98,80 @@ void refresh(std::vector<Chunk>& plan,int frame,const Chunk& chunk) {
     plan.at((frame+j)/16)[(frame+j)%16]=chunk[j];
 }
 
+// Invert the elbow-up geometry of Arms::solve at the commanded seat.
+// The fixed pitch and radial reach keep the lift vertical for any base
+// yaw. The other wrist axes, both clips and the receiver never change.
+State lifted_target(State q,double rise) {
+  if(rise==0) return q;
+  const double shoulder=q[1],elbow=q[2],pitch=shoulder-elbow-q[3];
+  const double angle=elbow-shoulder+std::atan2(.060,.245);
+  const double fore=std::hypot(.245,.060),reach=.074+.0353+.1347;
+  const double x=.340-.020+.264*std::cos(shoulder)-fore*std::cos(angle)-reach*std::cos(pitch);
+  const double z=.104+.264*std::sin(shoulder)+fore*std::sin(angle)-reach*std::sin(pitch);
+  const auto next=oring::Arms::solve(x,z+rise,pitch);
+  for(int j=1;j<=3;++j) q[j]=static_cast<float>(next[j]);
+  return q;
+}
+
+// Preserve all four original chunks. The tracker reads through k+3, so
+// target 19 is the earliest change that leaves the first 16 commands intact.
+double lift_height(int k) {
+  return .0015*oring::capture::ramp(k/30.,.60,.72);
+}
+
+void append_lift(PreviewPlan& plan) {
+  if(!plan.lifting() || plan.crossed.size()!=PreviewPlan::handoff_frames/4)
+    throw std::runtime_error("Missing seated prefix");
+  const State seat=plan.crossed.back()[3];
+  for(int frame=PreviewPlan::handoff_frames;frame<plan.frames;frame+=4) {
+    auto& chunk=plan.crossed.emplace_back();
+    for(int j=0;j<16;++j) chunk[j]=lifted_target(seat,lift_height(frame+j));
+  }
+}
+
+// Check every distinct suffix knot using the loaded fixture. Only scratch
+// data sees the trial angles. The physical arms follow the normal servos.
+void check_lift(const mjModel* m,const PreviewPlan& plan) {
+  std::unique_ptr<mjData,decltype(&mj_deleteData)> scratch(mj_makeData(m),mj_deleteData);
+  const int site=mj_name2id(m,mjOBJ_SITE,"left_tool_tip");
+  if(!scratch || site<0) throw std::runtime_error("Missing picker for lift check");
+  const int body=m->site_bodyid[site];
+  auto* d=scratch.get();
+  std::array<int,6> joints;
+  for(int j=0;j<6;++j) {
+    joints[j]=mj_name2id(m,mjOBJ_JOINT,("left_joint"+std::to_string(j+1)).c_str());
+    if(joints[j]<0) throw std::runtime_error("Missing picker joint");
+  }
+  mjtNum origin[3],rotation[4];
+  State prior=plan.crossed[3][3];
+  for(int k=16;k<plan.frames;++k) {
+    const auto& q=plan.crossed[k/4][k%4];
+    for(int j=0;j<6;++j) {
+      const int id=joints[j];
+      const auto* range=m->jnt_range+2*id;
+      if(!(range[0]<=q[j] && q[j]<=range[1] && 30*std::abs(q[j]-prior[j])<=1.5))
+        throw std::runtime_error("Lift exceeds picker range or speed");
+      d->qpos[m->jnt_qposadr[id]]=q[j];
+    }
+    mj_kinematics(m,d);
+    const auto* orientation=d->xquat+4*body;
+    // mj_kinematics updates the body, not the site 192 mm from its origin.
+    mjtNum position[3];
+    mju_rotVecQuat(position,m->site_pos+3*site,orientation);
+    for(int i=0;i<3;++i) position[i]+=d->xpos[3*body+i];
+    if(k==16) {
+      mju_copy3(origin,position);
+      mju_copy4(rotation,orientation);
+    }
+    const mjtNum goal[]{origin[0],origin[1],origin[2]+lift_height(k)};
+    mjtNum delta[3];
+    mju_subQuat(delta,orientation,rotation);
+    if(!(mju_dist3(position,goal)<.5e-6 && mju_norm3(delta)<1e-6))
+      throw std::runtime_error("Nonvertical picker target");
+    prior=q;
+  }
+}
+
 // Start smoothing only when the cubic and the new spline can meet at
 // rest. Clip apertures have a separate drive and can move during a hold.
 bool arm_hold(const std::vector<Chunk>& tape,int frame) {
@@ -321,10 +395,12 @@ void test_clock() {
       throw std::runtime_error("Wrong handoff step count");
     if(factor==16 && fine.boundary(PreviewPlan::replan_frames)!=1024000)
       throw std::runtime_error("Wrong archived prediction horizon");
+    if(factor==16 && (fine.boundary(24)!=2048000 || fine.boundary(PreviewPlan::lift_frames)!=2389328))
+      throw std::runtime_error("Wrong lift or hold horizon");
     if(fine.time(1)!=reference.dt/16 ||
        std::abs(fine.time(end)-fine.time(end-1)-reference.dt/factor)>1e-15)
       throw std::runtime_error("Changed first or last handoff interval");
-    for(int f=0;f<=16;++f)
+    for(int f=0;f<=PreviewPlan::lift_frames;++f)
       if(fine.time(fine.boundary(f))!=reference.time(reference.boundary(f)))
         throw std::runtime_error("Shifted handoff camera time");
     for(int step=0;step<=reference.boundary(16);++step) {
@@ -383,14 +459,14 @@ struct Result {
   int blend_start;
   std::string slides,extrema,paths,slide_stop;
   std::pair<std::string,std::string> contacts;
-  std::string impulse,guards,load;
+  std::string impulse,guards,load,lift;
   bool operator==(const Result&) const = default;
 };
 
 // The first simulation publishes an applied chunk every four commands.
 // The replay owns its tape and never requests inference.
-using Sender=std::array<std::promise<Chunk>,PreviewPlan::handoff_frames/4>;
-using Receiver=std::array<std::future<Chunk>,PreviewPlan::handoff_frames/4>;
+using Sender=std::array<std::promise<Chunk>,PreviewPlan::lift_frames/4>;
+using Receiver=std::array<std::future<Chunk>,PreviewPlan::lift_frames/4>;
 
 Receiver subscribe(Sender& sender) {
   Receiver receiver;
@@ -414,6 +490,76 @@ void test_early_stop() {
     throw;
   }
   throw std::runtime_error("Accepted prediction after guard");
+}
+
+void test_lift_path() {
+  const double pitch=79*std::numbers::pi/180;
+  const auto angles=oring::Arms::solve(.06,.06,pitch);
+  State seat{};
+  std::copy(angles.begin(),angles.end(),seat.begin());
+  seat[0]=.02f;
+  seat[5]=-.1f;
+  seat[9]=.25f;
+  std::array<Chunk,4> original{};
+  for(int i=0;i<4;++i) {
+    original[i].fill(seat);
+    original[i][0][6]=.25f;
+    if(i<3) original[i][6][2]+=.002f*i;
+  }
+  const std::string bytes(reinterpret_cast<const char*>(original.data()),sizeof original);
+  std::istringstream in(bytes);
+  auto plan=PreviewPlan::bounded("lift",&in,"--retention");
+  append_lift(plan);
+  if(!plan.lifting() || !plan.replan_test || plan.crossed.size()!=7 ||
+     !std::equal(original.begin(),original.end(),plan.crossed.begin()))
+    throw std::runtime_error("Lift changed seated prefix");
+  Sender sender;
+  auto receiver=subscribe(sender);
+  std::vector<Chunk> knots(2);
+  for(int i=0;i<7;++i) {
+    sender[i].set_value(plan.crossed[i]);
+    const auto chunk=receiver[i].get();
+    if(chunk!=plan.crossed[i]) throw std::runtime_error("Changed lift replay");
+    // At each suffix refresh the three targets used as preview by the
+    // preceding command must persist, including the fourth seating chunk.
+    if(i>=4) for(int j=0;j<3;++j)
+      if(knot(knots,4*i+j)!=chunk[j]) throw std::runtime_error("Changed lift splice");
+    refresh(knots,4*i,chunk);
+    if(i==4 || i==6) for(int j=0;j<6;++j) {
+      const auto q=[&](int offset) { return knot(knots,4*i+offset)[j]; };
+      const auto p=Blend(q(-2),q(-1),q(0),q(1),q(2),q(3)).at(0,1./30);
+      if(p.position!=q(0) || p.velocity!=0 || p.acceleration!=0)
+        throw std::runtime_error("Moving lift endpoint");
+    }
+  }
+  for(int i=4;i<7;++i) for(int j=0;j<16;++j) {
+    const auto& q=plan.crossed[i][j];
+    const int k=i*4+j;
+    if((q==seat)!=(k<=18) || (q==plan.crossed.back().back())!=(k>=22) ||
+       (i>4 && j<12 && q!=plan.crossed[i-1][j+4]))
+      throw std::runtime_error("Shifted lift or preview");
+    const auto expected=oring::Arms::solve(.06,.06+lift_height(k),pitch);
+    for(int a=0;a<14;++a) {
+      if(a>=1 && a<=3 ? std::abs(q[a]-expected[a])>5e-7 : q[a]!=seat[a])
+        throw std::runtime_error("Unexpected lift target");
+    }
+  }
+  auto reject=[](std::string_view name,const std::string& data) {
+    std::istringstream input(data);
+    try { PreviewPlan::bounded(name,&input,"--retention"); }
+    catch(const std::runtime_error&) { return; }
+    throw std::runtime_error("Accepted invalid lift input");
+  };
+  reject("script",bytes);
+  reject("lift",bytes.substr(1));
+  reject("lift",bytes+"x");
+  for(int k:{6,13}) {
+    auto open=original;
+    for(auto& q:open[3]) q[k]=.1f;
+    reject("lift",std::string(reinterpret_cast<const char*>(open.data()),sizeof open));
+  }
+  original[3][6][1]+=.001f;
+  reject("lift",std::string(reinterpret_cast<const char*>(original.data()),sizeof original));
 }
 
 void observe_drive(std::ostream& out,const mjModel* m,const mjData* d,int frame,double t) {
@@ -479,6 +625,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   }
   const double dt=m->opt.timestep;
   const Clock clock=handoff?Clock::handoff(dt,factor):Clock{dt,refined?16:1,replay?factor:1};
+  const int lift_start=clock.boundary(16),hold_start=clock.boundary(24);
   LoadIntervals loads;
   if(paths.frames && (paths.frames>length ||
      !paths.ends_in(clock.boundary(paths.frames-1),clock.boundary(paths.frames))))
@@ -625,6 +772,8 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
       }
       for(const auto& w:d->warning) if(w.number) stop="invalid_warning";
       if(isolation.replan_test && stop.empty()) loads.sample(seal->pad_loads);
+      if(isolation.lifting() && stop.empty() && step>=lift_start)
+        seal->sample_lift(d,step,lift_start,hold_start);
       if(hit) hit->sample(m,d,step,!stop.empty() || step+1==last);
       if(contacts) {
         const int period=frame==0?64:4*factor;
@@ -710,7 +859,8 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
           slides?slides->trace():"",slides?slides->extrema(d,seal->stopped_slide):"",path.str(),
           (grid || isolation.enabled())?preview_stop(m,d,seal->stopped_slide):"",
           contacts?contacts->finish():std::pair<std::string,std::string>{},
-          impulses?impulses->finish():"",guards?guards->finish():"",isolation.replan_test?loads.row(clock):""};
+          impulses?impulses->finish():"",guards?guards->finish():"",isolation.replan_test?loads.row(clock):"",
+          isolation.lifting()?seal->lift_row(step,stop=="prefix" && step==clock.boundary(horizon),dt):""};
 }
 
 void save(const fs::path& dir,const Result& sample) {
@@ -746,6 +896,10 @@ void save(const fs::path& dir,const Result& sample) {
   if(!sample.load.empty()) {
     std::ofstream load(dir/"load.csv");
     if(!(load<<sample.load)) throw std::runtime_error("Load interval output");
+  }
+  if(!sample.lift.empty()) {
+    std::ofstream lift(dir/"lift.csv");
+    if(!(lift<<sample.lift)) throw std::runtime_error("Lift retention output");
   }
 }
 
@@ -788,6 +942,8 @@ int main(int argc,char** argv) try {
   if(argc==2 && std::string_view(argv[1])=="--test") {
     test_clock();
     test_load_intervals();
+    test_lift_retention();
+    test_lift_path();
     test_contact_grid();
     test_guard_targets();
     test_guard_trace();
@@ -810,7 +966,8 @@ int main(int argc,char** argv) try {
   const bool isolate=(argc==11 || argc==12) && std::string_view(argv[8])=="--preview";
   const auto variant=(argc==11 || argc==12)?std::string_view(argv[8]):std::string_view{};
   const bool fixed=variant=="--fixed-speed",cross=variant=="--cross",measured=variant=="--measured";
-  const bool bounded=fixed || cross || measured || variant=="--bounded" || variant=="--replan" ||
+  const bool retention=variant=="--retention";
+  const bool bounded=fixed || cross || measured || retention || variant=="--bounded" || variant=="--replan" ||
                      variant=="--replan-full" || variant=="--steer";
   const int handoff=bounded?16:variant=="--handoff-fine"?4:variant=="--handoff"?1:0;
   if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11 && !script && !isolate && !handoff && !grid)
@@ -821,7 +978,7 @@ int main(int argc,char** argv) try {
   const bool dense=fixed?std::string_view(argv[10])=="dense":
                    variant=="--replan-full" && std::string_view(argv[10])=="seat" &&
                    m->nflex==1 && m->flex_vertnum[0]==144;
-  if((fixed || cross || measured) && (m->nflex!=1 || m->flex_vertnum[0]!=(dense?144:96)))
+  if((fixed || cross || measured || retention) && (m->nflex!=1 || m->flex_vertnum[0]!=(dense?144:96)))
     throw std::runtime_error("Unexpected seating mesh");
   std::unique_ptr<mjData,decltype(&mj_deleteData)> d(mj_makeData(m),mj_deleteData);
   if(!d) throw std::runtime_error("Missing policy state");
@@ -931,6 +1088,7 @@ int main(int argc,char** argv) try {
   // oring_policy scene output frames plate refined 4 seed --fixed-speed mode slow|fixed|fast|dense prefix.bin
   // oring_policy scene output frames plate refined 4 seed --measured mode measured pairs.bin
   // oring_policy scene output frames plate refined 4 seed --cross mode base|arms|clips|both tapes.bin
+  // oring_policy scene output frames plate refined 4 seed --retention mode lift prefix.bin
   const auto counts=argc==12?std::optional<std::string_view>(argv[11]):std::nullopt;
   PreviewPlan isolation;
   if(bounded) {
@@ -938,6 +1096,10 @@ int main(int argc,char** argv) try {
     std::ifstream input;
     if(argc==12) input.open(argv[11],std::ios::binary);
     isolation=PreviewPlan::bounded(argv[10],argc==12?&input:nullptr,variant);
+    if(retention) {
+      append_lift(isolation);
+      check_lift(m,isolation);
+    }
     progressive_floor(m,6.25e-6/handoff);
   } else if(handoff && argc==12 && std::string_view(argv[10])=="001") {
     std::ifstream input(argv[11],std::ios::binary);

@@ -56,7 +56,9 @@ struct PreviewPlan {
   // the model must see its own observations again at frames 4, 8 and 12.
   static constexpr int handoff_frames=16;
   static constexpr int replan_frames=12;
+  static constexpr int lift_frames=28;
   bool enabled() const { return frames!=0; }
+  bool lifting() const { return frames==lift_frames; }
   bool cached() const { return frames==1 && code!="script" && code!="111"; }
 
   // Zero selects the original single interval. Both handoff grids keep
@@ -105,6 +107,20 @@ struct PreviewPlan {
   // The live controller gets just two rows of the verified handoff.
   // The separate script client supplies all of its own requests.
   static PreviewPlan bounded(std::string_view code,std::istream* in,std::string_view mode="--bounded") {
+    if(mode=="--retention") {
+      if(!in || code!="lift") throw std::runtime_error("Expected a seated approach");
+      PreviewPlan result{code,{},lift_frames,{},true};
+      for(int frame=0;frame<handoff_frames;frame+=4) result.crossed.push_back(read_chunk(*in));
+      require_end(*in);
+      // The last chunk starts at target 12. Closure must be complete at
+      // target 13, with an unbroken hold through the last preview at 18.
+      const auto& last=result.crossed.back();
+      if(last[3][6]!=0 || last[3][13]!=0)
+        throw std::runtime_error("Expected both clips closed before lift");
+      for(int j=1;j<=6;++j) if(last[j]!=last[3])
+        throw std::runtime_error("Approach still moving at lift splice");
+      return result;
+    }
     if(mode=="--measured") {
       if(!in || code!="measured") throw std::runtime_error("Invalid measured start");
       PreviewPlan result{code,{},handoff_frames,{},true,training_rate};

@@ -6,6 +6,7 @@
 #include <deque>
 #include <iomanip>
 #include <ostream>
+#include <sstream>
 
 namespace oring::policy {
 
@@ -113,6 +114,68 @@ struct Margin {
   }
 };
 
+// Score the entire lift on the material held when seating ended. The
+// general sequence scorer can start a new hold after a regrip.
+struct LiftScore {
+  int node=-1, samples=0, hold_samples=0, tail=0, last=0;
+  int cross_step=-1, left_loss_step=-1, right_loss_step=-1;
+  double peak=0, held=0, crossing=0, hold_start=0, slip=0, hold_slip=0;
+
+  void sample(int step,int first,int hold,int material,const mjtNum* vertices,double center,
+              double pad_z,const std::array<double,4>& pads) {
+    if(step<first) return;
+    if(step!=first+samples || hold<=first) throw std::runtime_error("Discontinuous lift samples");
+    if(!samples) node=material;
+    // Poses and loads refer to the same solve. A lost and reacquired
+    // picker must never change the node, even for the slip diagnostic.
+    const double rise=node<0?0:vertices[3*node+2]-center;
+    const double relative=node<0?0:rise-pad_z;
+    if(!std::isfinite(relative)) throw std::runtime_error("Invalid lift measurement");
+    const bool picker=pads[0]>extraction::loaded && pads[1]>extraction::loaded;
+    const bool receiver=pads[2]>extraction::loaded && pads[3]>extraction::loaded;
+    last=step+1;
+    if(!picker && left_loss_step<0) left_loss_step=last;
+    if(!receiver && right_loss_step<0) right_loss_step=last;
+    // A free rebound after losing the picker is not a loaded lift.
+    if(picker && node>=0) peak=samples?std::max(peak,rise):rise;
+    ++samples;
+    const bool up=picker && rise>=extraction::retention;
+    if(up && cross_step<0) {
+      cross_step=last;
+      crossing=relative;
+    }
+    if(cross_step>=0) slip=std::max(slip,crossing-relative);
+    if(step<hold) return;
+    if(!hold_samples) hold_start=relative;
+    held=hold_samples?std::min(held,rise):rise;
+    ++hold_samples;
+    hold_slip=std::max(hold_slip,hold_start-relative);
+    tail=up && receiver?tail+1:0;
+  }
+
+  int loss_step() const {
+    return left_loss_step<0?right_loss_step:right_loss_step<0?left_loss_step:
+           std::min(left_loss_step,right_loss_step);
+  }
+  bool loaded() const { return samples && loss_step()<0; }
+  // A hold is measured between its first and last qualifying poses.
+  double duration(double dt) const { return std::max(0,tail-1)*dt; }
+  bool passed(int steps,bool complete,double dt) const {
+    return complete && last==steps && loaded() && node>=0 && cross_step>=0 &&
+           held>=extraction::retention && duration(dt)>=.100-1e-12 &&
+           slip<=.0001 && hold_slip<=.0001;
+  }
+  std::string row(int steps,bool complete,double dt) const {
+    std::ostringstream out;
+    out<<"node,samples,hold_samples,cross_step,loss_step,left_loss_step,right_loss_step,"
+         "peak_m,held_m,slip_m,hold_slip_m,hold_s,loaded,passed\n"
+       <<std::setprecision(17)<<node<<','<<samples<<','<<hold_samples<<','<<cross_step<<','
+       <<loss_step()<<','<<left_loss_step<<','<<right_loss_step<<','<<peak<<','<<held<<','
+       <<slip<<','<<hold_slip<<','<<duration(dt)<<','<<loaded()<<','<<passed(steps,complete,dt)<<'\n';
+    return out.str();
+  }
+};
+
 class Extraction : public Sequence {
   struct Side {
     extraction::Blades blade;
@@ -172,6 +235,7 @@ class Extraction : public Sequence {
   deposit::Motion motion;
   int base,material=-1;
   double center;
+  LiftScore lift;
 
  public:
   int hits=0;
@@ -227,6 +291,13 @@ class Extraction : public Sequence {
 
   const Margin& left_margin() const { return left.margin; }
   const extraction::Deflection& left_bend() const { return left.deflection; }
+
+  void sample_lift(const mjData* d,int step,int first,int hold) {
+    lift.sample(step,first,hold,material,d->flexvert_xpos,center,left.height(d),pad_loads);
+  }
+  std::string lift_row(int steps,bool complete,double dt) const {
+    return lift.row(steps,complete,dt);
+  }
 
   void write_margins(std::ostream& out) const {
     out<<"side,tip_m,shaft_m,allowance_m,margin_m,time_s\n"<<std::setprecision(17);
@@ -390,6 +461,45 @@ inline void test_holds(int factor) {
   e.empty=false;
   s.observe(e,i++*step);
   if (s.deposited) throw std::runtime_error("False clear");
+}
+
+inline void test_lift_retention() {
+  constexpr double dt=.001;
+  const auto run=[](int loss=-1,int low=-1,int slide=-1,int dip=-1) {
+    LiftScore score;
+    for(int i=0;i<=110;++i) {
+      std::array<double,4> pads{1.,1.,1.,1.};
+      if(i==loss) pads[1]=extraction::loaded;
+      if(i==low) pads[2]=extraction::loaded;
+      const double rise=i<7?0:i==loss?.003:i==dip?.00049:.001;
+      const mjtNum vertices[]{0,0,.002,0,0,rise};
+      // After a loss the ordinary picker tracker follows another node.
+      const int material=loss<0 || i<loss?1:i==loss?-1:0;
+      score.sample(i,5,10,material,vertices,0,rise+(i==slide?.00011:0),pads);
+    }
+    return score;
+  };
+  const auto good=run();
+  if(!good.passed(111,true,dt) || good.passed(111,false,dt) || good.passed(112,true,dt) ||
+     good.passed(111,true,dt*.99) || good.cross_step!=8 || good.hold_samples!=101 ||
+     good.samples!=106 || good.loss_step()!=-1 || good.node!=1 || good.held!=.001)
+    throw std::runtime_error("Incorrect lift duration or guard handling");
+  const auto regrip=run(9,8),late=run(-1,110);
+  if(regrip.passed(111,true,dt) || regrip.node!=1 || regrip.peak!=.001 ||
+     regrip.left_loss_step!=10 || regrip.right_loss_step!=9 || regrip.loss_step()!=9 ||
+     late.passed(111,true,dt) || late.duration(dt)!=0 || late.left_loss_step!=-1)
+    throw std::runtime_error("Lost a grip interruption");
+  const auto early=run(-1,-1,8),hold=run(-1,-1,20);
+  if(early.passed(111,true,dt) || early.slip<=.0001 || early.hold_slip!=0 ||
+     hold.passed(111,true,dt) || hold.hold_slip<=.0001)
+    throw std::runtime_error("Lost peak slip during lift or hold");
+  const auto dipped=run(-1,-1,-1,20);
+  if(dipped.passed(111,true,dt) || dipped.held>=extraction::retention || dipped.tail!=90 ||
+     dipped.slip!=0 || !dipped.loaded())
+    throw std::runtime_error("Accepted a height interruption under load");
+  const auto absent=run(5);
+  if(absent.node!=-1 || absent.cross_step!=-1 || absent.hold_slip || absent.peak || absent.held)
+    throw std::runtime_error("Reported motion without an initial material point");
 }
 
 inline void test_score() {
