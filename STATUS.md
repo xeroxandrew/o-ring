@@ -1,5 +1,46 @@
 # Results
 
+## Lift after seating
+
+**All eight approaches retained the ring at all three starts.** The extra 15.818 ms of [four-pad contact on A1](#compared-with-repeating-the-first-prediction) from updating the arms made no difference to the retention verdict. Fixed speed and a [stride from measured joints](#starting-without-the-scripted-pair) also passed without any π0.5 commands.
+
+Each cell shows **minimum rise throughout the hold / worst downward slip since the first loaded 500 µm crossing**, both in µm. Higher rise and lower slip are better. Compare rows within a column. Each column reuses one placement.
+
+| Seating commands | A1 | A2 | B1 |
+|---|---:|---:|---:|
+| Fixed speed | 1493.29 / 5.291 | 1493.24 / 5.406 | 1493.33 / 5.290 |
+| Repeat first reply | 1493.15 / 5.294 | 1492.74 / 5.419 | 1492.80 / 5.304 |
+| Recorded π0.5 | 1493.03 / 5.298 | 1493.11 / 5.410 | 1493.06 / 5.297 |
+| Measured start | 1493.30 / 5.290 | 1493.24 / 5.405 | 1493.32 / 5.291 |
+| π0.5 arms, fixed clips | 1493.02 / 5.298 | 1493.12 / 5.409 | 1493.06 / 5.297 |
+| Fixed arms, π0.5 clips | 1493.29 / 5.291 | 1493.24 / 5.406 | 1493.33 / 5.290 |
+| π0.5 arms, first clips | 1493.02 / 5.298 | 1493.12 / 5.409 | 1493.06 / 5.297 |
+| First arms, π0.5 clips | 1493.15 / 5.294 | 1492.71 / 5.420 | 1492.78 / 5.304 |
+
+The first four rows are the reference approaches. The last four exchange only the arm or clip commands, including their preview targets. “First” repeats the first prediction. “π0.5” replays commands from [live seating](#replan-clearance) with the 49-update adapter on A and the one-update adapter on B. No policy ran during these tests.
+
+The largest difference in held rise within a start was 0.55 µm on B1. The simulation has not established a reliable ranking at that scale. The choice of clip commands still affected clearance. On B1, keeping fixed arm targets and switching to recorded clips cut the minimum clearance from 31.21 to 21.10 µm.
+
+### How we checked retention
+
+The [C++ controller](src/simulation/policy.cpp) reproduced the archived first 16 commands, previews and joint states, then raised the picker target 1.50 mm with both clips closed and the receiver target fixed. All four pads stayed above 0.1 µN for all 1,024,000 solves of each 400 ms lift and hold. The [scorer](src/physics/policy.h) followed the same material point throughout each trial. It selected node 48 in all 24 runs.
+
+All holds lasted 133.331 ms against a 100 ms minimum. The lowest held rise was 1,492.71 µm against a 500 µm minimum. Worst slip was 5.42 µm from the first loaded crossing and 2.58 µm from the start of the hold, both within the 100 µm limit. No guard fired. Peak overlap stayed below 0.802 µm.
+
+The fixture still sets the initial arm poses. This comparison covers a local lift on calibrated starts. It leaves alignment errors, feedback during lift and extraction after these approaches untested.
+
+### Lift recordings
+
+| Start | Reference approaches | Arm and clip swaps |
+|---|---|---|
+| A1 | [hook-a-bedfd394b174](https://github.com/xeroxandrew/o-ring/releases/download/station-seating-retention/hook-a-bedfd394b174.mp4) | [hook-a-9b80f5e06796](https://github.com/xeroxandrew/o-ring/releases/download/station-seating-retention/hook-a-9b80f5e06796.mp4) |
+| A2 | [hook-a-7eb30783d72a](https://github.com/xeroxandrew/o-ring/releases/download/station-seating-retention/hook-a-7eb30783d72a.mp4) | [hook-a-095c19160e88](https://github.com/xeroxandrew/o-ring/releases/download/station-seating-retention/hook-a-095c19160e88.mp4) |
+| B1 | [hook-b-863042e5e463](https://github.com/xeroxandrew/o-ring/releases/download/station-seating-retention/hook-b-863042e5e463.mp4) | [hook-b-3b561aaba27d](https://github.com/xeroxandrew/o-ring/releases/download/station-seating-retention/hook-b-3b561aaba27d.mp4) |
+
+Six CPU workers ran concurrently at [`4bfae2b`](https://github.com/xeroxandrew/o-ring/commit/4bfae2beea095869600585eb370bb33d16185cc8). Each build passed 20 native tests. All 24 trials matched independent C++ replays with fixed kernels, 96 aligned nodes, 0.390625 µs steps and the progressive floor. Each trial covered 28 commands in 933.33125 ms.
+
+[All six recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-seating-retention) · [Run the comparison](docs/cloud.md#lift-after-seating)
+
 ## Arm and clip contributions
 
 **The benefit depends on the comparison.** On A1, replaying updated arm targets added 15.818 ms of four-pad contact over repeating the first reply. Against [fixed speed](#fixed-speed-approach), the same arm targets added only 0.105 ms. On A2 and B1, fixed speed held contact longer and kept more clearance than the full model-driven approach.
@@ -44,7 +85,7 @@ The [fixed controller](src/simulation/preview.h) seated both tools on all three 
 
 The new stride changed 15 of 16 applied targets on each start. Relative to the original fixed midpoint, final contact changed by less than 0.202 ms and minimum clearance by less than 0.857 µm. All 64 preview rows per start matched the separate [reconstruction](src/simulation/stride_check.cpp).
 
-The [reset](src/physics/policy.h) still positions the arms using the fixture geometry. These runs establish seating from calibrated starts. They leave autonomous alignment and retention during lift open.
+The [reset](src/physics/policy.h) still positions the arms using the fixture geometry. These runs establish seating from calibrated starts. The [lift comparison](#lift-after-seating) follows each approach through a loaded hold. Autonomous alignment remains open.
 
 ### Arm and clip recordings
 
