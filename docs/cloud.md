@@ -697,7 +697,7 @@ Use the three [picker correction](#picker-clearance-on-b1) recordings and a fres
 
 At −25 µm along X, compare `fixed` with `clip` on fixed arm targets, then `arms` with `recorded` on saved π0.5 arm targets. Within each pair only the right clip switches from fixed to recorded. Both use the fixed picker schedule. [C++](../src/simulation/preview.h) selects every target before interpolation, including the preview rows, then applies the common 1.50 mm lift and hold. There are no new predictions.
 
-Check `matched_reference` for both original controls and `lift.passed` for each trial in `summary.json`. Compare terminal `right_margin_m` within each pair. [The audit](../cloud/receiver.py) checks the source of every channel and the complete lift against the archived commands. These short runs stop before second-arm capture.
+Check `matched_reference` for both original controls and `lift.passed` for each trial in `summary.json`. Compare terminal `right_margin_m` within each pair. [The audit](../cloud/receiver.py) checks the source of every channel and the complete lift against the archived commands. These runs end after the hold, before coordinated peeling.
 
 ### Matched plate offsets
 

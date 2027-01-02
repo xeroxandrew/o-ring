@@ -1,5 +1,25 @@
 # Results
 
+## Receiver clip
+
+**The fixed right clip left more clearance in all six pairs at −25 µm.** It recovered about 10 µm on A2 and B1, and 1.1 µm on A1. All 12 trials retained the ring through the 1.50 mm picker lift and a 133.331 ms hold. The smallest held rise was 1,493.17 µm and the largest slip was 5.41 µm.
+
+We took the [corrected approaches](#live-verification) and replayed the complete right clip schedule on each set of arm targets. Both arms started in the same pose within a start. The left clip, lift and guards stayed fixed. Each pair shows minimum right clearance in µm with **fixed / recorded right clip**. Gains use unrounded values.
+
+| Video | Fixed arm targets | Gain with fixed clip | Recorded arm targets | Gain with fixed clip |
+|---|---:|---:|---:|---:|
+| [A1](https://github.com/xeroxandrew/o-ring/releases/download/station-receiver-clip/hook-a-b0a3348d00f4.mp4) | 33.154 / 32.093 | 1.061 | 33.186 / 32.071 | 1.115 |
+| [A2](https://github.com/xeroxandrew/o-ring/releases/download/station-receiver-clip/hook-a-f5eaa3bfe965.mp4) | 33.202 / 23.130 | 10.072 | 33.708 / 23.625 | 10.083 |
+| [B1](https://github.com/xeroxandrew/o-ring/releases/download/station-receiver-clip/hook-b-7321e98a8c14.mp4) | 33.110 / 23.019 | 10.092 | 33.605 / 23.511 | 10.094 |
+
+Changing only the arm targets moved the margin by at most 0.51 µm. The [guard](src/physics/policy.h) subtracts the peak blade bend allowance from the smaller of the running tip and shaft clearances. The shaft term limited all 12 trials. The allowance changed by less than 0.003 µm within each clip pair. The [shaft check](src/physics/clearance.h) includes the heel and other parts of the tool, so the trace does not identify a single limiting part.
+
+At 366.7 ms on B1 with recorded arms, the fixed and recorded targets were 270 and 280 µm. The mean slide openings were 280.4 and 286.3 µm. On A1 the recorded clip reached its tightest shaft clearance earlier, between 275.7 and 276.7 ms, against 366.7 to 367.7 ms with the fixed clip. These are sample intervals. The swap isolates the whole schedule, including previews.
+
+Three parallel [C++ runs](https://github.com/xeroxandrew/o-ring/commit/fb839b9c638c3fd2a06affa5b9eedd478431e74f) used 96 nodes and a 0.390625 µs step. All six original controls matched their archived commands, states, terminal measurements and lift scores. Every replay matched. A used the 49-update adapter and B the one-update adapter. These are saved commands on three validation starts at one offset. A live policy could change its next prediction after observing a different clip motion.
+
+[Reproduce the comparison](docs/cloud.md#receiver-clip) · [All three recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-receiver-clip)
+
 ## Picker clearance on B1
 
 **Fixing the left clip schedule cleared [#59](https://github.com/xeroxandrew/o-ring/issues/59).** On B1 at +25 µm, live π0.5 previously [stopped before lift](#where-b1-stopped). With the same arm speed limits and clearance guards, the picker kept 6.52 µm of clearance and held the ring for 133 ms. The corrected controller and fixed speed both retained the ring on all nine pairs.
