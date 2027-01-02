@@ -24,6 +24,8 @@ cloud/control.py
 cloud/corpus.py
 cloud/isolate.py
 cloud/isolate_video.py
+cloud/lateral.py
+cloud/lateral_video.py
 cloud/offset.py
 cloud/offset_video.py
 cloud/outward.py
@@ -126,6 +128,7 @@ src/simulation/slides.h
 src/simulation/reference.cpp
 src/simulation/station.cpp
 src/simulation/stride_check.cpp
+src/simulation/wrist.cpp
 tests/reference.cmake
 tests/test_adapt.py
 tests/test_adaptation_worker.py
@@ -139,6 +142,8 @@ tests/test_capture_report.py
 tests/test_collection.py
 tests/test_isolate.py
 tests/test_isolate_video.py
+tests/test_lateral.py
+tests/test_lateral_video.py
 tests/test_offset.py
 tests/test_offset_video.py
 tests/test_pilot.py

@@ -20,8 +20,8 @@ import warnings
 
 from cloud import artifacts
 from cloud.trials import DUAL_ARM, SHALLOW
-from cloud.worker import (BOUNDED, COLLECTION, DIAGNOSTICS, GPU, HANDOFF_CONTACT, HANDOFF_SWEEPS, INFERENCE,
-                          LIVE_OFFSETS, PAIRED, PARALLEL, POLICY, REPLANS, TRAINING,
+from cloud.worker import (BOUNDED, COLLECTION, CPU_OFFSETS, DIAGNOSTICS, GPU, HANDOFF_CONTACT, HANDOFF_SWEEPS,
+                          INFERENCE, LATERAL, LIVE_OFFSETS, PAIRED, PARALLEL, POLICY, REPLANS, TRAINING,
                           worker_cores, worker_memory_gib, worker_timeout)
 
 PRIVATE = Path(".private")
@@ -36,7 +36,7 @@ PHASE = {"reference": "reference", "station": "station", "contact": "station", "
          "paired": "validation", "approach": "approach", "approachcheck": "approach",
          "handoffseed": "handoffcontact",
          **{name: "replan" if name in REPLANS else name for name in (*DIAGNOSTICS, *HANDOFF_SWEEPS)},
-         "isolate": "adjust",
+         "isolate": "adjust", "wrist": "lateral",
          **dict.fromkeys(COLLECTION, "collection"),
          **dict.fromkeys(POLICY, "policy"),
          **dict.fromkeys(EXTRACTION, "extraction")}
@@ -478,7 +478,7 @@ def _batch_starts(experiment, plate, grid):
         if (plate, grid) == ("B", "all"):
             starts = [("B", g) for g in ("core16", "core32", "speed16", "speed32")]
         valid = all(isolate.valid_grid(p, g) for p, g in starts)
-    elif experiment in (*LIVE_OFFSETS, "receiver"):
+    elif experiment in (*LIVE_OFFSETS, "receiver", *LATERAL):
         if experiment == "receiver":
             from cloud.receiver import valid_grid
         else:
@@ -504,7 +504,9 @@ def _launch_batch(cfg, rows, experiment, starts, pins, commit, video_draft, draf
     volume = volume_name()
     inputs = {}
     adapters = {}
-    if experiment == "receiver":
+    if experiment in LATERAL:
+        from cloud.lateral import check_source, source
+    elif experiment == "receiver":
         from cloud.receiver import check_source, source
     elif experiment == "isolate":
         from cloud.isolate import check_source, source
@@ -521,16 +523,18 @@ def _launch_batch(cfg, rows, experiment, starts, pins, commit, video_draft, draf
         from cloud import replan
         source = replan.retention_source if experiment == "retention" else replan.cross_source
     options = {experiment: True} if experiment in ("adjust", "livearms") else {}
+    if experiment in LATERAL:
+        options = dict(wrist=experiment == "wrist")
     for plate, grid in starts:
         try:
             replay = dict(source(plate, grid, pins, lookup, volume, **options), **adapters)
-            if experiment in (*LIVE_OFFSETS, "isolate", "receiver"):
+            if experiment in (*LIVE_OFFSETS, *CPU_OFFSETS):
                 check_source(plate, replay)
         except (IndexError, KeyError, OSError, StopIteration, TypeError, ValueError):
             raise Blocked("Unable to verify the seating recordings.") from None
         if (replay.get("controller") != "primed" or replay.get("experiment") != experiment
                 or replay.get("grid") != grid or replay.get("pins") != pins
-                or experiment in ("isolate", "receiver") and any(k in replay for k in ("key", "summary", "parent", "prior_key"))):
+                or experiment in CPU_OFFSETS and any(k in replay for k in ("key", "summary", "parent", "prior_key"))):
             raise Blocked("Changed seating comparison.")
         inputs[artifacts.new_id()] = plate, grid, replay
     if len(inputs) != len(starts):
@@ -879,13 +883,13 @@ def main():
     run = cmds.add_parser("run")
     run.add_argument("experiment", choices=tuple(PHASE), nargs="?", default="reference")
     run.add_argument("--plate", choices=("A", "B", "AB"), default="A",
-                     help="AB selects combined handoff, contact or parallel seating, retention, offset and receiver checks.")
+                     help="AB selects combined handoff, contact or parallel seating, retention and alignment checks.")
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")
     run.add_argument("--replay-from", metavar="ID", help="Source recording or comma-separated A,B handoff recordings")
     run.add_argument("--grid", help="Handoff, replan or speed grid. For AB, cross accepts fixed, repeat or measured. "
                                      "Retention accepts core, mix or all. Append a start number to core or mix "
-                                     "for a single worker. Offset, adjust, livearms and receiver take all for AB, "
+                                     "for a single worker. Offset, adjust, livearms, receiver, lateral and wrist take all for AB, "
                                      "valid1 for A or B, or valid2 for A. Isolate takes B with all, core16, core32, "
                                      "speed16 or speed32.")
     run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning.")

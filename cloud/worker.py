@@ -33,7 +33,7 @@ STATION = (
     "src/physics/deposit.h", "cloud/deposit_report.py",
     "src/robotics/policy.h", "src/rendering/policy.h", "src/physics/policy.h",
     "src/physics/impact.h", "src/physics/variation.h", "src/physics/calibration.h", "src/rendering/calibration.h",
-    "src/simulation/policy.cpp", "src/simulation/slides.h", "src/simulation/paths.h",
+    "src/simulation/policy.cpp", "src/simulation/wrist.cpp", "src/simulation/slides.h", "src/simulation/paths.h",
     "src/simulation/preview.h", "src/simulation/contact_grid.h", "src/simulation/stride_check.cpp",
     "src/simulation/floor_response.h", "src/simulation/impulse.h", "src/simulation/handoff_guards.h",
     "cloud/policy.py", "cloud/pi05.py", "cloud/recorded.py", "cloud/repeat.py",
@@ -44,14 +44,16 @@ POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE
 TRAINING = ("lora", "approach")
 REPLANS = ("replan", "steer")
 LIVE_OFFSETS = ("offset", "adjust", "livearms")
-PARALLEL = {"cross": 3, "retention": 6, "isolate": 4, "receiver": 3, **dict.fromkeys(LIVE_OFFSETS, 3)}
+LATERAL = ("lateral", "wrist")
+CPU_OFFSETS = ("isolate", "receiver", *LATERAL)
+PARALLEL = {"cross": 3, "retention": 6, "isolate": 4, "receiver": 3, **dict.fromkeys((*LIVE_OFFSETS, *LATERAL), 3)}
 REPLAN_JOBS = ("speed", *PARALLEL, *REPLANS)
 BOUNDED = ("bounded", *REPLAN_JOBS)
 DIAGNOSTICS = ("slides", "paths", "preview", "armhandoff", *BOUNDED)
 HANDOFF_SWEEPS = ("handoffcontact", "handoffimpulse", "handoffguards")
 HANDOFF_CONTACT = ("handoffseed", *HANDOFF_SWEEPS)
 PAIRED = ("paired", "approachcheck", *DIAGNOSTICS, *HANDOFF_CONTACT)
-CPU_SWEEPS = ("speed", "cross", "retention", "isolate", "receiver", "replan", *HANDOFF_SWEEPS)
+CPU_SWEEPS = ("speed", "cross", "retention", *CPU_OFFSETS, "replan", *HANDOFF_SWEEPS)
 GPU = (*INFERENCE, *TRAINING, *(name for name in PAIRED if name not in CPU_SWEEPS))
 PILOT = ("pilot", "holdout", "recovery", "stress")
 COLLECTION = ("collect", "control", "outward", "readback", *PILOT)
@@ -59,7 +61,7 @@ COLLECTION = ("collect", "control", "outward", "readback", *PILOT)
 
 def worker_cores(experiment):
     # Six matched trials and six independent C++ replays run concurrently.
-    if experiment in ("adjust", "livearms"):
+    if experiment in ("adjust", "livearms", *LATERAL):
         return 12
     if experiment in (*TRAINING, *PAIRED, "impact", "pi05refined", "pi05repeat", *COLLECTION):
         return 8
@@ -262,10 +264,11 @@ def make_job(volume_name: str, experiment: str):
             extra += ("cloud/replan.py", "cloud/replan_video.py", "cloud/retention_score.py")
         if experiment == "cross":
             extra += ("cloud/stride_check.py",)
-        if experiment in (*LIVE_OFFSETS, "isolate", "receiver"):
+        if experiment in (*LIVE_OFFSETS, *CPU_OFFSETS):
             extra += ("cloud/offset.py", "cloud/offset_video.py")
-        if experiment in ("isolate", "receiver"):
-            extra += (f"cloud/{experiment}.py", f"cloud/{experiment}_video.py")
+        if experiment in CPU_OFFSETS:
+            module = "lateral" if experiment in LATERAL else experiment
+            extra += (f"cloud/{module}.py", f"cloud/{module}_video.py")
     if collection:
         if experiment in ("collect", "readback", *PILOT):
             from cloud.episodes import configure
@@ -342,16 +345,18 @@ def make_job(volume_name: str, experiment: str):
             if collection and (fixed_kernels is not True or tool != "hook" or plate not in ("A", "B")
                                or (experiment in ("control", "outward")) != bool(replay)):
                 raise ValueError
-            needs_parent = experiment not in ("paired", "speed", "cross", "retention", "isolate", "receiver",
-                                               *HANDOFF_SWEEPS)
+            needs_parent = experiment not in ("paired", "speed", "cross", "retention", *CPU_OFFSETS, *HANDOFF_SWEEPS)
             if paired and (fixed_kernels is not True or not replay or tool != "hook"
                            or plate not in ("A", "B", "AB") or combined != ("retry" in replay)
                            or needs_parent != ("parent" in replay)):
                 raise ValueError
             if experiment == "bounded" and "grid" in replay:
                 raise ValueError
-            if experiment in (*LIVE_OFFSETS, "isolate", "receiver"):
-                if experiment == "receiver":
+            if experiment in (*LIVE_OFFSETS, *CPU_OFFSETS):
+                if experiment in LATERAL:
+                    from cloud.lateral import check_source
+                    from cloud.offset import valid_grid
+                elif experiment == "receiver":
                     from cloud.receiver import valid_grid, check_source
                 elif experiment == "isolate":
                     from cloud.isolate import valid_grid, check_source
@@ -390,7 +395,7 @@ def make_job(volume_name: str, experiment: str):
                         raise ValueError
                 if not 1 <= sum(len(r["cases"]) for r in retry.values()) <= 4:
                     raise ValueError
-            if experiment in ("isolate", "receiver"):
+            if experiment in CPU_OFFSETS:
                 if replay["controller"] != "primed" or any(k in replay for k in ("key", "summary", "prior_key")):
                     raise ValueError
                 check_source(plate, replay)
@@ -611,7 +616,9 @@ def make_job(volume_name: str, experiment: str):
                     remaining()
 
                 if paired:
-                    if experiment == "receiver":
+                    if experiment in LATERAL:
+                        from cloud.lateral import evaluate, render_report
+                    elif experiment == "receiver":
                         from cloud.receiver import evaluate, render_report
                     elif experiment == "isolate":
                         from cloud.isolate import evaluate, render_report
@@ -786,7 +793,8 @@ def make_job(volume_name: str, experiment: str):
             if collection or paired:
                 import traceback
                 sites = [str(f.lineno) for f in traceback.extract_tb(exc.__traceback__)
-                         if Path(f.filename).name in ("receiver.py", "receiver_video.py", "isolate.py", "isolate_video.py",
+                         if Path(f.filename).name in ("lateral.py", "lateral_video.py", "receiver.py", "receiver_video.py",
+                                                     "isolate.py", "isolate_video.py",
                                                      "offset.py", "offset_video.py",
                                                      "replan.py", "replan_video.py", "retention_score.py",
                                                      "stride_check.py", "bounded.py", "bounded_video.py",
