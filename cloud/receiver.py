@@ -10,8 +10,7 @@ from cloud.receiver_video import TITLES, compose, render_report
 from cloud.scene import make_station
 
 
-REFERENCES = {("A", "valid1"): "hook-a-56d8f3baaca5", ("A", "valid2"): "hook-a-c53c04831ddf",
-              ("B", "valid1"): "hook-b-eb5003960f79"}
+REFERENCES = offset.PICKER_RUNS
 VARIANTS = ("fixed", "clip", "arms", "recorded")
 SEAT = 4*replan.CHUNK
 WIDTH = collection.JOINTS.size

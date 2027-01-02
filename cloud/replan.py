@@ -351,7 +351,7 @@ class _Recorded:
         return np.frombuffer(bytes.fromhex(self.pin["saved"][j]), "<f4").reshape(16, 14)
 
 
-def _audit(variant, frame, raw, applied, initial, previous, *, fixed_picker=False):
+def _audit(variant, frame, raw, applied, initial, previous, *, fixed_picker=False, fixed_receiver=False):
     """Check native selection, clips and projection geometry independently."""
     if variant in ("mesh", "repeat"):
         variant = "seat"
@@ -377,8 +377,8 @@ def _audit(variant, frame, raw, applied, initial, previous, *, fixed_picker=Fals
         for i, q in enumerate(actual):
             index = i*WIDTH+4*arm
             if variant in SEATING:
-                picker_knot = frame+i if fixed_picker and arm == 0 else None
-                _check_seat(variant, previous, actual, predicted, i, arm, start, d, picker_knot)
+                fixed = fixed_picker if arm == 0 else fixed_receiver
+                _check_seat(variant, previous, actual, predicted, i, arm, start, d, frame+i if fixed else None)
             elif frame == 12 and arm == 7 and variant in CLIP[1:]:
                 opening = predicted[i][13]
                 if i < 2 and variant in ("edge", "joint"):
@@ -411,7 +411,7 @@ def _audit(variant, frame, raw, applied, initial, previous, *, fixed_picker=Fals
                 raise ValueError("Off-axis or unbounded arm target")
 
 
-def _check_seat(variant, previous, actual, predicted, index, arm, start, stride, picker_knot=None):
+def _check_seat(variant, previous, actual, predicted, index, arm, start, stride, fixed_knot=None):
     """Check depth, free opening request and passive closure across a replan."""
     base = start[arm:arm+6]
     squared = sum(x*x for x in stride)
@@ -441,10 +441,10 @@ def _check_seat(variant, previous, actual, predicted, index, arm, start, stride,
         opening = max(opening, 260*u*u*(3-2*u)/380)
         if (index >= 2 or previous is not None) and seated(history(index-1)):
             opening = 0 if seated(history(index-2)) else history(index-1)[clip]/2
-    if picker_knot is not None:
+    if fixed_knot is not None:
         # The nominal fixed tape opens to 270 µm, halves at 12 and closes at 13.
-        opening = (0 if picker_knot == 0 or picker_knot >= 13 else
-                   95.04 if picker_knot == 1 else 135 if picker_knot == 12 else 270)/380
+        opening = (0 if fixed_knot == 0 or fixed_knot >= 13 else
+                   95.04 if fixed_knot == 1 else 135 if fixed_knot == 12 else 270)/380
     if struct.pack("<f", opening) != struct.pack("<f", q[clip]):
         raise ValueError("Incorrect seating aperture")
 

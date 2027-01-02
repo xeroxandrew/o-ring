@@ -44,12 +44,22 @@ class OffsetVideoTests(unittest.TestCase):
         self.assertEqual(video.compose(MagicMock(), "A", corrected), 450)
         with self.assertRaises(ValueError):
             video._pairs("A", rows[:2]+corrected[2:])
+        for plate, mode, seed in (("A", "valid1", 1007), ("A", "valid2", 1008), ("B", "valid1", 2007)):
+            arms = [dict(c, plate=plate, mode=mode, seed=seed) for c in rows]
+            for c in arms:
+                if c["live"]:
+                    c.update(picker_schedule="fixed", receiver_schedule="fixed")
+            self.assertEqual(video.compose(MagicMock(), plate, arms), 450)
+            if seed == 1007:
+                with self.assertRaises(ValueError):
+                    video._pairs(plate, arms[:2]+corrected[2:])
 
     def test_reject_mismatched_placements_and_calls_after_seating(self):
         a, b = trial(0, "fixed"), trial(0, "live")
         for change in (dict(offset_um=25), dict(offset_um=0.0), dict(seed=1008), dict(mode="valid2"),
                        dict(plate="B"), dict(nodes=144), dict(horizon=16), dict(variant="fixed"),
-                       dict(live=False), dict(case=a["case"]), dict(outcome="slide_limit")):
+                       dict(live=False), dict(case=a["case"]), dict(outcome="slide_limit"),
+                       dict(receiver_schedule="fixed")):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 video._pairs("A", [a, dict(b, **change)])
         for rows in ([], [a], [a, b]*3, [trial(2, v) for v in video.TITLES]):
@@ -111,6 +121,41 @@ class OffsetVideoTests(unittest.TestCase):
         self.assertIn(caption, report)
         self.assertIn("<td>Fixed speed</td><td>0</td>", report)
         self.assertIn("<td>Live π0.5 · fixed left clip</td><td>4</td>", report)
+
+    @patch("cloud.offset_video._page")
+    @patch("cloud.offset_video._camera")
+    @patch("cloud.offset_video._text")
+    def test_live_arms_only_uses_both_schedules_and_stops_after_seating(self, text, camera, page):
+        page.return_value = MagicMock(), MagicMock()
+        schedules = dict(picker_schedule="fixed", receiver_schedule="fixed")
+        pair = [trial(0, "fixed"), dict(trial(0, "live"), **schedules)]
+        clock = video._clock(28)
+        times = [video._times(c, clock) for c in pair]
+        for step, calls in ((0, 1), (4, 2), (8, 3), (12, 4), (16, 4), (28, 4)):
+            text.reset_mock()
+            with patch("cloud.replan_video._text", text):
+                video._frame(Path("build"), pair, times, clock, (0, 100), clock[step])
+            labels = [call.args[3] for call in text.call_args_list]
+            self.assertIn("No model input", labels)
+            self.assertIn(f"Both clips fixed   ·   Replies   {calls} / 4", labels)
+            self.assertNotIn(video.FIXED_PICKER, labels)
+            self.assertIn(video.FIXED_CLIPS, labels)
+        with tempfile.TemporaryDirectory() as root:
+            run = Path(root)/("art_"+"c"*32)
+            run.mkdir()
+            summary = dict(plate="A", results=pair[::-1], experiment="livearms", protocol=schedules)
+            (run/"summary.json").write_text(json.dumps(summary))
+            video.render_report(run, "station-livearms")
+            report = (run/"report.html").read_text(encoding="utf8")
+            summary["protocol"] = dict(picker_schedule="fixed")
+            (run/"summary.json").write_text(json.dumps(summary))
+            with self.assertRaises(ValueError):
+                video.render_report(run, "station-livearms")
+        self.assertIn("with both clip schedules fixed", report)
+        self.assertIn("Live π0.5 sets bounded arm speeds during seating only.", report)
+        self.assertIn("<td>Live π0.5 · arms only</td><td>4</td>", report)
+        self.assertIn("<td>Fixed speed</td><td>0</td>", report)
+        self.assertNotIn(video.FIXED_PICKER, report)
 
     def test_static_report_preserves_missing_measurements_and_guard_side(self):
         a, b = trial(25, "fixed", 5), trial(25, "live", 23)

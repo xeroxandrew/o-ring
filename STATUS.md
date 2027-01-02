@@ -1,5 +1,37 @@
 # Results
 
+## Live arms with fixed clips
+
+**Fixed speed and live π0.5 both retained the ring in 9/9 trials.** With both clips on the fixed schedule, live arm control changed minimum clearance by −0.057 to +0.506 µm. The median difference was +0.031 µm. These small differences on a single mesh and timestep do not establish a practical advantage.
+
+Each cell gives **fixed speed / live arms** minimum swept clearance in µm. Each video shows the three plate offsets from left to right in the table, starting at 0, 5 and 10 seconds.
+
+| Video | −25 µm | 0 µm | +25 µm |
+|---|---:|---:|---:|
+| [A1](https://github.com/xeroxandrew/o-ring/releases/download/station-live-arms/hook-a-2c4053c89ff4.mp4) | 33.154 / 33.186 | 30.718 / 31.093 | 5.984 / 6.361 |
+| [A2](https://github.com/xeroxandrew/o-ring/releases/download/station-live-arms/hook-a-ba96ac510ed6.mp4) | 33.202 / 33.708 | 56.504 / 56.490 | 47.079 / 47.038 |
+| [B1](https://github.com/xeroxandrew/o-ring/releases/download/station-live-arms/hook-b-5424294a70fe.mp4) | 33.110 / 33.605 | 31.207 / 31.212 | 6.473 / 6.416 |
+
+All 18 trials held the ring for 133.331 ms after the same scripted 1.50 mm lift. The smallest held rise was 1,492.97 µm and the largest slip was 5.41 µm. The test ends before peeling.
+
+### Did the arms respond to the offset?
+
+The cameras and joints fed four fresh predictions per live run. Compared with the corresponding zero offset, all 24 calls at shifted positions produced different predictions. The [controller](src/simulation/handoff_guards.h) projects each arm onto its initial approach axis. It can change speed along that axis but cannot move the approach sideways.
+
+- **Five of six shifts** left every bounded target and preview byte-identical to the nominal run for that start. This includes both directions on A1 and A2 and −25 µm on B1.
+- **B1 at +25 µm** changed the first policy-controlled picker step from 1.70 to 1.85 strides. Picker targets 2–10 changed. The receiver targets stayed the same. Clearance was 6.416 µm with live arms and 6.473 µm at fixed speed.
+- Across the nine live trials, all 162 projected speeds for targets 2–10 hit a limit. The controller applied the lower limit 122 times and the upper limit 40 times. Fixed speed uses 1.775 strides.
+
+The right clip change also affected feedback. Compared with [fixing only the left clip](#live-verification), all 27 later predictions changed. Only B1 at ±25 µm changed executed arm targets, at picker indices 9 and 10. This is why the [right clip replay](#receiver-clip) and the live comparison answer different questions.
+
+### Run checks
+
+Three parallel [workers](https://github.com/xeroxandrew/o-ring/commit/a98d29991010fd282dc42305dbcac1fd6c183ef8) used fixed kernels, 96 nodes and a 0.390625 µs step. A used the 49-update adapter and B the one-update adapter. These are repeated validation placements. All nine fixed trajectories, reset views and first predictions matched their references. Both clip channels matched through every preview and all lift targets matched. All 18 C++ replays agreed.
+
+The simulator waits for inference. Median call time was 192 ms. Even the fastest call took 184 ms, longer than four commands at 30 Hz (133 ms). These runs do not establish real-time operation.
+
+[Reproduce the comparison](docs/cloud.md#live-arms-with-fixed-clips) · [All three videos](https://github.com/xeroxandrew/o-ring/releases/tag/station-live-arms)
+
 ## Receiver clip
 
 **The fixed right clip left more clearance in all six pairs at −25 µm.** It recovered about 10 µm on A2 and B1, and 1.1 µm on A1. All 12 trials retained the ring through the 1.50 mm picker lift and a 133.331 ms hold. The smallest held rise was 1,493.17 µm and the largest slip was 5.41 µm.

@@ -56,6 +56,8 @@ With [the plate shifted under fixed arm starts](STATUS.md#matched-plate-offsets)
 
 At −25 µm the [fixed right clip](STATUS.md#receiver-clip) recovered about 10 µm of clearance on A2 and B1 and 1.1 µm on A1. The result held on both fixed and recorded arm commands. All 12 lifts retained the ring. [Watch B1](https://github.com/xeroxandrew/o-ring/releases/download/station-receiver-clip/hook-b-7321e98a8c14.mp4) · [All three starts](https://github.com/xeroxandrew/o-ring/releases/tag/station-receiver-clip)
 
+With [both clips fixed](STATUS.md#live-arms-with-fixed-clips), fixed speed and live π0.5 each retained the ring in all nine trials. Shifting the plate changed the bounded arm targets in only one of six shifted cases. [Watch B1 at all three offsets](https://github.com/xeroxandrew/o-ring/releases/download/station-live-arms/hook-b-5424294a70fe.mp4) · [All three starts](https://github.com/xeroxandrew/o-ring/releases/tag/station-live-arms)
+
 ## Run the station
 
 Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5. See the [contact and camera checks](docs/cloud.md#contact-and-camera-checks) to reproduce the refinement. For [repeatable first predictions](STATUS.md#first-prediction-across-workers), use [the same compiler setting](docs/cloud.md#first-prediction-across-workers) on both runs.

@@ -43,7 +43,8 @@ INFERENCE = ("pi05block", "pi05ring", "yamcheck", "pi05refined", "pi05repeat")
 POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE)
 TRAINING = ("lora", "approach")
 REPLANS = ("replan", "steer")
-PARALLEL = {"cross": 3, "retention": 6, "offset": 3, "isolate": 4, "adjust": 3, "receiver": 3}
+LIVE_OFFSETS = ("offset", "adjust", "livearms")
+PARALLEL = {"cross": 3, "retention": 6, "isolate": 4, "receiver": 3, **dict.fromkeys(LIVE_OFFSETS, 3)}
 REPLAN_JOBS = ("speed", *PARALLEL, *REPLANS)
 BOUNDED = ("bounded", *REPLAN_JOBS)
 DIAGNOSTICS = ("slides", "paths", "preview", "armhandoff", *BOUNDED)
@@ -58,7 +59,7 @@ COLLECTION = ("collect", "control", "outward", "readback", *PILOT)
 
 def worker_cores(experiment):
     # Six matched trials and six independent C++ replays run concurrently.
-    if experiment == "adjust":
+    if experiment in ("adjust", "livearms"):
         return 12
     if experiment in (*TRAINING, *PAIRED, "impact", "pi05refined", "pi05repeat", *COLLECTION):
         return 8
@@ -74,7 +75,7 @@ def worker_memory_gib(experiment):
 
 
 def worker_timeout(experiment):
-    if experiment == "adjust":
+    if experiment in ("adjust", "livearms"):
         return 57*60
     if experiment in ("outward", *BOUNDED, *HANDOFF_SWEEPS):
         return 3600
@@ -261,7 +262,7 @@ def make_job(volume_name: str, experiment: str):
             extra += ("cloud/replan.py", "cloud/replan_video.py", "cloud/retention_score.py")
         if experiment == "cross":
             extra += ("cloud/stride_check.py",)
-        if experiment in ("offset", "adjust", "isolate", "receiver"):
+        if experiment in (*LIVE_OFFSETS, "isolate", "receiver"):
             extra += ("cloud/offset.py", "cloud/offset_video.py")
         if experiment in ("isolate", "receiver"):
             extra += (f"cloud/{experiment}.py", f"cloud/{experiment}_video.py")
@@ -349,7 +350,7 @@ def make_job(volume_name: str, experiment: str):
                 raise ValueError
             if experiment == "bounded" and "grid" in replay:
                 raise ValueError
-            if experiment in ("offset", "adjust", "isolate", "receiver"):
+            if experiment in (*LIVE_OFFSETS, "isolate", "receiver"):
                 if experiment == "receiver":
                     from cloud.receiver import valid_grid, check_source
                 elif experiment == "isolate":
@@ -407,7 +408,7 @@ def make_job(volume_name: str, experiment: str):
                 if (replay["controller"] != "primed" or replay["parent"]["updates"] != 1
                         or replay["summary"]["updates"] != UPDATES):
                     raise ValueError
-                if experiment in ("offset", "adjust"):
+                if experiment in LIVE_OFFSETS:
                     check_source(plate, replay)
             if fixed_kernels and experiment not in ("pi05ring", "pi05refined", *PAIRED, *COLLECTION):
                 raise ValueError
@@ -614,7 +615,7 @@ def make_job(volume_name: str, experiment: str):
                         from cloud.receiver import evaluate, render_report
                     elif experiment == "isolate":
                         from cloud.isolate import evaluate, render_report
-                    elif experiment in ("offset", "adjust"):
+                    elif experiment in LIVE_OFFSETS:
                         from cloud.offset import evaluate, render_report
                     elif experiment in REPLAN_JOBS:
                         from cloud.replan import evaluate, render_report

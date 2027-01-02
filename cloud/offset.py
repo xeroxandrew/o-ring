@@ -15,6 +15,8 @@ REFERENCES = {("A", "valid1"): "hook-a-bedfd394b174", ("A", "valid2"): "hook-a-7
               ("B", "valid1"): "hook-b-863042e5e463"}
 BASELINES = {("A", "valid1"): "hook-a-9a50bb494012", ("A", "valid2"): "hook-a-f04413174440",
              ("B", "valid1"): "hook-b-7c8be324b883"}
+PICKER_RUNS = {("A", "valid1"): "hook-a-56d8f3baaca5", ("A", "valid2"): "hook-a-c53c04831ddf",
+               ("B", "valid1"): "hook-b-eb5003960f79"}
 OFFSETS = (-25, 0, 25)
 CHUNK = handoff.CHUNK_BYTES
 WIDTH = collection.JOINTS.size
@@ -28,9 +30,9 @@ def _reference(item):
     return adapt.digest([replan._control_digest(item), item["applied"], item["lift"]])
 
 
-def source(plate, grid, pins, lookup, volume, *, adjust=False):
+def source(plate, grid, pins, lookup, volume, *, adjust=False, livearms=False):
     """Forward only the nominal two-row opening, reset joints and verification hashes."""
-    if not valid_grid(plate, grid):
+    if not valid_grid(plate, grid) or adjust and livearms:
         raise ValueError("Unknown offset start")
     case, = [c for c, _ in validation.cases(plate)[::2] if c["mode"] == grid]
     key = REFERENCES[plate, grid]
@@ -63,17 +65,20 @@ def source(plate, grid, pins, lookup, volume, *, adjust=False):
                prefix=prefix, state=fixed["states"][0][5:19], recording=key, adapters=q["adapters"],
                controls=dict(fixed=_reference(fixed), live=_reference(live)),
                noise=[c["noise"] for c in original["calls"]], calls=adapt.digest(original["calls"]))
-    if adjust:
-        baseline = BASELINES[plate, grid]
+    if adjust or livearms:
+        baseline = (PICKER_RUNS if livearms else BASELINES)[plate, grid]
         doc = bounded.contact._report(baseline, lookup, volume)
-        src.update(experiment="adjust", baseline=baseline, checks=_checks(doc, plate, src))
+        src.update(experiment="livearms" if livearms else "adjust", baseline=baseline)
+        src["checks"] = _checks(doc, plate, src)
     return src
 
 
 def _checks(doc, plate, src):
     """Pin the fixed trajectories and the first call, before corrected feedback diverges."""
     p = doc["protocol"]
-    if (doc["experiment"] != "offset" or doc["plate"] != plate or not doc["replay_identical"]
+    picker = src["experiment"] == "livearms"
+    if (doc["experiment"] != ("adjust" if picker else "offset") or doc["plate"] != plate or not doc["replay_identical"]
+            or picker and (p["picker_schedule"] != "fixed" or p["baseline"] != BASELINES[plate, src["grid"]])
             or p["grid"] != src["grid"] or p["recording"] != src["recording"] or p["adapters"] != src["adapters"]
             or p["split"] != adapt.digest(src["pins"]) or p["compiler_flag"] != pi05.FIXED_KERNELS
             or p["opening_sha256"] != hashlib.sha256(src["prefix"]).hexdigest() or p["offsets_um"] != list(OFFSETS)
@@ -84,6 +89,8 @@ def _checks(doc, plate, src):
         fixed, live = [next(r for r in doc["results"] if r["offset_um"] == dx and r["variant"] == v)
                        for v in ("fixed", "live")]
         if (not fixed["lift"]["passed"] or fixed["reset_rgb"] != live["reset_rgb"]
+                or picker and not (fixed["matched_reference"] and live["matched_first"] and live["matched_reset"]
+                                   and live["lift"]["passed"] and len(live["calls"]) == 4)
                 or live["calls"][0]["noise"] != src["noise"][0] or any(
                     r["seed"] != src["seed"] or r["states"][0][5:19] != src["state"] for r in (fixed, live))):
             raise ValueError("Changed offset pair")
@@ -96,8 +103,9 @@ def check_source(plate, src):
     if not valid_grid(plate, mode):
         raise ValueError("Unknown offset start")
     case, = [c for c, _ in validation.cases(plate)[::2] if c["mode"] == mode]
-    if src["experiment"] == "adjust":
-        if (src["baseline"] != BASELINES[plate, mode] or len(src["checks"]) != len(OFFSETS)
+    if src["experiment"] in ("adjust", "livearms"):
+        baselines = PICKER_RUNS if src["experiment"] == "livearms" else BASELINES
+        if (src["baseline"] != baselines[plate, mode] or len(src["checks"]) != len(OFFSETS)
                 or any(set(c) != {"fixed", "first", "reset"} for c in src["checks"])):
             raise ValueError("Unverified offset baseline")
     elif src["experiment"] != "offset" or "checks" in src or "baseline" in src:
@@ -144,7 +152,8 @@ def _check_live(item, src, client, tape, times):
     for j, raw in enumerate(client.replies):
         chunk = tape[j*CHUNK:(j+1)*CHUNK]
         replan._audit("seat", j*4, raw, chunk, src["prefix"], previous,
-                      fixed_picker=src.get("experiment") == "adjust")
+                      fixed_picker=src.get("experiment") in ("adjust", "livearms"),
+                      fixed_receiver=src.get("experiment") == "livearms")
         previous = chunk
     item.update(calls=calls, raw=[r.hex() for r in client.replies], inference_ms=times,
                 camera_sha256=client.images, requests=n, replan_count=n-1)
@@ -192,11 +201,17 @@ def _compare(results, src):
             live["matched_reset"] = live["reset_rgb"] == check["reset"]
             # Include all previews, even if the clearance guard truncated the drive.
             n = live["requests"]*CHUNK
-            def picker_tape(case):
+            def clip_tape(case, joint):
                 tape = bytes.fromhex(case["applied"])[:n]
-                return [tape[k+24:k+28] for k in range(0, len(tape), WIDTH)]
-            if picker_tape(live) != picker_tape(fixed):
+                return [tape[k:k+4] for k in range(4*joint, len(tape), WIDTH)]
+            if clip_tape(live, 6) != clip_tape(fixed, 6):
                 raise ValueError("Picker schedule differs from the fixed control")
+            if src.get("experiment") == "livearms":
+                if clip_tape(live, 13) != clip_tape(fixed, 13):
+                    raise ValueError("Receiver schedule differs from the fixed control")
+                suffix = bytes.fromhex(live["applied"])[4*CHUNK:]
+                if not bytes.fromhex(fixed["applied"])[4*CHUNK:].startswith(suffix):
+                    raise ValueError("Changed scripted lift")
 
 
 def _write_tables(run, results):
@@ -214,8 +229,8 @@ def _write_tables(run, results):
 
 def evaluate(build, run, plate, source, execute, mark, *, remaining):
     check_source(plate, source)
-    adjust = source["experiment"] == "adjust"
-    controller = "picker" if adjust else "seat"
+    experiment = source["experiment"]
+    controller = {"offset": "seat", "adjust": "picker", "livearms": "arms"}[experiment]
     mode, label, seed = source["grid"], source["label"], source["seed"]
     fixture, scene, opening = build/"ring.xml", build/"station.xml", build/"opening.bin"
     mark("offset-fixture")
@@ -248,8 +263,10 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
         if not abs(measured-dx) < 1e-8:
             raise ValueError("Wrong fixture displacement")
         item.update(applied=tape.hex(), scene=meta, measured_um=measured, requests=0)
-        if adjust:
+        if experiment == "adjust":
             item["picker_schedule"] = "fixed"
+        if experiment == "livearms" and live:
+            item.update(picker_schedule="fixed", receiver_schedule="fixed")
         if live:
             _check_live(item, source, client, tape, times)
         if len(tape) > 4*CHUNK:
@@ -272,8 +289,10 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
                     openpi=pi05.OPENPI, prompt=policy.PROMPTS["ring"], recording=source["recording"],
                     opening_sha256=hashlib.sha256(source["prefix"]).hexdigest(), scripted_arm_targets=2,
                     fixed_strides=1.775, feedback_frames=[0, 4, 8, 12], lift_m=.0015, hold_frame=24)
-    if adjust:
+    if experiment in ("adjust", "livearms"):
         protocol.update(baseline=source["baseline"], picker_schedule="fixed")
+    if experiment == "livearms":
+        protocol.update(receiver_schedule="fixed")
     collection._dump(run/"summary.json", dict(
         plate=plate, tool="hook", experiment=source["experiment"], protocol=protocol, results=results,
         frames=sum(r["frames"] for r in results), video_frames=count, steps=sum(int(r["steps"]) for r in results),
