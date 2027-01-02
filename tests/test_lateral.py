@@ -39,6 +39,53 @@ class LateralTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             l.source("B", "valid2", {}, None, None)
 
+    def test_early_ramp_uses_archived_wrist_runs(self):
+        p = dict(controller="primed", grid="valid1", split=l.adapt.digest({}), picker_schedule="fixed",
+                 receiver_schedule="fixed", compiler_flag=l.pi05.FIXED_KERNELS, progressive=True, nodes=96, chunk=16,
+                 window=4, after_first=16, horizon=28, axis="x", offsets_um=list(l.SHIFTS), fixed_strides=1.775,
+                 lift_m=.0015, opening_sha256=l.hashlib.sha256(bytes(2*l.WIDTH)).hexdigest(), live=False,
+                 recording=l.REFERENCES["A","valid1"], model_input=False, full_shift_knot=4, limit_um=25,
+                 calibration_um=40, hold_frame=24)
+        results = []
+        for dx in l.SHIFTS:
+            c = dict(fixed_run(), plate="A", mode=p["grid"], requests=0, seed=1007, offset_um=dx, matched_reference=True,
+                     reset_rgb=str(dx), live=False, gap_m=1., terminal=dict(left_margin_m=1., right_margin_m=2.),
+                     replan_count=0)
+            results.extend((c, dict(c, variant="corrected", vision=l._estimate(dx,dx,dx,dx,1), correction_um=dx)))
+        doc = dict(plate="A", replay_identical=True, experiment="wrist", results=results, protocol=p)
+        with patch.object(l.replan.bounded.contact, "_report", return_value=doc):
+            def load():
+                return l.source("A", "valid1", {}, None, None, early=True)
+            s = load()
+            l.check_source("A", s)
+            self.assertEqual(s["recording"], l.WRIST["A","valid1"])
+            self.assertEqual(s["controls"], [l._timing_reference(r) for r in results[1::2]])
+            for item, change in ((p, dict(full_shift_knot=3)), (results[1], dict(gap_m=2.)),
+                                 (results[3], dict(correction_um=1)), (results[5], dict(variant="fixed"))):
+                with patch.dict(item, change), self.assertRaises(ValueError):
+                    load()
+            with patch.dict(s["estimates"][0], applied_um=0), self.assertRaises(ValueError):
+                l.check_source("A", s)
+
+    def test_only_timing_changes(self):
+        current = dict(fixed_run(), full_shift_knot=4, vision=l._estimate(-23,-23,-23,-23,1), correction_um=-23)
+        tape = bytearray.fromhex(current["applied"])
+        for k in (2, 3):
+            tape[k*l.WIDTH+4] = 1
+        state = [0]*61
+        state[23] = 1
+        early = dict(current, full_shift_knot=3, applied=tape.hex(), states=[state])
+        l._audit(current, early, early=True)
+        l._audit(current, dict(early, applied=tape[:l.replan.CHUNK].hex()), early=True)
+        for i in (0, l.WIDTH+4, 2*l.WIDTH+4, 3*l.WIDTH+24, 4*l.WIDTH+4, len(tape)-1):
+            bad = tape.copy()
+            bad[i] ^= 1
+            with self.assertRaises(ValueError):
+                l._audit(current, dict(early, applied=bad.hex()), early=True)
+        for change in (dict(vision={}), dict(correction_um=-22), dict(full_shift_knot=4), dict(states=[[1]*61])):
+            with self.assertRaises(ValueError):
+                l._audit(current, dict(early, **change), early=True)
+
     def test_correction_keeps_reset_and_both_clips(self):
         control = fixed_run()
         l._audit(control, dict(control))

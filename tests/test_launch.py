@@ -319,6 +319,20 @@ class LaunchTests(unittest.TestCase):
         with self.assertRaises(launch.Blocked):
             launch.check(cfg, [], 0, 0, "livearms")
 
+    def test_early_alignment_requires_its_own_cpu_allocation(self):
+        cfg = dict(self.cfg, phase="early", per_run_reserve=110000, allocation=440000,
+                   lifetime_limit=440000, verified_credit=440000, workspace_limit=440000)
+        self.assertEqual(launch.PHASE["early"], "early")
+        self.assertEqual(launch.PHASE["timing"], "extraction")
+        self.assertNotIn("early", launch.GPU)
+        self.assertEqual(launch.estimate(cfg), (28*1440, 28*3722+50))
+        self.assertEqual(launch.check(cfg, [], 0, 0, "early"), 110000)
+        for other in ("lateral", "wrist", "livearms", "timing"):
+            with self.assertRaises(launch.Blocked):
+                launch.check(dict(cfg, phase=launch.PHASE[other]), [], 0, 0, "early")
+            with self.assertRaises(launch.Blocked):
+                launch.check(cfg, [], 0, 0, other)
+
     @patch("cloud.launch.command", side_effect=AssertionError)
     def test_clearance_grids_require_matching_plates_and_fixed_kernels(self, command):
         self.assertEqual(launch.PHASE["receiver"], "receiver")
@@ -327,7 +341,7 @@ class LaunchTests(unittest.TestCase):
         starts_ab = [("A", "valid1"), ("A", "valid2"), ("B", "valid1")]
         cases = [("isolate", "B", [("B", g) for g in ("core16", "core32", "speed16", "speed32")]),
                  ("adjust", "AB", starts_ab), ("receiver", "AB", starts_ab), ("livearms", "AB", starts_ab),
-                 ("lateral", "AB", starts_ab), ("wrist", "AB", starts_ab)]
+                 ("lateral", "AB", starts_ab), ("wrist", "AB", starts_ab), ("early", "AB", starts_ab)]
         for name, plate, starts in cases:
             self.assertEqual(launch._batch_starts(name, plate, "all"), starts)
             for p, g in starts:
@@ -346,7 +360,8 @@ class LaunchTests(unittest.TestCase):
     def test_batches_preflight_all_reservations_and_keep_parallel_successes(self):
         for name, group in (("cross", "fixed"), ("retention", "core"), ("retention", "mix"),
                             ("retention", "all"), ("offset", "all"), ("adjust", "all"), ("isolate", "all"),
-                            ("receiver", "all"), ("livearms", "all"), ("lateral", "all"), ("wrist", "all")):
+                            ("receiver", "all"), ("livearms", "all"), ("lateral", "all"), ("wrist", "all"),
+                            ("early", "all")):
             with self.subTest(name=name, group=group):
                 self._check_batch(name, group)
 
@@ -381,7 +396,8 @@ class LaunchTests(unittest.TestCase):
     def test_cpu_workers_take_only_recorded_controls(self, execute):
         from cloud.worker import make_job
         for name, workers, plate, grid in (("isolate", 4, "B", "core32"), ("receiver", 3, "A", "valid2"),
-                                           ("lateral", 3, "A", "valid2"), ("wrist", 3, "A", "valid2")):
+                                           ("lateral", 3, "A", "valid2"), ("wrist", 3, "A", "valid2"),
+                                           ("early", 3, "A", "valid2")):
             with self.subTest(name=name):
                 execute.reset_mock()
                 self._check_recorded_worker(make_job, execute, name, workers, plate, grid)
@@ -393,7 +409,7 @@ class LaunchTests(unittest.TestCase):
             app, job = make_job("example", name)
         limits = app.function.call_args.kwargs
         self.assertNotIn("gpu", limits)
-        module = "lateral" if name == "wrist" else name
+        module = "lateral" if name in ("wrist", "early") else name
         cores = 12 if module == "lateral" else 8
         for key, value in dict(block_network=True, max_containers=workers, retries=0, cpu=(cores, cores),
                                memory=(16384, 16384), timeout=3600).items():
@@ -403,6 +419,8 @@ class LaunchTests(unittest.TestCase):
         sources = {call.args[1] for call in image.add_local_file.call_args_list}
         if module == "lateral":
             self.assertIn("/root/src/simulation/wrist.cpp", sources)
+            self.assertIn("/root/cloud/outward.py", sources)
+            self.assertIn("/root/cloud/control.py", sources)
         for mod in (module, module+"_video", "offset", "offset_video", "replan", "retention_score"):
             self.assertIn(f"/root/cloud/{mod}.py", sources)
         replay = dict(controller="primed", experiment=name, grid=grid, pins={})
@@ -435,8 +453,10 @@ class LaunchTests(unittest.TestCase):
                    dict(replay=dict(replay, parent={})), dict(deadline=0)]
         if "parent" in replay:
             invalid.extend([dict(replay=dict(replay, controller="hold")), dict(replay=dict(replay, summary={"updates": 1}))])
-        if replay["experiment"] in ("isolate", "receiver", "lateral", "wrist"):
+        if replay["experiment"] in ("isolate", "receiver", "lateral", "wrist", "early"):
             invalid.extend(dict(replay=dict(replay, **{k: "bad"})) for k in ("key", "prior_key", "summary", "controller"))
+        if replay["experiment"] == "early":
+            invalid.extend(dict(replay=dict(replay, experiment=e)) for e in ("lateral", "wrist"))
         with patch("time.time", return_value=now) as clock, patch(check, side_effect=ValueError) as review:
             for change in invalid:
                 self.assertEqual(job(*args, **dict(opts, **change))["failure"], "inputs")
@@ -455,7 +475,7 @@ class LaunchTests(unittest.TestCase):
 
     def _check_batch(self, name, group):
         offset = name in ("offset", "adjust", "livearms")
-        lateral = name in ("lateral", "wrist")
+        lateral = name in ("lateral", "wrist", "early")
         timeout = 3420 if name in ("adjust", "livearms") else 3600
         plate = "B" if name == "isolate" else "AB"
         starts = launch._batch_starts(name, plate, group)
@@ -483,7 +503,7 @@ class LaunchTests(unittest.TestCase):
 
         def source(plate, grid, pins, lookup, volume, **options):
             self.assertEqual(options, {"adjust": {"adjust": True}, "livearms": {"livearms": True},
-                                       "lateral": {"wrist": False}, "wrist": {"wrist": True}}.get(name, {}))
+                                       "wrist": {"wrist": True}, "early": {"early": True}}.get(name, {}))
             replay = dict(experiment=name, grid=grid, controller="primed", pins=pins)
             if offset:
                 from cloud.offset import REFERENCES, WIDTH
@@ -1278,7 +1298,7 @@ class LaunchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             video = dict(tag="station-blades", sha256="a"*64, size_bytes=321)
             for experiment in ("bend", "tolerance", "margin", *SHALLOW, *DUAL_ARM,
-                               "offset", "isolate", "adjust", "receiver", "livearms", "lateral", "wrist"):
+                               "offset", "isolate", "adjust", "receiver", "livearms", "lateral", "wrist", "early"):
                 with self.subTest(experiment=experiment):
                     key = artifacts.new_id()
                     path = Path(root) / key
