@@ -522,9 +522,7 @@ def _launch_batch(cfg, rows, experiment, starts, pins, commit, video_draft, draf
     else:
         from cloud import replan
         source = replan.retention_source if experiment == "retention" else replan.cross_source
-    options = {experiment: True} if experiment in ("adjust", "livearms") else {}
-    if experiment in LATERAL:
-        options = dict(wrist=experiment == "wrist")
+    options = {experiment: True} if experiment in ("adjust", "livearms", "wrist", "early", "ramp") else {}
     for plate, grid in starts:
         try:
             replay = dict(source(plate, grid, pins, lookup, volume, **options), **adapters)
@@ -889,9 +887,9 @@ def main():
     run.add_argument("--replay-from", metavar="ID", help="Source recording or comma-separated A,B handoff recordings")
     run.add_argument("--grid", help="Handoff, replan or speed grid. For AB, cross accepts fixed, repeat or measured. "
                                      "Retention accepts core, mix or all. Append a start number to core or mix "
-                                     "for a single worker. Offset, adjust, livearms, receiver, lateral and wrist take all for AB, "
-                                     "valid1 for A or B, or valid2 for A. Isolate takes B with all, core16, core32, "
-                                     "speed16 or speed32.")
+                                     "for a single worker. Offset, adjust, livearms, receiver, lateral, wrist, early and ramp "
+                                     "take all for AB, valid1 for A or B, or valid2 for A. Isolate takes B with "
+                                     "all, core16, core32, speed16 or speed32.")
     run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning.")
     run.add_argument("--reload", action="store_true", help="Recheck the private LoRA adapter without training.")
     run.add_argument("--primed", action="store_true", help="Run both policies with the demonstration tracker.")

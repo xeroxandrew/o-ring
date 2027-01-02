@@ -137,17 +137,21 @@ void append_lift(PreviewPlan& plan) {
   }
 }
 
-// Keep the entire first Hermite interval (targets 0, 0, 1, 2) unchanged.
-// Reach the requested correction by the first refresh and retain it on lift.
-double lateral_shift(double um,int k) {
-  return um*1e-6*oring::capture::ramp(k,2,4);
+// The short and lead schedules both arrive at target 2. Only lead shifts
+// target 1. Preview 2 also affects the first Hermite interval.
+double lateral_shift(const PreviewPlan& plan,int k) {
+  const int finish=plan.code=="lateral"?4:plan.code=="early"?3:2;
+  const int start=finish-(plan.code=="short"?1:2);
+  return plan.correction_um*1e-6*oring::capture::ramp(k,start,finish);
 }
 
 void plan_lateral(PreviewPlan& plan) {
   for(int frame=0;frame<PreviewPlan::handoff_frames;frame+=4) {
+    // Derive the entire approach from the original pair before translating
+    // any commands. Feeding a shifted target 1 back would change every stride.
     auto& chunk=plan.crossed.emplace_back(plan.fixed_targets(frame));
     for(int i=0;i<16;++i) {
-      const double dx=lateral_shift(plan.correction_um,frame+i);
+      const double dx=lateral_shift(plan,frame+i);
       for(int arm:{0,7}) translate_arm(chunk[i],arm,dx,0);
     }
   }
@@ -237,7 +241,7 @@ void check_lateral(const mjModel* m,const PreviewPlan& plan,const fs::path& out)
       const auto& nominal=base.crossed.at(frame/4)[i];
       const auto& chunk=plan.crossed.at(frame/4);
       const auto& q=chunk[i];
-      const double dx=lateral_shift(plan.correction_um,frame+i);
+      const double dx=lateral_shift(plan,frame+i);
       for(int j=arm;j<=arm+6;++j) {
         if((dx==0 || j==arm || j>=arm+4) && q[j]!=nominal[j])
           throw std::runtime_error("Lateral correction changed a fixed channel");
@@ -556,7 +560,7 @@ struct Result {
   int blend_start;
   std::string slides,extrema,paths,slide_stop;
   std::pair<std::string,std::string> contacts;
-  std::string impulse,guards,load,lift;
+  std::string impulse,guards,load,lift,lateral_margins;
   bool operator==(const Result&) const = default;
 };
 
@@ -651,31 +655,40 @@ void test_lateral() {
     catch(const std::runtime_error&) { return; }
     throw std::runtime_error("Accepted invalid lateral input");
   };
-  for(double bad:{-25.01,25.01,std::numeric_limits<double>::infinity(),
-                  std::numeric_limits<double>::quiet_NaN()})
-    reject("lateral",input(bad));
-  reject("lateral",row+row);
-  reject("lateral",input(0)+"x");
+  struct Schedule { std::string_view code; std::array<double,4> weights; };
+  constexpr Schedule schedules[]{
+    {"lateral",{0,0,0,.5}},{"early",{0,0,.5,1}},
+    {"short",{0,0,1,1}},{"lead",{0,.5,1,1}}
+  };
+  for(const auto& schedule:schedules) {
+    for(double bad:{-25.01,25.01,std::numeric_limits<double>::infinity(),
+                    std::numeric_limits<double>::quiet_NaN()})
+      reject(schedule.code,input(bad));
+    reject(schedule.code,row+row);
+    reject(schedule.code,input(0)+"x");
+  }
+  reject("unknown",input(0));
   reject("fixed",input(0));
   std::istringstream in(row+row);
   auto fixed=PreviewPlan::bounded("fixed",&in,"--offset");
   for(int frame=0;frame<16;frame+=4) fixed.crossed.push_back(fixed.fixed_targets(frame));
   append_lift(fixed);
-  for(double um:{-25.,0.,8.125,25.}) {
+  for(const auto& [code,weights]:schedules) for(double um:{-25.,0.,8.125,25.}) {
     std::istringstream stream(input(um));
-    auto plan=PreviewPlan::bounded("lateral",&stream,"--offset");
+    auto plan=PreviewPlan::bounded(code,&stream,"--offset");
     plan_lateral(plan);
-    if(!plan.offset_test() || plan.fixed_speed!=1.775 || plan.correction_um!=um || plan.crossed.size()!=7)
+    if(!plan.offset_test() || !plan.lateral() || plan.code!=code || plan.fixed_speed!=1.775 ||
+       plan.correction_um!=um || plan.crossed.size()!=7)
       throw std::runtime_error("Unexpected lateral plan");
     for(int c=0;c<7;++c) for(int i=0;i<16;++i) {
       const int k=4*c+i;
+      const double dx=um*1e-6*(k<4?weights[k]:1.);
       const auto& target=plan.crossed[c][i];
       const auto& base=fixed.crossed[c][i];
-      if((!um || k<=2) && std::memcmp(target.data(),base.data(),sizeof(State)))
+      if(dx==0 && std::memcmp(target.data(),base.data(),sizeof(State)))
         throw std::runtime_error("Lateral plan changed an unshifted target");
       if(i<12 && c && (c!=4 || i<3) && target!=plan.crossed[c-1][i+4])
         throw std::runtime_error("Changed lateral preview at refresh");
-      const double dx=um*1e-6*(k<=2?0:k==3?.5:1);
       for(int arm:{0,7}) {
         const double pitch=(arm?55:79)*std::numbers::pi/180;
         const auto expected=oring::Arms::solve(.06+(arm?dx:-dx),.06+(c>=4 && !arm?lift_height(k):0),pitch);
@@ -686,6 +699,35 @@ void test_lateral() {
       }
     }
   }
+  // Check the moving approach, including every preview and the lift.
+  auto moving=[&](std::string_view code) {
+    std::istringstream stream(input(25.));
+    auto plan=PreviewPlan::bounded(code,&stream,"--offset");
+    for(int arm:{0,7}) (*plan.start)[1][arm+1]+=.0001f;
+    plan_lateral(plan);
+    return plan;
+  };
+  auto compare=[](const PreviewPlan& from,const PreviewPlan& to,int first,int last) {
+    if(from.start!=to.start) throw std::runtime_error("Changed the stride input");
+    for(int c=0;c<7;++c) for(int i=0;i<16;++i) {
+      const auto& a=from.crossed[c][i];
+      const auto& b=to.crossed[c][i];
+      const int k=4*c+i;
+      const bool changed=std::memcmp(a.data(),b.data(),sizeof(State))!=0;
+      if(changed!=(first<=k && k<=last) || a[6]!=b[6] || a[13]!=b[13])
+        throw std::runtime_error("Early translation changed unrelated commands");
+    }
+  };
+  const auto current=moving("lateral"),early=moving("early");
+  const auto short_ramp=moving("short"),lead=moving("lead");
+  compare(current,early,2,3);
+  compare(early,short_ramp,2,2);
+  compare(short_ramp,lead,1,1);
+  std::vector<Chunk> sent(1);
+  refresh(sent,0,lead.crossed.front());
+  const auto first=segment(sent,0);
+  if(first.start!=short_ramp.crossed[0][0] || first.end!=lead.crossed[0][1] || first.next!=short_ramp.crossed[0][2])
+    throw std::runtime_error("Changed the first lead interval");
 }
 
 void test_lift_path() {
@@ -845,7 +887,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
     slides.emplace(m,d);
     slides->sample(d,0,0,drive,seal->pad_loads,true);
   }
-  std::ostringstream trace,row,views,path;
+  std::ostringstream trace,row,views,path,lateral_margins;
   if(paths.enabled) path_header(path);
   views<<std::setprecision(validation?17:12)<<calibration_header;
   trace<<std::setprecision(17);
@@ -933,7 +975,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
           initial_views.write(reinterpret_cast<const char*>(image.data()),image.size());
         initial_views.close();
         if(!initial_views) throw std::runtime_error("Missing offset reset observations");
-        if(isolation.code=="lateral") {
+        if(isolation.lateral()) {
           const int id=mj_name2id(m,mjOBJ_BODY,"plate");
           if(id<=0) throw std::runtime_error("Missing calibration plate");
           if(m->body_pos[3*id]==0) cam->wrist_calibration(d,frames);
@@ -1047,6 +1089,9 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
     mj_fwdPosition(m,d);
     seal->finish(d);
     if(margins) seal->write_margins(*margins);
+    // Read the guard history as executed. Enabling the outward test's
+    // separate reset measurement would change the reference comparison.
+    if(isolation.lateral()) seal->write_margins(lateral_margins);
     if((replay && seal->hits) || (validation && (seal->hits || !stop.empty()))) seal->deposited=false;
   }
   bool success=false;
@@ -1089,7 +1134,8 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
           (grid || isolation.enabled())?preview_stop(m,d,seal->stopped_slide):"",
           contacts?contacts->finish():std::pair<std::string,std::string>{},
           impulses?impulses->finish():"",guards?guards->finish():"",isolation.replan_test?loads.row(clock):"",
-          isolation.lifting()?seal->lift_row(step,stop=="prefix" && step==clock.boundary(horizon),dt):""};
+          isolation.lifting()?seal->lift_row(step,stop=="prefix" && step==clock.boundary(horizon),dt):"",
+          lateral_margins.str()};
 }
 
 void save(const fs::path& dir,const Result& sample) {
@@ -1129,6 +1175,10 @@ void save(const fs::path& dir,const Result& sample) {
   if(!sample.lift.empty()) {
     std::ofstream lift(dir/"lift.csv");
     if(!(lift<<sample.lift)) throw std::runtime_error("Lift retention output");
+  }
+  if(!sample.lateral_margins.empty()) {
+    std::ofstream margins(dir/"margin.csv");
+    if(!(margins<<sample.lateral_margins)) throw std::runtime_error("Lateral margin output");
   }
 }
 
@@ -1333,7 +1383,7 @@ int main(int argc,char** argv) try {
   // oring_policy scene output frames plate refined 4 seed --measured mode measured pairs.bin
   // oring_policy scene output frames plate refined 4 seed --cross mode base|arms|clips|both tapes.bin
   // oring_policy scene output frames plate refined 4 seed --retention mode lift prefix.bin
-  // oring_policy scene output frames plate refined 4 seed --offset mode fixed|seat|picker|arms|lateral pair.bin -25|0|25
+  // oring_policy scene output frames plate refined 4 seed --offset mode fixed|seat|picker|arms|lateral|early|short|lead pair.bin -25|0|25
   // oring_policy scene output frames B refined 4 2007 --isolate valid1 variant tapes.bin 16|32
   // oring_policy scene output frames plate refined 4 seed --receiver mode fixed|arms|clip|recorded pair.bin
   const auto counts=argc==12?std::optional<std::string_view>(argv[11]):std::nullopt;
@@ -1381,7 +1431,7 @@ int main(int argc,char** argv) try {
       if(!(std::abs(dx-plate_um)<1e-8) || !(measured_shift<<std::setprecision(17)<<dx))
         throw std::runtime_error("Incorrect compiled displacement");
     }
-    if(offset && isolation.code=="lateral") {
+    if(offset && isolation.lateral()) {
       plan_lateral(isolation);
       check_lateral(m,isolation,argv[2]);
       check_lift(m,isolation);

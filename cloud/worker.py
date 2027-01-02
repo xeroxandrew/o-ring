@@ -44,7 +44,7 @@ POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE
 TRAINING = ("lora", "approach")
 REPLANS = ("replan", "steer")
 LIVE_OFFSETS = ("offset", "adjust", "livearms")
-LATERAL = ("lateral", "wrist")
+LATERAL = ("lateral", "wrist", "early", "ramp")
 CPU_OFFSETS = ("isolate", "receiver", *LATERAL)
 PARALLEL = {"cross": 3, "retention": 6, "isolate": 4, "receiver": 3, **dict.fromkeys((*LIVE_OFFSETS, *LATERAL), 3)}
 REPLAN_JOBS = ("speed", *PARALLEL, *REPLANS)
@@ -269,6 +269,8 @@ def make_job(volume_name: str, experiment: str):
         if experiment in CPU_OFFSETS:
             module = "lateral" if experiment in LATERAL else experiment
             extra += (f"cloud/{module}.py", f"cloud/{module}_video.py")
+        if experiment in LATERAL:
+            extra += ("cloud/outward.py", "cloud/control.py")
     if collection:
         if experiment in ("collect", "readback", *PILOT):
             from cloud.episodes import configure

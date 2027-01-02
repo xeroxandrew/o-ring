@@ -687,6 +687,28 @@ The three A100 workers repeat the original pairs with live inference. The picker
 
 Check `matched_reference` on every fixed run and `matched_reset` and `matched_first` on every live run against the original offset recordings. The [checker](../cloud/offset.py) compares the left clip with the paired fixed tape, including previews. Later predictions may differ as the controller observes its own motion.
 
+### Wrist correction timing
+
+Use the three [wrist recordings](../STATUS.md#wrist-accuracy) and a new draft release. Each worker uses the same two opening targets to derive the nominal motion, then [translates](../src/simulation/policy.cpp) both mounts along X. The signed displacement comes from the archived reset views. Both comparisons recompute the estimate from new reset images and require an exact match.
+
+| Comparison | Approach | 0 ms | 33 ms | 67 ms | 100 ms | 133 ms onward |
+|---|---|---:|---:|---:|---:|---:|
+| `early` | Current | 0 | 0 | 0 | ½ | 1 |
+| `early` | Earlier | 0 | 0 | ½ | 1 | 1 |
+| `ramp` | Short | 0 | 0 | 1 | 1 | 1 |
+| `ramp` | Lead | 0 | ½ | 1 | 1 | 1 |
+
+Entries are fractions of the wrist command at 30 Hz. Time labels are rounded. These are position targets. The cubic interpolation uses two future targets, so a change at 67 ms can affect motion in the first interval. The lead approach alone changes the second target. All four keep the same reset, clip commands, forward speed and 1.50 mm lift.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run early --plate AB --grid all --tool hook --fixed-kernels --primed --video-draft $tag
+.\.venv\Scripts\python.exe -B -m cloud.launch run ramp --plate AB --grid all --tool hook --fixed-kernels --primed --video-draft $tag
+```
+
+Each command runs A1, A2 and B1 in parallel. Each worker compares both approaches at −25, 0 and +25 µm and replays every motion. The [checks](../cloud/lateral.py) compare current against the archived wrist runs, verify unchanged commands outside the scheduled targets and require every centered run to reproduce its original control.
+
+Compare the smallest swept clearance across all nine cases for each approach. Advance only candidates that retain all nine rings, pass all guards, and preserve or improve the minimum at **each** start. Report individual losses too. In each private `summary.json`, `arms[side].time_s` is the first solve at which the running clearance bound reached its final value. The closest shaft position and the largest bend can occur at different times. Use the shaft and bend columns in `trajectory.csv` to distinguish them. A stopped motion counts as a failure and its shortened trace cannot establish a clearance gain.
+
 ### Lateral alignment
 
 The design separates pose estimation from trajectory transfer, following [Vitiello, Dreczkowski and Johns](https://proceedings.mlr.press/v229/vitiello23a.html). Only one coordinate varies here. This lets us measure the effect of moving the path first, then the cost of estimating that displacement from pixels.
