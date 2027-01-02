@@ -689,6 +689,8 @@ Check `matched_reference` on every fixed run and `matched_reset` and `matched_fi
 
 ### Lateral alignment
 
+The design separates pose estimation from trajectory transfer, following [Vitiello, Dreczkowski and Johns](https://proceedings.mlr.press/v229/vitiello23a.html). Only one coordinate varies here. This lets us measure the effect of moving the path first, then the cost of estimating that displacement from pixels.
+
 Use a fresh GitHub draft and the three private [fixed-speed controls](#live-arms-with-fixed-clips). Both commands share the `lateral` phase. Each starts one CPU worker per start. Each worker pairs the uncorrected approach with a translated one at −25, 0 and +25 µm along X. Repeat an individual worker with plate A or B and grid `valid1`, or plate A and `valid2`.
 
 Run the known-offset comparison first.

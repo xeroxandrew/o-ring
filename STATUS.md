@@ -1,5 +1,51 @@
 # Results
 
+## Lateral alignment
+
+**The wrist cameras raised the worst clearance from 5.98 to 9.22 µm.** Giving the controller the exact plate shift raised it to 9.47 µm. Both methods improved the worst case at each of the three starts. All nine wrist-guided lifts, all nine known-offset lifts and both sets of uncorrected controls retained the ring for 133.331 ms.
+
+The [live arm comparison](#live-arms-with-fixed-clips) let the policy change speed along a fixed axis. Here the [C++ controller](src/simulation/policy.cpp) translates both tool paths along world X before seating. It holds speed at 1.775 strides and uses the same two clip schedules and 1.50 mm lift throughout. There are no model calls.
+
+### Clearance by offset
+
+All values are in µm. Clearance is the smaller of the two swept margins after the blade bend allowance. Changes are relative to the uncorrected path on the same fixture. The [decision rule](docs/cloud.md#lateral-alignment) required the worst margin at each start to improve with known offsets before running the wrist comparison.
+
+| Start | Plate X | Uncorrected | Known shift | Change | Wrist views | Change |
+|---|---:|---:|---:|---:|---:|---:|
+| A1 | −25 | 33.154 | 30.711 | -2.443 | 32.244 | -0.910 |
+| A1 | 0 | 30.718 | 30.718 | 0.000 | 30.718 | 0.000 |
+| A1 | +25 | 5.984 | 9.858 | +3.874 | 9.858 | +3.874 |
+| A2 | −25 | 33.202 | 37.550 | +4.349 | 37.411 | +4.209 |
+| A2 | 0 | 56.504 | 56.504 | 0.000 | 56.504 | 0.000 |
+| A2 | +25 | 47.079 | 53.406 | +6.327 | 53.394 | +6.315 |
+| B1 | −25 | 33.110 | 31.217 | -1.893 | 31.217 | -1.893 |
+| B1 | 0 | 31.207 | 31.207 | 0.000 | 31.207 | 0.000 |
+| B1 | +25 | 6.473 | 9.472 | +2.999 | 9.216 | +2.743 |
+
+At −25 µm on A1 and B1, correcting the path gave the right tool more room but brought the left tool closer. The left tool then set the minimum. Both margins stayed positive.
+
+### Wrist accuracy
+
+Each video compares the original path on the left with the correction on the right. Jump to 0, 5 and 10 seconds for −25, 0 and +25 µm. The last two columns give signed estimates before the ±25 µm command limit.
+
+| Start | Known offset | Images only | Estimate at −25 µm | Estimate at +25 µm |
+|---|---|---|---:|---:|
+| A1 | [Known shift](https://github.com/xeroxandrew/o-ring/releases/download/station-lateral-alignment/hook-a-a1bcbac9bbc7.mp4) | [Wrist estimate](https://github.com/xeroxandrew/o-ring/releases/download/station-lateral-alignment/hook-a-697f8ffc7642.mp4) | -23.46 | +26.61 |
+| A2 | [Known shift](https://github.com/xeroxandrew/o-ring/releases/download/station-lateral-alignment/hook-a-f2f9a2e23c21.mp4) | [Wrist estimate](https://github.com/xeroxandrew/o-ring/releases/download/station-lateral-alignment/hook-a-3b90a865d3dc.mp4) | -21.80 | +24.91 |
+| B1 | [Known shift](https://github.com/xeroxandrew/o-ring/releases/download/station-lateral-alignment/hook-b-2522e37571a0.mp4) | [Wrist estimate](https://github.com/xeroxandrew/o-ring/releases/download/station-lateral-alignment/hook-b-6868b6391a79.mp4) | -29.83 | +19.42 |
+
+The [estimator](src/simulation/wrist.cpp) used one image from each wrist at reset. A separate centered render supplied reference images at 0 and ±40 µm. All six nonzero shifts had the correct sign. Mean absolute error was 2.81 µm across those six, with a maximum of 5.58 µm on B1 at +25 µm. The controller limited two estimates and rejected none. All three centered trials produced zero and reproduced the uncorrected motion.
+
+### What limited the correction?
+
+On B1 at +25 µm, the left shaft bound reached its minimum between 71.9 and 72.1 ms with wrist guidance. At the end of that interval the mount had moved only 1.0 µm relative to the uncorrected path. It reached the requested 19.42 µm shift by 133.3 ms. Even with the exact shift, the limiting interval was 71.5–71.7 ms. Test an earlier correction before changing the estimator.
+
+Across all 36 runs, the largest forward kinematics error was 0.068 µm. At target 4 both measured mount displacements were within 0.064 µm of their requests. The minimum held rise was 1,493.09 µm and worst slip was 5.41 µm. All 36 C++ replays and all 18 fixed references matched.
+
+These are repeated validation starts using the same renderer, camera calibration and nominal reset pose. The test covers one mesh and timestep through lift and hold. It does not test camera drift, hardware tolerances, peeling or deposit.
+
+[Known-offset build](https://github.com/xeroxandrew/o-ring/commit/1415293bd43df818f8828cdb2a38f6a20fc15a46) · [Wrist build](https://github.com/xeroxandrew/o-ring/commit/6417fdb48011ebf453df7fc99ff4d2609399c41e) · [Reproduce](docs/cloud.md#lateral-alignment) · [All six videos](https://github.com/xeroxandrew/o-ring/releases/tag/station-lateral-alignment)
+
 ## Live arms with fixed clips
 
 **Fixed speed and live π0.5 both retained the ring in 9/9 trials.** With both clips on the fixed schedule, live arm control changed minimum clearance by −0.057 to +0.506 µm. The median difference was +0.031 µm. These small differences on a single mesh and timestep do not establish a practical advantage.
