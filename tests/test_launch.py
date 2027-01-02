@@ -426,8 +426,9 @@ class LaunchTests(unittest.TestCase):
         self._check_worker_inputs(job, execute, replay, "cloud.replan.check_retention", "cloud.replan.evaluate")
 
     def _check_worker_inputs(self, job, execute, replay, check, evaluate, plate="A"):
+        now = 1_800_000_000
         opts = dict(plate=plate, tool="hook", fixed_kernels=True, replay=replay, video_draft="station-"+replay["experiment"],
-                    deadline=datetime.now(UTC).timestamp()+3500)
+                    deadline=now+3500)
         args = ("art_"+"1"*32, "a"*40)
         invalid = [dict(plate="AB"), dict(plate="B" if plate == "A" else "A"), dict(tool="probe"), dict(fixed_kernels=False),
                    dict(replay=dict(replay, grid="all")), dict(replay=dict(replay, experiment="cross")),
@@ -436,7 +437,7 @@ class LaunchTests(unittest.TestCase):
             invalid.extend([dict(replay=dict(replay, controller="hold")), dict(replay=dict(replay, summary={"updates": 1}))])
         if replay["experiment"] in ("isolate", "receiver", "lateral", "wrist"):
             invalid.extend(dict(replay=dict(replay, **{k: "bad"})) for k in ("key", "prior_key", "summary", "controller"))
-        with patch(check, side_effect=ValueError) as review:
+        with patch("time.time", return_value=now) as clock, patch(check, side_effect=ValueError) as review:
             for change in invalid:
                 self.assertEqual(job(*args, **dict(opts, **change))["failure"], "inputs")
             review.assert_not_called()
@@ -447,7 +448,10 @@ class LaunchTests(unittest.TestCase):
             with patch(evaluate, side_effect=StopIteration) as run:
                 self.assertEqual(job(*args, **opts)["failure"], "simulation")
                 self.assertEqual(run.call_args.args[2:4], (plate, replay))
-                self.assertLessEqual(run.call_args.kwargs["remaining"](), 3500)
+                remaining = run.call_args.kwargs["remaining"]
+                self.assertEqual(remaining(), 3500)
+                clock.return_value += 1
+                self.assertEqual(remaining(), 3499)
 
     def _check_batch(self, name, group):
         offset = name in ("offset", "adjust", "livearms")
