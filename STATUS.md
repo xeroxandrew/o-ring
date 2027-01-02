@@ -1,5 +1,60 @@
 # Results
 
+## Picker clearance on B1
+
+**Fixing the left clip schedule cleared [#59](https://github.com/xeroxandrew/o-ring/issues/59).** On B1 at +25 µm, live π0.5 previously [stopped before lift](#where-b1-stopped). With the same arm speed limits and clearance guards, the picker kept 6.52 µm of clearance and held the ring for 133 ms. The corrected controller and fixed speed both retained the ring on all nine pairs.
+
+### Which command caused the stop?
+
+We replayed the two replies available before the stop, including every preview target. Each row changes the indicated commands on the same shifted fixture. A clearance in µm means the left tool cleared eight commands (266.669 ms). A time in ms marks the first guard. The right tool kept positive clearance throughout.
+
+| Change to the recorded commands | 0.390625 µs | 0.1953125 µs |
+|---|---:|---:|
+| None | Stop at 164.643 ms | Stop at 164.667 ms |
+| Both clips fixed | 9.276 µm | 9.282 µm |
+| Both arms at fixed speed | Stop at 163.884 ms | Stop at 163.906 ms |
+| Fixed speed and fixed clips | 9.269 µm | 9.276 µm |
+| First picker step at 1.70 | Stop at 163.746 ms | Stop at 163.768 ms |
+| First picker step at 1.775 | Stop at 164.577 ms | Stop at 164.600 ms |
+| Left clip fixed | 9.276 µm | 9.282 µm |
+| Right clip fixed | Stop at 164.643 ms | Stop at 164.667 ms |
+
+Changing the first picker speed did not clear the shaft. The stop followed the recorded left clip with either arm trajectory. Replacing only that clip cleared the approach on both grids. Halving the timestep changed the corrected margin by 0.006 µm and delayed the original stop by 23 µs. The original grid reproduced the recorded states and stop at solve 421487.
+
+The [C++ controller](src/simulation/preview.h) now uses the fixed opening schedule on the left in `picker` mode. The first three opening targets are 0, 95.04 and 270 µm. The recorded B1 targets were 13.48, 91.52 and 260 µm. The correction applies to every start without a plate or offset lookup. The test isolates the schedule as a whole. It does not single out one opening target.
+
+### Live verification
+
+The [original comparison](#matched-plate-offsets) remains available in `seat` mode. In the corrected runs, π0.5 still drove both bounded arms and the right clip during seating. Both controllers used the [same scripted lift](#how-we-checked-retention). Each cell gives the minimum swept clearance in µm for **fixed speed / corrected live**.
+
+| Start | −25 µm | 0 µm | +25 µm |
+|---|---:|---:|---:|
+| [A1](https://github.com/xeroxandrew/o-ring/releases/download/station-offset-clearance/hook-a-56d8f3baaca5.mp4) | 33.15 / 32.07 | 30.72 / 31.09 | 5.98 / 6.36 |
+| [A2](https://github.com/xeroxandrew/o-ring/releases/download/station-offset-clearance/hook-a-c53c04831ddf.mp4) | 33.20 / 23.62 | 56.50 / 48.37 | 47.08 / 47.04 |
+| [B1](https://github.com/xeroxandrew/o-ring/releases/download/station-offset-clearance/hook-b-eb5003960f79.mp4) | 33.11 / 23.51 | 31.21 / 31.21 | 6.47 / 6.52 |
+
+All nine fixed trajectories, reset views and first model calls matched their original references. On B1 at +25 µm, the first four commands and states also matched the left-only intervention. The next prediction changed after the model saw the new motion. All 18 trials held for 133.331 ms with uninterrupted four-pad load. Minimum held rise was 1,492.97 µm and worst slip was 5.41 µm.
+
+There is no consistent clearance gain over fixed speed. At −25 µm, the receiver limited the corrected margin on all three starts. On B1 it left 23.51 µm against 33.11 µm at fixed speed. Compare within each start. A uses the 49-update adapter and B the one-update adapter. These are repeated validation placements. Only the eight-command B1 checks ran at both timesteps.
+
+### Picker recordings
+
+| Start | Comparison | Recording |
+|---|---|---|
+| B1 | Arm and clip swaps | [hook-b-2a03a929f9ee](https://github.com/xeroxandrew/o-ring/releases/download/station-offset-clearance/hook-b-2a03a929f9ee.mp4) |
+| B1 | Arm and clip swaps, half step | [hook-b-597f493714fc](https://github.com/xeroxandrew/o-ring/releases/download/station-offset-clearance/hook-b-597f493714fc.mp4) |
+| B1 | First step and individual clips | [hook-b-8e2f5df52e97](https://github.com/xeroxandrew/o-ring/releases/download/station-offset-clearance/hook-b-8e2f5df52e97.mp4) |
+| B1 | First step and individual clips, half step | [hook-b-726ebe79d666](https://github.com/xeroxandrew/o-ring/releases/download/station-offset-clearance/hook-b-726ebe79d666.mp4) |
+| A1 | Live and fixed | [hook-a-56d8f3baaca5](https://github.com/xeroxandrew/o-ring/releases/download/station-offset-clearance/hook-a-56d8f3baaca5.mp4) |
+| A2 | Live and fixed | [hook-a-c53c04831ddf](https://github.com/xeroxandrew/o-ring/releases/download/station-offset-clearance/hook-a-c53c04831ddf.mp4) |
+| B1 | Live and fixed | [hook-b-eb5003960f79](https://github.com/xeroxandrew/o-ring/releases/download/station-offset-clearance/hook-b-eb5003960f79.mp4) |
+
+Four CPU workers ran the swaps at [`bfad1a3`](https://github.com/xeroxandrew/o-ring/commit/bfad1a307aa5eb35ca9847ebdeb0045d7fbd5952). Three A100 workers started together at [`b0a5759`](https://github.com/xeroxandrew/o-ring/commit/b0a5759f84373d1771e260eff974edb2ebb97a94). A1 and B1 finished. A2 reached its one-hour deadline before saving results. Its retry at [`a60d3ca`](https://github.com/xeroxandrew/o-ring/commit/a60d3ca5f9fe4fd710b6fbd34f4f772b2622bad2) used twelve CPU cores and a 57-minute deadline. The simulation and model code stayed identical.
+
+All seven completed builds passed 20 native tests each. All 34 independent C++ replays matched. The runs used fixed kernels, 96 aligned nodes, the progressive floor and 0.390625 µs steps except for the half-step checks.
+
+[All seven recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-offset-clearance) · [Run the checks](docs/cloud.md#picker-clearance-on-b1)
+
 ## Matched plate offsets
 
 **Fixed speed retained the ring in 9/9 trials. Live π0.5 retained it in 8/9.** Both passed at every nominal start. When the plate moved 25 µm toward the receiver on B1, the live approach stopped before lift. Fixed speed had more clearance in all six shifted pairs.
@@ -25,7 +80,7 @@ The [C++ fixture](src/physics/calibration.h) moved the plate and seated ring tog
 The [seating controller](src/simulation/handoff_guards.h) keeps the original insertion direction. It limits the model’s requested arm speed to 1.70–1.85 times the first arm displacement per command, then stops at a common depth. Fixed speed uses 1.775 and a preset clip schedule.
 
 - **A1 and A2.** All 72 shifted arm predictions for targets 2–10 changed. Each still hit the same speed limit as at zero offset. The arm targets and their previews stayed identical. The clip commands changed.
-- **B1.** At −25 µm, arm targets 8–10 changed. At +25 µm, the first model-controlled picker step switched from 1.70 to 1.85. The initial clip commands also changed. Isolate the two effects before attributing the stop to either one.
+- **B1.** At −25 µm, arm targets 8–10 changed. At +25 µm, the first model-controlled picker step switched from 1.70 to 1.85. The initial clip commands also changed. The [command swaps](#which-command-caused-the-stop) separate the two effects.
 
 These are three calibrated starts. A used the 49-update adapter and B the one-update adapter. Compare controllers within each start. The test covers seating and a scripted local lift. It cannot establish the value of learned lateral correction or feedback during lift.
 

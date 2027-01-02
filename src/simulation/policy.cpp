@@ -361,10 +361,10 @@ struct Clock {
   int ratio;
   int subdivisions=1;
 
-  // dt is the step after frame zero. Keep the initial 85,328 solves
-  // unchanged even when refining the remaining approach.
+  // The first frame uses at least 16 subdivisions. The B1 refinement
+  // doubles the integration rate for every frame, including frame zero.
   static Clock handoff(double dt,int factor) {
-    return {dt,16/factor,factor};
+    return {dt,factor>=16?1:16/factor,factor};
   }
   int boundary(int frame) const {
     const double base=dt*subdivisions;
@@ -378,6 +378,14 @@ struct Clock {
 
 void test_clock() {
   const Clock reference{6.25e-6,16};
+  const auto full=Clock::handoff(reference.dt/16,16),twice=Clock::handoff(reference.dt/32,32);
+  if(twice.ratio!=1 || twice.boundary(1)!=170656 ||
+     full.boundary(PreviewPlan::isolation_frames)!=682672 ||
+     twice.boundary(PreviewPlan::isolation_frames)!=1365344 || twice.time(842972)!=full.time(421486))
+    throw std::runtime_error("Incorrect B1 refinement clock");
+  for(int f=0;f<=PreviewPlan::isolation_frames;++f)
+    if(twice.time(twice.boundary(f))!=full.time(full.boundary(f)))
+      throw std::runtime_error("Shifted B1 observation");
   for (int factor:{1,2,4}) {
     const Clock fine{reference.dt/factor,16,factor};
     if (fine.boundary(1)!=85328*factor || fine.boundary(replay_frames)!=831995*factor)
@@ -513,10 +521,10 @@ void test_lift_path() {
   const std::string bytes(reinterpret_cast<const char*>(original.data()),sizeof original);
   std::istringstream in(bytes);
   auto plan=PreviewPlan::bounded("lift",&in,"--retention");
-  for(const auto code:{"fixed","seat"}) {
+  for(const auto code:{"fixed","seat","picker"}) {
     std::istringstream pair(bytes.substr(0,2*sizeof(State)));
     const auto offset=PreviewPlan::bounded(code,&pair,"--offset");
-    if(!offset.offset_test() || !offset.start || !offset.replan_test ||
+    if(offset.code!=code || !offset.offset_test() || !offset.start || !offset.replan_test ||
        (offset.fixed_speed>0)!=(std::string_view(code)=="fixed"))
       throw std::runtime_error("Changed alignment handoff");
   }
@@ -780,7 +788,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
       }
       // Sample every 250 us or faster. This is an intervention in the
       // guarded comparison only. Keep the original collision shapes.
-      if(step%40==0 || step==begin) {
+      if(step%(clock.subdivisions==32?80:40)==0 || step==begin) {
         const double distance=mj_geomDistance(m,d,left,right,2.,nullptr);
         if(!std::isfinite(distance)) throw std::runtime_error("Invalid housing distance");
         housing=std::min(housing,distance);
@@ -994,17 +1002,23 @@ int main(int argc,char** argv) try {
   const bool grid=guards || impulses || ((argc==10 || argc==11) && std::string_view(argv[4])=="--contact-grid");
   const bool replay=argc>=7 && argc<=9 && std::string_view(argv[4])=="--replay";
   const bool script=argc==13 && std::string_view(argv[8])=="--paths-script";
-  const bool isolate=(argc==11 || argc==12) && std::string_view(argv[8])=="--preview";
+  const bool mask=(argc==11 || argc==12) && std::string_view(argv[8])=="--preview";
   const bool offset=argc==13 && std::string_view(argv[8])=="--offset";
-  const auto variant=(argc==11 || argc==12 || offset)?std::string_view(argv[8]):std::string_view{};
+  const bool isolate=argc>8 && std::string_view(argv[8])=="--isolate";
+  const auto variant=(argc==11 || argc==12 || offset || isolate)?std::string_view(argv[8]):std::string_view{};
   const bool fixed=variant=="--fixed-speed",cross=variant=="--cross",measured=variant=="--measured";
   const bool retention=variant=="--retention";
-  const bool bounded=fixed || cross || measured || retention || offset || variant=="--bounded" || variant=="--replan" ||
-                     variant=="--replan-full" || variant=="--steer";
-  const int handoff=bounded?16:variant=="--handoff-fine"?4:variant=="--handoff"?1:0;
-  if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11 && !script && !isolate && !handoff && !grid)
+  const bool bounded=fixed || cross || measured || retention || offset || isolate ||
+                     variant=="--bounded" || variant=="--replan" || variant=="--replan-full" || variant=="--steer";
+  if(isolate && (argc!=13 || std::string_view(argv[4])!="B" || std::string_view(argv[7])!="2007" ||
+                 std::string_view(argv[9])!="valid1" || std::string_view(argv[5])!="refined" ||
+                 std::string_view(argv[6])!="4" ||
+                 (std::string_view(argv[12])!="16" && std::string_view(argv[12])!="32")))
+    throw std::runtime_error("Expected B1 and 16 or 32 subdivisions");
+  const int handoff=isolate?std::stoi(argv[12]):bounded?16:variant=="--handoff-fine"?4:variant=="--handoff"?1:0;
+  if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11 && !script && !mask && !handoff && !grid)
     throw std::runtime_error("Invalid policy arguments");
-  const std::string_view shift=offset?argv[12]:"0";
+  const std::string_view shift=offset?argv[12]:isolate?"25":"0";
   if(shift!="-25" && shift!="0" && shift!="25") throw std::runtime_error("Invalid plate offset");
   const int plate_um=shift=="0"?0:shift=="25"?25:-25;
   auto model=oring::variation::load(argv[1],replay?argv[6]:"",plate_um);
@@ -1013,7 +1027,8 @@ int main(int argc,char** argv) try {
   const bool dense=fixed?std::string_view(argv[10])=="dense":
                    variant=="--replan-full" && std::string_view(argv[10])=="seat" &&
                    m->nflex==1 && m->flex_vertnum[0]==144;
-  if((fixed || cross || measured || retention || offset) && (m->nflex!=1 || m->flex_vertnum[0]!=(dense?144:96)))
+  if((fixed || cross || measured || retention || offset || isolate) &&
+     (m->nflex!=1 || m->flex_vertnum[0]!=(dense?144:96)))
     throw std::runtime_error("Unexpected seating mesh");
   std::unique_ptr<mjData,decltype(&mj_deleteData)> d(mj_makeData(m),mj_deleteData);
   if(!d) throw std::runtime_error("Missing policy state");
@@ -1124,14 +1139,16 @@ int main(int argc,char** argv) try {
   // oring_policy scene output frames plate refined 4 seed --measured mode measured pairs.bin
   // oring_policy scene output frames plate refined 4 seed --cross mode base|arms|clips|both tapes.bin
   // oring_policy scene output frames plate refined 4 seed --retention mode lift prefix.bin
-  // oring_policy scene output frames plate refined 4 seed --offset mode fixed|seat pair.bin -25|0|25
+  // oring_policy scene output frames plate refined 4 seed --offset mode fixed|seat|picker pair.bin -25|0|25
+  // oring_policy scene output frames B refined 4 2007 --isolate valid1 variant tapes.bin 16|32
   const auto counts=argc==12?std::optional<std::string_view>(argv[11]):std::nullopt;
   PreviewPlan isolation;
   if(bounded) {
     if(seed==2008) throw std::runtime_error("Unexpected handoff start");
     std::ifstream input;
-    if(argc==12 || offset) input.open(argv[11],std::ios::binary);
-    isolation=PreviewPlan::bounded(argv[10],argc==12 || offset?&input:nullptr,variant);
+    if(argc>=12) input.open(argv[11],std::ios::binary);
+    isolation=isolate?PreviewPlan::isolate(argv[10],input,handoff):
+                      PreviewPlan::bounded(argv[10],argc>=12?&input:nullptr,variant);
     if(retention) {
       append_lift(isolation);
       check_lift(m,isolation);
@@ -1140,7 +1157,7 @@ int main(int argc,char** argv) try {
   } else if(handoff && argc==12 && std::string_view(argv[10])=="001") {
     std::ifstream input(argv[11],std::ios::binary);
     isolation=PreviewPlan::handoff(input);
-  } else if(isolate || handoff) isolation=PreviewPlan::parse(argv[10],counts,handoff);
+  } else if(mask || handoff) isolation=PreviewPlan::parse(argv[10],counts,handoff);
   const bool mixed=argc==11 && std::string_view(argv[8])=="--slides";
   const bool live=argc==11 && std::string_view(argv[8])=="--slides-live";
   const bool learned=argc==11 && std::string_view(argv[8])=="--paths-live";
@@ -1161,7 +1178,7 @@ int main(int argc,char** argv) try {
     if(isolation.cached()) tape.push_back(isolation.targets(std::cin));
     const oring::capture::Trial trial{plate,"deposit",placement,dense?144:96,oring::capture::report_step};
     oring::collection::scene(m,trial,argv[2],argv[7]);
-    if(offset) {
+    if(offset || isolate) {
       const int floor=mj_name2id(m,mjOBJ_GEOM,"groove_floor");
       if(floor<0) throw std::runtime_error("Missing groove floor");
       const double dx=m->body_pos[3*m->geom_bodyid[floor]]*1e6;
@@ -1213,7 +1230,7 @@ int main(int argc,char** argv) try {
   if(sample!=repeated) throw std::runtime_error("Policy replay mismatch");
   if(isolation.enabled()) {
     const auto chunks=std::size_t((isolation.frames+window-1)/window);
-    if(tape.empty() || tape.size()>chunks || (isolate && sample.blend_start!=replay_frames))
+    if(tape.empty() || tape.size()>chunks || (mask && sample.blend_start!=replay_frames))
       throw std::runtime_error("Unexpected preview horizon or blend");
     save_preview(argv[2],tape,sample);
   }

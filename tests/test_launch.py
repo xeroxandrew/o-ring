@@ -32,6 +32,51 @@ class LaunchTests(unittest.TestCase):
         with self.assertRaises(launch.Blocked):
             launch.check(self.cfg, [], Decimal("5000.01"), 0)
 
+    def test_mixed_settlement_retains_failures_and_charges_the_full_interval(self):
+        a = dict(event="reserve", phase="past", amount=9, artifact_id="a", workspace_metered=1)
+        b = dict(a, artifact_id="b", amount=5, workspace_metered=2)
+        c = dict(a, artifact_id="c", amount=4)
+        history = [a, dict(event="failed", artifact_id="a"), dict(event="complete", artifact_id="a"),
+                   dict(event="meter", workspace_metered=3, resource_sum=4),
+                   b, dict(event="complete", artifact_id="b"), c, dict(event="complete", artifact_id="c")]
+        settle = dict(event="settle", phase="past", completed=["b", "c"], failed=["a"],
+                      approved=True, release=5, workspace_metered=4)
+        # Keep all of a reserved, charging even its usage against b and c.
+        self.assertEqual(launch.outstanding(history+[settle], "new"), 13)
+        next_run = dict(a, phase="other", artifact_id="d", workspace_metered=5)
+        later = history+[next_run, dict(event="meter", workspace_metered=10)]
+        self.assertEqual(launch.outstanding(later+[dict(settle, workspace_metered=5)], "new"), 22)
+        more = dict(settle, previous_release=5, release=1)
+        self.assertEqual(launch.outstanding(history+[settle, more], "new"), 12)
+        legacy = {k: v for k, v in settle.items() if k != "failed"}
+        for rows in (history+[legacy], history+[dict(legacy, completed=["a", "b", "c"])],
+                     history+[dict(settle, failed=[])], history+[dict(settle, failed=["a", "b"])],
+                     history+[dict(settle, completed=["b"])], history+[dict(settle, completed=["c", "b"])],
+                     history+[dict(settle, release=7)], history+[dict(settle, workspace_metered=3)],
+                     history+[dict(settle, approved=False)], history[:-1]+[settle],
+                     history[:-1]+[dict(settle, completed=["b"], failed=["a", "c"])],
+                     history+[settle, more, more], history+[settle, dict(more, release=2)],
+                     history+[settle, dict(event="failed", artifact_id="b")], later+[settle]):
+            with self.subTest(rows=rows), self.assertRaises(launch.Blocked):
+                launch.outstanding(rows, "new")
+
+    def test_offset_correction_reserves_cpu_and_gpu_separately(self):
+        cfg = dict(self.cfg, phase="adjust", gpu_second=2, gpu_overhead=7, per_run_reserve=90000,
+                   gpu_reserve=280000, cpu_runs=5, gpu_runs=4, max_runs=9, allocation=1570000,
+                   lifetime_limit=2000000, verified_credit=2000000, workspace_limit=2000000)
+        self.assertEqual(launch.estimate(cfg, "isolate"), (24*1440, 24*3722+50))
+        self.assertEqual(launch.estimate(cfg), launch.estimate(cfg, "adjust"))
+        for name, n, reserve in (("isolate", 5, 90000), ("adjust", 4, 280000)):
+            self.assertEqual(launch.PHASE[name], "adjust")
+            row = dict(event="reserve", phase="adjust", experiment=name, amount=reserve)
+            self.assertEqual(launch.check(cfg, [row]*(n-1), 0, 0, name), reserve)
+            with self.assertRaisesRegex(launch.Blocked, "worker type"):
+                launch.check(cfg, [row]*n, 0, 0, name)
+            with self.assertRaises(launch.Blocked):
+                launch.check(dict(cfg, phase="offset"), [], 0, 0, name)
+        with self.assertRaises(launch.Blocked):
+            launch.check(cfg, [], 0, 0, "offset")
+
     def test_estimate_matches_parallel_worker(self):
         cfg = dict(self.cfg, phase="extraction", allocation=15000, workspace_limit=15000)
         for experiment in ("bend", "depth", "refine", "damping", "threshold"):
@@ -239,31 +284,74 @@ class LaunchTests(unittest.TestCase):
                 launch.check(cfg, [], 0, 0, other)
         command.assert_not_called()
 
+    @patch("cloud.launch.command", side_effect=AssertionError)
+    def test_clearance_grids_require_matching_plates_and_fixed_kernels(self, command):
+        cases = [("isolate", "B", [("B", g) for g in ("core16", "core32", "speed16", "speed32")]),
+                 ("adjust", "AB", [("A", "valid1"), ("A", "valid2"), ("B", "valid1")])]
+        for name, plate, starts in cases:
+            self.assertEqual(launch._batch_starts(name, plate, "all"), starts)
+            for p, g in starts:
+                self.assertEqual(launch._batch_starts(name, p, g), [(p, g)])
+            opts = dict(plate=plate, grid="all", tool="hook", primed=True, fixed_kernels=True,
+                        video_draft="station-clearance")
+            for change in (dict(plate="A"), dict(plate="C"), dict(grid=None), dict(grid="test1"),
+                           dict(plate="B", grid="valid2"), dict(plate="AB", grid="core16"), dict(reload=True),
+                           dict(fixed_kernels=False), dict(primed=False), dict(tool="probe"), dict(video_draft=None)):
+                with self.subTest(name=name, change=change), self.assertRaises(launch.Blocked):
+                    launch.launch(dict(phase="adjust"), name, **dict(opts, **change))
+        command.assert_not_called()
+
     def test_batches_preflight_all_reservations_and_keep_parallel_successes(self):
         for name, group in (("cross", "fixed"), ("retention", "core"), ("retention", "mix"),
-                            ("retention", "all"), ("offset", "all")):
+                            ("retention", "all"), ("offset", "all"), ("adjust", "all"), ("isolate", "all")):
             with self.subTest(name=name, group=group):
                 self._check_batch(name, group)
 
     @patch("subprocess.run")
     def test_offset_workers_validate_live_inputs_before_build(self, execute):
         from cloud.worker import make_job
+        for name in ("offset", "adjust"):
+            with self.subTest(name=name):
+                execute.reset_mock()
+                self._check_live_worker(make_job, execute, name)
+
+    def _check_live_worker(self, make_job, execute, name):
         execute.return_value.stdout = b"log"
         sdk = self.mock_modal()
         with patch.dict("sys.modules", {"modal": sdk}):
-            app, job = make_job("example", "offset")
+            app, job = make_job("example", name)
         limits = app.function.call_args.kwargs
-        for key, value in dict(block_network=True, max_containers=3, retries=0, cpu=(8, 8), gpu="A100-80GB",
-                               memory=(65536, 65536), timeout=3600, startup_timeout=120, scaledown_window=2).items():
+        cpu, timeout = (12, 3420) if name == "adjust" else (8, 3600)
+        for key, value in dict(block_network=True, max_containers=3, retries=0, cpu=(cpu, cpu), gpu="A100-80GB",
+                               memory=(65536, 65536), timeout=timeout, startup_timeout=120, scaledown_window=2).items():
             self.assertEqual(limits[key], value)
         image = sdk.Image.debian_slim.return_value
         sources = {call.args[1] for call in image.add_local_file.call_args_list}
         for mod in ("offset", "offset_video", "bounded", "replan", "paired", "pi05", "retention_score"):
             self.assertIn(f"/root/cloud/{mod}.py", sources)
         self.assertNotIn("/root/cloud/stride_check.py", sources)
-        replay = dict(controller="primed", experiment="offset", grid="valid2", parent={"updates": 1},
+        replay = dict(controller="primed", experiment=name, grid="valid2", parent={"updates": 1},
                       summary={"updates": 48}, pins={}, key="continued", prior_key="prior")
         self._check_worker_inputs(job, execute, replay, "cloud.offset.check_source", "cloud.offset.evaluate")
+
+    @patch("subprocess.run")
+    def test_isolation_workers_take_only_recorded_controls(self, execute):
+        from cloud.worker import make_job
+        execute.return_value.stdout = b"log"
+        sdk = self.mock_modal()
+        with patch.dict("sys.modules", {"modal": sdk}):
+            app, job = make_job("example", "isolate")
+        limits = app.function.call_args.kwargs
+        self.assertNotIn("gpu", limits)
+        for key, value in dict(block_network=True, max_containers=4, retries=0, cpu=(8, 8),
+                               memory=(16384, 16384), timeout=3600).items():
+            self.assertEqual(limits[key], value)
+        image = sdk.Image.debian_slim.return_value
+        sources = {call.args[1] for call in image.add_local_file.call_args_list}
+        for mod in ("isolate", "isolate_video", "offset", "offset_video", "replan", "retention_score"):
+            self.assertIn(f"/root/cloud/{mod}.py", sources)
+        replay = dict(controller="primed", experiment="isolate", grid="core32", pins={})
+        self._check_worker_inputs(job, execute, replay, "cloud.isolate.check_source", "cloud.isolate.evaluate", "B")
 
     @patch("subprocess.run")
     def test_retention_workers_verify_inputs_before_build(self, execute):
@@ -282,41 +370,47 @@ class LaunchTests(unittest.TestCase):
         replay = dict(controller="primed", experiment="retention", grid="mix2", pins={}, starts={}, recordings=[])
         self._check_worker_inputs(job, execute, replay, "cloud.replan.check_retention", "cloud.replan.evaluate")
 
-    def _check_worker_inputs(self, job, execute, replay, check, evaluate):
-        opts = dict(plate="A", tool="hook", fixed_kernels=True, replay=replay, video_draft="station-"+replay["experiment"],
+    def _check_worker_inputs(self, job, execute, replay, check, evaluate, plate="A"):
+        opts = dict(plate=plate, tool="hook", fixed_kernels=True, replay=replay, video_draft="station-"+replay["experiment"],
                     deadline=datetime.now(UTC).timestamp()+3500)
         args = ("art_"+"1"*32, "a"*40)
-        invalid = [dict(plate="AB"), dict(plate="B"), dict(tool="probe"), dict(fixed_kernels=False),
+        invalid = [dict(plate="AB"), dict(plate="B" if plate == "A" else "A"), dict(tool="probe"), dict(fixed_kernels=False),
                    dict(replay=dict(replay, grid="all")), dict(replay=dict(replay, experiment="cross")),
                    dict(replay=dict(replay, parent={})), dict(deadline=0)]
         if "parent" in replay:
             invalid.extend([dict(replay=dict(replay, controller="hold")), dict(replay=dict(replay, summary={"updates": 1}))])
+        if replay["experiment"] == "isolate":
+            invalid.extend(dict(replay=dict(replay, **{k: "bad"})) for k in ("key", "prior_key", "summary", "controller"))
         with patch(check, side_effect=ValueError) as review:
             for change in invalid:
                 self.assertEqual(job(*args, **dict(opts, **change))["failure"], "inputs")
             review.assert_not_called()
             self.assertEqual(job(*args, **opts)["failure"], "inputs")
-            review.assert_called_once_with("A", replay)
+            review.assert_called_once_with(plate, replay)
             execute.assert_not_called()
             review.side_effect = None
             with patch(evaluate, side_effect=StopIteration) as run:
                 self.assertEqual(job(*args, **opts)["failure"], "simulation")
-                self.assertEqual(run.call_args.args[2:4], ("A", replay))
+                self.assertEqual(run.call_args.args[2:4], (plate, replay))
                 self.assertLessEqual(run.call_args.kwargs["remaining"](), 3500)
 
     def _check_batch(self, name, group):
-        offset = name == "offset"
-        n = 6 if name == "retention" and group == "all" else 3
-        retry = "valid2" if offset else "mix2" if group == "all" else group+"2"
+        offset = name in ("offset", "adjust")
+        plate = "B" if name == "isolate" else "AB"
+        starts = launch._batch_starts(name, plate, group)
+        n = len(starts)
+        retry_plate, retry = starts[-2]
         reserve = 280000 if offset else 90000
         limit = reserve*(n+1)
-        cfg = dict(self.cfg, phase=name, per_run_reserve=90000, allocation=limit, max_runs=n+1,
+        cfg = dict(self.cfg, phase=launch.PHASE[name], per_run_reserve=90000, allocation=limit, max_runs=n+1,
                    lifetime_limit=limit, verified_credit=limit, workspace_limit=limit,
-                   gpu_reserve=280000, gpu_second=2, gpu_overhead=7)
-        opts = dict(plate="AB", grid=group, tool="hook", primed=True, fixed_kernels=True, video_draft="station-"+name)
+                   gpu_reserve=280000, gpu_second=2, gpu_overhead=7, cpu_runs=5, gpu_runs=4)
+        opts = dict(plate=plate, grid=group, tool="hook", primed=True, fixed_kernels=True, video_draft="station-"+name)
         gate = Barrier(n, timeout=5)
         caller = current_thread()
-        origin = "cloud.offset.source" if offset else f"cloud.replan.{name}_source"
+        module = "cloud.offset" if offset else "cloud.isolate"
+        origin = module+".source" if offset or name == "isolate" else f"cloud.replan.{name}_source"
+        review = patch(module+".check_source") if cfg["phase"] == "adjust" else contextlib.nullcontext()
         prior = dict(key="prior", summary={"updates": 1, "adapter": "one"}, pins={})
         continued = dict(key="continued", parent=prior["summary"], summary={"updates": 48, "adapter": "continued"},
                          pins={}, controller="primed")
@@ -324,7 +418,8 @@ class LaunchTests(unittest.TestCase):
         def ledger():
             return [json.loads(line) for line in launch.LEDGER.read_text().splitlines()][1:]
 
-        def source(plate, grid, pins, lookup, volume):
+        def source(plate, grid, pins, lookup, volume, **options):
+            self.assertEqual(options, {"adjust": True} if name == "adjust" else {})
             replay = dict(experiment=name, grid=grid, controller="primed", pins=pins)
             if offset:
                 from cloud.offset import REFERENCES, WIDTH
@@ -336,7 +431,7 @@ class LaunchTests(unittest.TestCase):
 
         def run(key, commit, plate, tool, tag, *, replay, fixed_kernels, deadline):
             self.assertTrue(fixed_kernels and (launch.PRIVATE/"launch.lock").exists())
-            self.assertEqual(deadline, 3723)
+            self.assertEqual(deadline, 3543 if name == "adjust" else 3723)
             if offset:
                 self.assertEqual(replay["prior_key"], prior["key"])
                 self.assertEqual({k: replay[k] for k in continued}, continued)
@@ -355,7 +450,7 @@ class LaunchTests(unittest.TestCase):
         with (tempfile.TemporaryDirectory() as folder, patch.object(launch, "PRIVATE", Path(folder)),
               patch.object(launch, "LEDGER", Path(folder)/"ledger"), patch.object(launch, "draft_id", return_value=42),
               patch.object(launch, "current_source", return_value="a"*40), patch.object(launch, "volume_name", return_value="example"),
-              patch("cloud.ten.validate") as validate, patch(origin, side_effect=source) as inputs,
+              patch("cloud.ten.validate") as validate, patch(origin, side_effect=source) as inputs, review,
               patch.object(launch, "_approach_source", return_value=(continued, None)) as adapters,
               patch.object(launch, "_validation_source", return_value=prior) as original,
               patch.object(launch, "usage", return_value=(0, 0, 0, 0)) as usage, patch.object(launch, "reconcile") as meter,
@@ -399,22 +494,22 @@ class LaunchTests(unittest.TestCase):
                 original.assert_not_called()
             make.assert_called_once_with("example", name)
             make.return_value[0].run.assert_called_once()
-            timer.assert_called_once_with(3600, make.return_value[0].stop)
+            timer.assert_called_once_with(3420 if name == "adjust" else 3600, make.return_value[0].stop)
             timer.return_value.start.assert_called_once_with()
             timer.return_value.cancel.assert_called_once_with()
             meter.assert_called_once()
             self.assertFalse((launch.PRIVATE/"launch.lock").exists())
-            self.assertEqual([c.args[:2] for c in inputs.call_args_list], launch._batch_starts(name, "AB", group))
+            self.assertEqual([c.args[:2] for c in inputs.call_args_list], starts)
             rows = ledger()
-            self.assertTrue(all(r["phase"] == r["experiment"] == name for r in rows[:n]))
-            self.assertEqual([(r["plate"], r["grid"]) for r in rows[:n]], launch._batch_starts(name, "AB", group))
+            self.assertTrue(all(r["phase"] == cfg["phase"] and r["experiment"] == name for r in rows[:n]))
+            self.assertEqual([(r["plate"], r["grid"]) for r in rows[:n]], starts)
             self.assertEqual({r["artifact_id"]: r["event"] for r in rows[n:]},
                              {r["artifact_id"]: "failed" if r["grid"] == retry else "complete" for r in rows[:n]})
-            self.assertEqual(launch.outstanding(rows, name), n*reserve)
+            self.assertEqual(launch.outstanding(rows, cfg["phase"]), n*reserve)
             gate = None
-            single = dict(opts, plate="A", grid=retry)
+            single = dict(opts, plate=retry_plate, grid=retry)
             launch.launch(cfg, name, **single)
-            self.assertEqual(launch.outstanding(ledger(), name), limit)
+            self.assertEqual(launch.outstanding(ledger(), cfg["phase"]), limit)
             with self.assertRaisesRegex(launch.Blocked, "run limit"):
                 launch.launch(cfg, name, **single)
 
@@ -1117,7 +1212,7 @@ class LaunchTests(unittest.TestCase):
     def test_station_trials_require_linked_recordings(self):
         with tempfile.TemporaryDirectory() as root:
             video = dict(tag="station-blades", sha256="a"*64, size_bytes=321)
-            for experiment in ("bend", "tolerance", "margin", *SHALLOW, *DUAL_ARM, "offset"):
+            for experiment in ("bend", "tolerance", "margin", *SHALLOW, *DUAL_ARM, "offset", "isolate", "adjust"):
                 with self.subTest(experiment=experiment):
                     key = artifacts.new_id()
                     path = Path(root) / key

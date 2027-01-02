@@ -35,6 +35,7 @@ PHASE = {"reference": "reference", "station": "station", "contact": "station", "
          "paired": "validation", "approach": "approach", "approachcheck": "approach",
          "handoffseed": "handoffcontact",
          **{name: "replan" if name in REPLANS else name for name in (*DIAGNOSTICS, *HANDOFF_SWEEPS)},
+         "isolate": "adjust",
          **dict.fromkeys(COLLECTION, "collection"),
          **dict.fromkeys(POLICY, "policy"),
          **dict.fromkeys(EXTRACTION, "extraction")}
@@ -91,11 +92,21 @@ def estimate(cfg, experiment=None):
     return rate * (timeout * 2 // 5), rate * (timeout + 120 + 2) + overhead
 
 
+def _interval_peak(rows, runs):
+    """Include all usage from the first launch through the next group's first reservation."""
+    first, last = rows.index(runs[0]), rows.index(runs[-1])
+    end = next((i+1 for i in range(last+1, len(rows)) if rows[i]["event"] == "reserve"), len(rows))
+    fields = ("workspace_metered", "conservative_gross", "resource_sum", "reading", "peak_workspace_meter", "prior_peak")
+    return max(amount(r.get(k, 0)) for r in rows[first:end]
+               if r["event"] in ("reserve", "meter", "review", "observation") for k in fields)
+
+
 def outstanding(rows, phase):
     """Only settle unused headroom from a completed, previously approved phase."""
     total = Decimal(0)
     groups, complete, failed, settled = {}, set(), set(), {}
-    for row in rows:
+    credited = set()
+    for index, row in enumerate(rows):
         event = row["event"]
         if event == "reserve":
             name = row.get("phase", "reference")
@@ -104,18 +115,24 @@ def outstanding(rows, phase):
             groups.setdefault(name, []).append(row)
             total += amount(row["amount"])
         elif event in ("complete", "failed") and "artifact_id" in row:
+            if event == "failed" and row["artifact_id"] in credited:
+                raise Blocked("Failure after reservation settlement.")
             (complete if event == "complete" else failed).add(row["artifact_id"])
         elif event == "settle":
             name = row["phase"]
             runs = groups.get(name, [])
             ids = [r["artifact_id"] for r in runs]
+            # A failed run keeps its entire reservation even if later recovered.
+            # Older approvals without a failed list may only settle clean phases.
+            retained = [key for key in ids if key in failed]
+            successes = [key for key in ids if key not in failed]
             release = amount(row["release"])
             # Later approvals must name the cumulative amount already released.
             # Replaying an old approval cannot release the same amount twice.
             previous, last_meter = settled.get(name, (Decimal(0), Decimal(0)))
             if (name == phase or amount(row.get("previous_release", 0)) != previous
-                    or not ids or ids != row["completed"]
-                    or len(set(ids)) != len(ids) or not set(ids) <= complete - failed
+                    or not successes or successes != row.get("completed") or retained != row.get("failed", [])
+                    or len(set(ids)) != len(ids) or not set(successes) <= complete
                     or row["approved"] is not True or not release):
                 raise Blocked("Invalid reservation settlement.")
             # Count even unrelated usage since the first reservation against
@@ -123,10 +140,13 @@ def outstanding(rows, phase):
             gross = amount(row["workspace_metered"])
             start = amount(runs[0]["workspace_metered"])
             cumulative = previous + release
+            available = sum(amount(r["amount"]) for r in runs if r["artifact_id"] not in failed)
             if (gross < last_meter or gross < max(amount(r["workspace_metered"]) for r in runs)
-                    or cumulative + gross - start > sum(amount(r["amount"]) for r in runs)):
+                    or retained and gross < _interval_peak(rows[:index], runs)
+                    or cumulative + gross - start > available):
                 raise Blocked("Settlement exceeds unused reservations.")
             total -= release
+            credited.update(successes)
             settled[name] = cumulative, gross
     return total
 
@@ -156,7 +176,7 @@ def check(cfg, rows, metered, billed, experiment=None):
         raise Blocked("Expected the approved training phase.")
     if (phase == "validation") != (experiment == "paired"):
         raise Blocked("Expected the approved evaluation phase.")
-    if phase in ("policy", "handoffcontact", "replan"):
+    if phase in ("policy", "handoffcontact", "replan", "adjust"):
         if phase == "policy" and experiment not in POLICY:
             raise Blocked("Expected a policy run.")
         same = sum((r["experiment"] in GPU) == gpu for r in runs)
@@ -202,10 +222,10 @@ def command(*args):
 
 
 @contextlib.contextmanager
-def _deadline(app):
+def _deadline(app, experiment="bounded"):
     # Infrastructure restarts get a new function timeout, even with retries=0.
     # One deadline covers the whole batch, including replacement containers.
-    seconds = worker_timeout("bounded")
+    seconds = worker_timeout(experiment)
     deadline = time.time() + seconds
     timer = threading.Timer(seconds, app.stop)
     timer.start()
@@ -452,7 +472,12 @@ def _publish(result, volume, key, commit, plate, tool, video_draft, draft):
 
 def _batch_starts(experiment, plate, grid):
     starts = [(plate, grid)]
-    if experiment == "offset":
+    if experiment == "isolate":
+        from cloud import isolate
+        if (plate, grid) == ("B", "all"):
+            starts = [("B", g) for g in ("core16", "core32", "speed16", "speed32")]
+        valid = all(isolate.valid_grid(p, g) for p, g in starts)
+    elif experiment in ("offset", "adjust"):
         from cloud import offset
         if (plate, grid) == ("AB", "all"):
             starts = [("A", "valid1"), ("A", "valid2"), ("B", "valid1")]
@@ -465,7 +490,7 @@ def _batch_starts(experiment, plate, grid):
             starts = [(p, group+i) for group in selected for p, i in (("A", "1"), ("A", "2"), ("B", "1"))]
         valid = all(replan.valid_grid(p, experiment, g) for p, g in starts)
     if not valid:
-        raise Blocked("Expected a comparison group for AB, or one matching plate and numbered start.")
+        raise Blocked("Expected a comparison group or a single grid matching this plate.")
     return starts
 
 
@@ -475,7 +500,9 @@ def _launch_batch(cfg, rows, experiment, starts, pins, commit, video_draft, draf
     volume = volume_name()
     inputs = {}
     adapters = {}
-    if experiment == "offset":
+    if experiment == "isolate":
+        from cloud.isolate import check_source, source
+    elif experiment in ("offset", "adjust"):
         from cloud.offset import check_source, source
         continued, _ = _approach_source(rows, "approachcheck")
         prior = _validation_source(rows)
@@ -487,15 +514,17 @@ def _launch_batch(cfg, rows, experiment, starts, pins, commit, video_draft, draf
     else:
         from cloud import replan
         source = replan.retention_source if experiment == "retention" else replan.cross_source
+    options = {"adjust": True} if experiment == "adjust" else {}
     for plate, grid in starts:
         try:
-            replay = dict(source(plate, grid, pins, lookup, volume), **adapters)
-            if experiment == "offset":
+            replay = dict(source(plate, grid, pins, lookup, volume, **options), **adapters)
+            if experiment in ("offset", "adjust", "isolate"):
                 check_source(plate, replay)
         except (IndexError, KeyError, OSError, StopIteration, TypeError, ValueError):
             raise Blocked("Unable to verify the seating recordings.") from None
         if (replay.get("controller") != "primed" or replay.get("experiment") != experiment
-                or replay.get("grid") != grid or replay.get("pins") != pins):
+                or replay.get("grid") != grid or replay.get("pins") != pins
+                or experiment == "isolate" and any(k in replay for k in ("key", "summary", "parent", "prior_key"))):
             raise Blocked("Changed seating comparison.")
         inputs[artifacts.new_id()] = plate, grid, replay
     if len(inputs) != len(starts):
@@ -508,7 +537,7 @@ def _launch_batch(cfg, rows, experiment, starts, pins, commit, video_draft, draf
     for key, (plate, grid, _) in inputs.items():
         reserve = check(cfg, rows + reservations, metered + pending, billed, experiment)
         pending += reserve
-        reservations.append(dict(event="reserve", phase=experiment, experiment=experiment, plate=plate,
+        reservations.append(dict(event="reserve", phase=PHASE[experiment], experiment=experiment, plate=plate,
                                  tool="hook", grid=grid, artifact_id=key, commit=commit, amount=str(reserve),
                                  workspace_metered=str(metered), workspace_billed=str(billed)))
     app, job = make_job(volume, experiment)
@@ -519,7 +548,7 @@ def _launch_batch(cfg, rows, experiment, starts, pins, commit, video_draft, draf
     remaining = set(inputs)
     failed = 0
     try:
-        with app.run(), _deadline(app) as deadline, ThreadPoolExecutor(max_workers=len(inputs)) as pool:
+        with app.run(), _deadline(app, experiment) as deadline, ThreadPoolExecutor(max_workers=len(inputs)) as pool:
             runs = {pool.submit(job.remote, key, commit, plate, "hook", video_draft,
                                 replay=replay, fixed_kernels=True, deadline=deadline): key
                     for key, (plate, _, replay) in inputs.items()}
@@ -850,7 +879,8 @@ def main():
     run.add_argument("--replay-from", metavar="ID", help="Source recording or comma-separated A,B handoff recordings")
     run.add_argument("--grid", help="Handoff, replan or speed grid. For AB, cross accepts fixed, repeat or measured. "
                                      "Retention accepts core, mix or all. Append a start number to core or mix "
-                                     "for a single worker. Offset takes all for AB, valid1 for A or B, or valid2 for A.")
+                                     "for a single worker. Offset and adjust take all for AB, valid1 for A or B, "
+                                     "or valid2 for A. Isolate takes B with all, core16, core32, speed16 or speed32.")
     run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning.")
     run.add_argument("--reload", action="store_true", help="Recheck the private LoRA adapter without training.")
     run.add_argument("--primed", action="store_true", help="Run both policies with the demonstration tracker.")

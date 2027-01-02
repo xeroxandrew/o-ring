@@ -351,7 +351,7 @@ class _Recorded:
         return np.frombuffer(bytes.fromhex(self.pin["saved"][j]), "<f4").reshape(16, 14)
 
 
-def _audit(variant, frame, raw, applied, initial, previous):
+def _audit(variant, frame, raw, applied, initial, previous, *, fixed_picker=False):
     """Check native selection, clips and projection geometry independently."""
     if variant in ("mesh", "repeat"):
         variant = "seat"
@@ -377,7 +377,8 @@ def _audit(variant, frame, raw, applied, initial, previous):
         for i, q in enumerate(actual):
             index = i*WIDTH+4*arm
             if variant in SEATING:
-                _check_seat(variant, previous, actual, predicted, i, arm, start, d)
+                picker_knot = frame+i if fixed_picker and arm == 0 else None
+                _check_seat(variant, previous, actual, predicted, i, arm, start, d, picker_knot)
             elif frame == 12 and arm == 7 and variant in CLIP[1:]:
                 opening = predicted[i][13]
                 if i < 2 and variant in ("edge", "joint"):
@@ -410,7 +411,7 @@ def _audit(variant, frame, raw, applied, initial, previous):
                 raise ValueError("Off-axis or unbounded arm target")
 
 
-def _check_seat(variant, previous, actual, predicted, index, arm, start, stride):
+def _check_seat(variant, previous, actual, predicted, index, arm, start, stride, picker_knot=None):
     """Check depth, free opening request and passive closure across a replan."""
     base = start[arm:arm+6]
     squared = sum(x*x for x in stride)
@@ -440,6 +441,10 @@ def _check_seat(variant, previous, actual, predicted, index, arm, start, stride)
         opening = max(opening, 260*u*u*(3-2*u)/380)
         if (index >= 2 or previous is not None) and seated(history(index-1)):
             opening = 0 if seated(history(index-2)) else history(index-1)[clip]/2
+    if picker_knot is not None:
+        # The nominal fixed tape opens to 270 µm, halves at 12 and closes at 13.
+        opening = (0 if picker_knot == 0 or picker_knot >= 13 else
+                   95.04 if picker_knot == 1 else 135 if picker_knot == 12 else 270)/380
     if struct.pack("<f", opening) != struct.pack("<f", q[clip]):
         raise ValueError("Incorrect seating aperture")
 
@@ -528,12 +533,12 @@ def _verify_mesh(results):
             raise ValueError("Mesh changed fixed-speed commands")
 
 
-def _read_rollout(out, tape, trace, windows, horizon, **case):
+def _read_rollout(out, tape, trace, windows, horizon, *, substeps=16, **case):
     result, = csv.reader((out/"result.csv").read_text().splitlines())
-    item = policy.check(result, windows, "refined", 4, after_first=16)
+    item = policy.check(result, windows, "refined", 4, after_first=substeps)
     states = [list(map(float, row)) for row in csv.reader((out/"states.csv").read_text().splitlines())]
     commands = handoff._commands(tape, len(trace), frames=max(horizon, handoff.FRAMES))
-    validation._check_trace(states, commands, item, trace, after_first=16)
+    validation._check_trace(states, commands, item, trace, after_first=substeps)
     loads = list(map(float, (out/"load.csv").read_text().split(",")))
     item.update(zip(LOADS, loads, strict=True))
     meta = json.loads((out/"scene.json").read_bytes())
@@ -541,10 +546,11 @@ def _read_rollout(out, tape, trace, windows, horizon, **case):
                 horizon=horizon, states=states, frames=len(states), frame_starts_s=[s[1] for s in states],
                 replan_count=0, guard_pair=(out/"pair.txt").read_text(), slide_stop=(out/"slide_stop.txt").read_text(),
                 mujoco_version=meta["mujoco_version"])
-    if (len(states) > horizon or item["success"] or item["deposited"] or item["dt_s"] != 6.25e-6/16
+    if (len(states) > horizon or item["success"] or item["deposited"] or item["dt_s"] != 6.25e-6/substeps
+            or substeps not in ((16, 32) if horizon == 8 else (16,))
             or item["outcome"] in ("invalid_warning", "invalid_solver")
             or item["outcome"] == "prefix" and (len(states) != horizon or
-                item["steps"] != {12: 1024000, 16: 1365328, 28: 2389328}[horizon])
+                item["steps"] != substeps*round(horizon/(30*6.25e-6)))
             or (item["slide_stop"] != "none") != (item["outcome"] == "slide_limit")
             or not 0 <= loads[3] <= loads[1] <= loads[0] <= item["elapsed_s"]+1e-9
             or not loads[3] <= loads[2] <= loads[0] or bool(loads[0]) != bool(item["engaged"])):

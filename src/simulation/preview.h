@@ -3,6 +3,7 @@
 #include "slides.h"
 #include <algorithm>
 #include <charconv>
+#include <cstring>
 #include <limits>
 #include <optional>
 #include <vector>
@@ -57,6 +58,7 @@ struct PreviewPlan {
   static constexpr int handoff_frames=16;
   static constexpr int replan_frames=12;
   static constexpr int lift_frames=28;
+  static constexpr int isolation_frames=8;
   bool enabled() const { return frames!=0; }
   bool lifting() const { return frames==lift_frames; }
   bool offset_test() const { return lifting() && crossed.empty(); }
@@ -105,12 +107,60 @@ struct PreviewPlan {
     return result;
   }
 
+  // At +25 um on B1 only two replies arrived before the guard. Keep
+  // each chunk's own previews, including the new clip targets at frame 4.
+  static PreviewPlan isolate(std::string_view code,std::istream& in,int factor) {
+    const bool speed=code=="slow" || code=="middle";
+    if ((factor!=16 && factor!=32) ||
+        (!speed && code!="fixed" && code!="live" && code!="arms" && code!="clips" &&
+         code!="left" && code!="right"))
+      throw std::runtime_error("Unknown B1 intervention");
+    const std::array<Chunk,2> fixed{read_chunk(in),read_chunk(in)};
+    const std::array<Chunk,2> live{read_chunk(in),read_chunk(in)};
+    require_end(in);
+    for(int i:{0,1}) for(int j=0;j<14;++j) if(j%7!=6) {
+      if(fixed[0][i][j]!=live[0][i][j] || fixed[0][4+i][j]!=fixed[1][i][j] ||
+         live[0][4+i][j]!=live[1][i][j])
+        throw std::runtime_error("Changed B1 opening or carried arm target");
+    }
+    // The guard pose is at the beginning of solve 421487, not its end.
+    const int matched=1+(421487-1)*(factor/16);
+    PreviewPlan result{code,{matched},isolation_frames,{},true};
+    const bool arms=code!="fixed" && code!="clips";
+    const bool left=code=="live" || code=="clips" || code=="right" || speed;
+    const bool right=code=="live" || code=="clips" || code=="left" || speed;
+    for(int c:{0,1}) {
+      auto& target=result.crossed.emplace_back();
+      for(int i=0;i<16;++i) for(int j=0;j<14;++j)
+        target[i][j]=(j==6?left:j==13?right:arms)?live[c][i][j]:fixed[c][i][j];
+    }
+    if(speed) {
+      // Carry the change to the first picker step forward. Replacing just
+      // knot 2 would apply the opposite speed change to the next interval.
+      // Even at 1.85 the seat is not reached until knot 11 (1+9*1.85<17.73).
+      const auto& first=live[0];
+      if(!(std::abs(seat_progress(first[2],first,0)-2.85)<.001))
+        throw std::runtime_error("Expected the fast B1 picker step");
+      const double rate=code=="slow"?1.70:1.775;
+      for(int j=0;j<6;++j) {
+        const double start=first[0][j],stride=first[1][j]-start;
+        const float next=static_cast<float>(start+(1+rate)*stride);
+        const double shift=double(next)-first[2][j];
+        for(int c:{0,1}) for(int k=std::max(2,4*c);k<=10;++k)
+          result.crossed[c][k-4*c][j]=static_cast<float>(live[c][k-4*c][j]+shift);
+      }
+    }
+    return result;
+  }
+
   // The live controller gets just two rows of the verified handoff.
   // The separate script client supplies all of its own requests.
   static PreviewPlan bounded(std::string_view code,std::istream* in,std::string_view mode="--bounded") {
     if(mode=="--offset") {
-      if(!in || (code!="seat" && code!="fixed")) throw std::runtime_error("Invalid alignment controller");
-      auto result=bounded(code,in,code=="seat"?"--steer":"--fixed-speed");
+      if(!in || (code!="seat" && code!="fixed" && code!="picker"))
+        throw std::runtime_error("Invalid alignment controller");
+      auto result=bounded(code=="picker"?"seat":code,in,code=="fixed"?"--fixed-speed":"--steer");
+      result.code=code;
       result.frames=lift_frames;
       return result;
     }
@@ -228,14 +278,20 @@ struct PreviewPlan {
       }
       // The preceding segment ended at knot 4 with a tangent set by
       // knots 3, 4 and 5. Keep that endpoint and its forward neighbour.
-      // Both clips take the new prediction immediately.
+      // Neither clip uses this two-knot carry.
       for(int i=0;i<2;++i) for(int arm:{0,7}) {
         const auto& q=frame?(*previous)[4+i]:(*start)[i];
         std::copy_n(q.begin()+arm,6,prediction[i].begin()+arm);
       }
       constexpr float opening=280.f/380.f;
-      if(code=="reach" || code=="seat") {
-        seat_arms(prediction,*start,frame,previous,code=="seat");
+      if(code=="reach" || code=="seat" || code=="picker") {
+        seat_arms(prediction,*start,frame,previous,code!="reach");
+        if(code=="picker") {
+          // Only the picker opening follows the absolute fixed-speed clock.
+          // Its schedule is independent of the initial arm pose and stride.
+          const auto fixed=fixed_targets(frame,{}, {},1.775);
+          for(int i=0;i<16;++i) prediction[i][6]=fixed[i][6];
+        }
         if(code=="reach") for(auto& q:prediction)
           for(int j:{6,13}) q[j]=std::min(q[j],opening);
       } else if(code=="axis" || code=="tube" || code=="edge" || code=="cap" || code=="joint") {
@@ -453,6 +509,38 @@ inline void test_fixed_speed() {
   }
 }
 
+inline void test_picker_clip() {
+  Chunk prefix{};
+  prefix[1][0]=1;
+  prefix[1][7]=-2;
+  auto plan=[&](std::string_view code) {
+    std::istringstream in(std::string(reinterpret_cast<const char*>(&prefix),2*sizeof(State)));
+    return PreviewPlan::bounded(code,&in,"--offset");
+  };
+  const auto seat=plan("seat"),picker=plan("picker"),fixed=plan("fixed");
+  Chunk last_seat{},last_picker{};
+  for(int frame:{0,4,8,12}) {
+    Chunk expected{};
+    for(auto& q:expected) {
+      q[0]=frame?-100.f:100.f;
+      q[7]=100.f;
+      q[6]=.99f;
+      q[13]=.1f;
+    }
+    auto actual=expected;
+    seat.apply(frame,expected,frame?&last_seat:nullptr);
+    picker.apply(frame,actual,frame?&last_picker:nullptr);
+    last_seat=expected;
+    last_picker=actual;
+    const auto baseline=fixed.fixed_targets(frame);
+    for(int j:{0,6,7,13}) if(!frame && expected[2][j]==baseline[2][j])
+      throw std::runtime_error("Indistinguishable picker test inputs");
+    for(int i=0;i<16;++i) expected[i][6]=baseline[i][6];
+    if(std::memcmp(&actual,&expected,sizeof actual))
+      throw std::runtime_error("Picker control changed a live channel or missed a clip preview");
+  }
+}
+
 inline void test_crossed_tapes() {
   std::string bytes;
   for(int k=0;k<8;++k) {
@@ -492,11 +580,72 @@ inline void test_crossed_tapes() {
   }
 }
 
+inline void test_isolation() {
+  Stride stride{};
+  stride[0]=1;
+  stride[1]=-.5;
+  stride[7]=-2;
+  std::array<Chunk,4> source{};
+  for(int c:{0,1}) {
+    source[c]=PreviewPlan::fixed_targets(4*c,{},stride,1.775);
+    auto& live=source[2+c];
+    live=PreviewPlan::fixed_targets(4*c,{},stride,1.85);
+    for(int i=0;i<16;++i) {
+      live[i][6]=.25f+c*.125f;
+      live[i][13]=.50f-c*.125f;
+      // The second reply retains the two carried knots but changes the
+      // rest of its trajectory. Never copy the first reply over it.
+      if(c && i>=2 && i<=6) live[i][0]-=.075f;
+    }
+  }
+  auto bytes=[&] { return std::string(reinterpret_cast<const char*>(source.data()),sizeof source); };
+  struct Case { const char* code; bool arms,left,right; double rate=0; };
+  constexpr Case cases[]={{"fixed",false,false,false},{"live",true,true,true},
+      {"arms",true,false,false},{"clips",false,true,true},
+      {"left",true,false,true},{"right",true,true,false},
+      {"slow",true,true,true,1.70},{"middle",true,true,true,1.775}};
+  for(const auto& test:cases) for(int factor:{16,32}) {
+    std::istringstream in(bytes());
+    const auto plan=PreviewPlan::isolate(test.code,in,factor);
+    if(plan.frames!=8 || !plan.replan_test || plan.offset_test() || plan.crossed.size()!=2 ||
+       !plan.record(factor==16?421487:842973))
+      throw std::runtime_error("Wrong B1 horizon or matched solve");
+    for(int c:{0,1}) for(int i=0;i<16;++i) for(int j=0;j<14;++j) {
+      const bool live=j==6?test.left:j==13?test.right:test.arms;
+      const int k=4*c+i;
+      const double expected=source[c+(live?2:0)][i][j],actual=plan.crossed[c][i][j];
+      if(test.rate && j<6 && k>=2 && k<=10) {
+        if(std::abs(actual-expected-(test.rate-1.85)*stride[j])>2e-6)
+          throw std::runtime_error("Changed later B1 speeds");
+      } else if(actual!=expected) throw std::runtime_error("Changed an unrelated B1 channel");
+    }
+    for(int i:{0,1}) for(int j=0;j<6;++j)
+      if(plan.crossed[0][4+i][j]!=plan.crossed[1][i][j])
+        throw std::runtime_error("Lost B1 preview");
+  }
+  auto reject=[](std::string_view code,const std::string& raw,int factor=16) {
+    std::istringstream in(raw);
+    try { PreviewPlan::isolate(code,in,factor); }
+    catch(const std::runtime_error&) { return; }
+    throw std::runtime_error("Accepted malformed B1 intervention");
+  };
+  reject("seat",bytes());
+  reject("live",bytes(),8);
+  reject("arms",bytes().substr(1));
+  reject("clips",bytes()+"x");
+  source[2][2][0]=2.70f;
+  reject("slow",bytes());
+  source[3][1][7]+=1;
+  reject("fixed",bytes());
+}
+
 inline void test_preview() {
   test_bounded_handoff();
   test_replans();
   test_fixed_speed();
+  test_picker_clip();
   test_crossed_tapes();
+  test_isolation();
   Chunk script{},learned{};
   for(int k=0;k<16;++k) for(int j=0;j<14;++j) {
     script[k][j]=1+14*k+j;
@@ -524,6 +673,8 @@ inline void test_preview() {
     throw std::runtime_error("Accepted malformed preview");
   };
   const auto rows=bytes.substr(0,2*sizeof(State));
+  reject([&] { std::istringstream in(rows); PreviewPlan::bounded("right",&in,"--offset"); });
+  reject([&] { std::istringstream in(rows); PreviewPlan::bounded("picker",&in,"--steer"); });
   const std::string pairs(10*sizeof(State),'\0');
   reject([] { PreviewPlan::bounded("measured",nullptr,"--measured"); });
   reject([&] { std::istringstream in(pairs); PreviewPlan::bounded("fixed",&in,"--measured"); });

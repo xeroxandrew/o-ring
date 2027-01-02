@@ -36,7 +36,7 @@ struct PathPlan {
   // step is the zero-based solve index. The first sample therefore has
   // time zero and completed count one. Keep both sides of each frame edge.
   bool record(int frame,int step,int begin,int end,bool stopped,int subdivisions=1) const {
-    const int period=frame==0?32*16:(frame<4?32:160)*subdivisions;
+    const int period=frame==0?32*std::max(16,subdivisions):(frame<4?32:160)*subdivisions;
     return stopped || (step-begin)%period==0 || step+1==end ||
            step+1==stops[0] || step+1==stops[1];
   }
@@ -74,6 +74,8 @@ inline void test_paths() {
      !p.record(4,42,0,5333,true) || !PathPlan::script("1","1","1").ends_in(0,1))
     throw std::runtime_error("Incorrect tool path sample grid");
   const PathPlan fine{true};
+  if(fine.record(0,512,0,170656,false,32) || !fine.record(0,1024,0,170656,false,32))
+    throw std::runtime_error("Changed refined frame-zero path cadence");
   if(!fine.record(0,512,0,85328,false,4) || fine.record(1,85360,85328,106664,false,4) ||
      !fine.record(1,85456,85328,106664,false,4) || !fine.record(1,106663,85328,106664,false,4) ||
      fine.record(4,160,0,21332,false,4) || !fine.record(4,640,0,21332,false,4) ||

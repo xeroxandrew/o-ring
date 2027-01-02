@@ -40,6 +40,10 @@ class OffsetVideoTests(unittest.TestCase):
             self.assertAlmostEqual(last.args[-1], .93333125)
         self.assertEqual(video.compose(MagicMock(), "B", [
             dict(c, plate="B", seed=2007) for c in rows[:2]]), 240)
+        corrected = [dict(c, picker_schedule="fixed") for c in rows]
+        self.assertEqual(video.compose(MagicMock(), "A", corrected), 450)
+        with self.assertRaises(ValueError):
+            video._pairs("A", rows[:2]+corrected[2:])
 
     def test_reject_mismatched_placements_and_calls_after_seating(self):
         a, b = trial(0, "fixed"), trial(0, "live")
@@ -72,6 +76,7 @@ class OffsetVideoTests(unittest.TestCase):
                 self.assertIn(label, labels)
             self.assertNotIn("Retained", labels)
             self.assertNotIn("Measured start", labels)
+            self.assertNotIn(video.FIXED_PICKER, labels)
             self.assertNotIn("1.496 / 1.493", labels)
             self.assertEqual([a.args[0].name for a in camera.call_args_list], ["5.ppm", "24.ppm"])
             text.reset_mock()
@@ -80,6 +85,32 @@ class OffsetVideoTests(unittest.TestCase):
             self.assertEqual(labels.count("Retained"), 1)
             for label in ("Replies   4 / 4", "1.496 / 1.493", "5.29 / 2.57", "133.331", "— / —"):
                 self.assertIn(label, labels)
+
+    @patch("cloud.offset_video._page")
+    @patch("cloud.offset_video._camera")
+    @patch("cloud.offset_video._text")
+    def test_corrected_live_approach_shows_fixed_left_clip(self, text, camera, page):
+        page.return_value = MagicMock(), MagicMock()
+        pair = [dict(trial(25, v), picker_schedule="fixed") for v in ("fixed", "live")]
+        clock = video._clock(28)
+        times = [video._times(c, clock) for c in pair]
+        with patch("cloud.replan_video._text", text):
+            video._frame(Path("build"), pair, times, clock, (0, 100), clock[-1])
+        labels = [call.args[3] for call in text.call_args_list]
+        for label in ("Fixed speed", "No model input", "Live π0.5", "Fixed left clip   ·   Replies   4 / 4"):
+            self.assertEqual(labels.count(label), 1)
+        caption = next(s for s in labels if "π0.5 drives both arms and the right clip" in s)
+        self.assertIn("The left clip follows the fixed schedule.", caption)
+        self.assertIn("Both use the same 1.50 mm lift.", caption)
+        with tempfile.TemporaryDirectory() as root:
+            run = Path(root)/("art_"+"b"*32)
+            run.mkdir()
+            (run/"summary.json").write_text(json.dumps(dict(plate="A", results=pair[::-1])))
+            video.render_report(run, "station-adjust")
+            report = (run/"report.html").read_text(encoding="utf8")
+        self.assertIn(caption, report)
+        self.assertIn("<td>Fixed speed</td><td>0</td>", report)
+        self.assertIn("<td>Live π0.5 · fixed left clip</td><td>4</td>", report)
 
     def test_static_report_preserves_missing_measurements_and_guard_side(self):
         a, b = trial(25, "fixed", 5), trial(25, "live", 23)
@@ -103,3 +134,4 @@ class OffsetVideoTests(unittest.TestCase):
         self.assertEqual(page.count("<td>—</td>"), 8)
         self.assertNotIn("1493.00", page)
         self.assertNotIn("Retained", page)
+        self.assertNotIn("fixed left clip", page)
