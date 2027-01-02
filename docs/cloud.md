@@ -701,6 +701,8 @@ Both approaches use two common opening arm targets. The fixed arm controller adv
 
 Check `matched_reference` on each fixed trial, `matched_reset` and `matched_first` on each live trial, and `lift.passed` on both. [The comparison](../cloud/offset.py) checks every clip command and preview against fixed speed and compares the lift commands byte for byte. To test whether the bounded arms responded to the shift, inspect `from_nominal.arms` and compare the applied preview targets across offsets. A changed raw prediction can still produce the same bounded motion.
 
+To reproduce the speed counts, unpack `raw` and `applied` as little-endian float32 chunks of 16 rows by 14 channels. For each arm, let `d` be the difference between its first two applied six-joint targets. For chunk `j` and row `i` from 2 through 5, keep `4*j+i` from 2 through 10. Project the difference between raw row `i` and applied row `i-1` onto `d` and divide the dot product by `dot(d,d)`. Compare with the 1.70 and 1.85 limits. This counts each new arm step once and excludes the final depth stop. Use all 36 entries of `inference_ms` for timing, including the first call on each worker.
+
 ### Receiver clip
 
 Use the three [picker correction](#picker-clearance-on-b1) recordings and a fresh GitHub draft. Phase `receiver` starts one CPU worker each for A1, A2 and B1. To run a single start, specify plate A or B and grid `valid1`, or A and `valid2`.
