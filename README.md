@@ -50,6 +50,8 @@ With [fresh predictions](STATUS.md#live-bounded-replans), all three bounded hand
 
 All eight [seating strategies](STATUS.md#lift-after-seating) retained the ring on A1, A2 and B1 through the same 1.50 mm picker lift. Every hold lasted 133 ms. Worst slip was 5.42 µm. On these calibrated starts, the fixed controller matched the retention result with no model input. [Watch the six comparisons](https://github.com/xeroxandrew/o-ring/releases/tag/station-seating-retention)
 
+With [the plate shifted under fixed arm starts](STATUS.md#matched-plate-offsets), fixed speed retained the ring in 9/9 trials and live π0.5 in 8/9. At +25 µm on B1, the live picker ran out of shaft clearance before lift. Fixed speed kept 6.47 µm. [Watch B1](https://github.com/xeroxandrew/o-ring/releases/download/station-plate-offsets/hook-b-7c8be324b883.mp4) · [All three starts](https://github.com/xeroxandrew/o-ring/releases/tag/station-plate-offsets)
+
 ## Run the station
 
 Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5. See the [contact and camera checks](docs/cloud.md#contact-and-camera-checks) to reproduce the refinement. For [repeatable first predictions](STATUS.md#first-prediction-across-workers), use [the same compiler setting](docs/cloud.md#first-prediction-across-workers) on both runs.

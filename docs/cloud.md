@@ -672,6 +672,8 @@ The [fixture loader](../src/physics/calibration.h) translates the plate and seat
 
 The [worker](../cloud/offset.py) checks each pair’s starting views, joints and fixed commands. In the private summary, check both zero-offset `matched_reference` flags and the live `matched_calls` flag before comparing offsets. `changed_pixels` counts reset pixels that changed from nominal in the overhead and two wrist cameras. `from_nominal` compares executed seating targets up to the earlier stop. Read `outcome` for the stop and `lift.passed` for retention. An early guard can leave rise and slip unmeasured.
 
+To check [the speed limits](../STATUS.md#what-the-controller-changed), decode `raw` and `applied` as little-endian float32 chunks of 16 × 14. For each arm, take the six-joint difference between opening targets 1 and 0 as `d`. For targets 2–10, compute `dot(raw_target - previous_applied_target, d) / dot(d, d)`. Use the chunk that first supplies the arm target, including preview rows 4 and 5. The next chunk carries those two arm targets forward. Compare the result to 1.70 and 1.85. Check the clip channels separately at indices 6 and 13.
+
 ### Lift after seating
 
 Use phase `retention` with the private pilot index and the seven [seating recordings](../STATUS.md#arm-and-clip-contributions). Set `$tag` to a fresh draft release. The launcher checks all inputs and reserves six CPU workers before starting them together.
