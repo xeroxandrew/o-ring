@@ -13,6 +13,8 @@ from cloud.scene import make_station
 
 REFERENCES = {("A", "valid1"): "hook-a-bedfd394b174", ("A", "valid2"): "hook-a-7eb30783d72a",
               ("B", "valid1"): "hook-b-863042e5e463"}
+BASELINES = {("A", "valid1"): "hook-a-9a50bb494012", ("A", "valid2"): "hook-a-f04413174440",
+             ("B", "valid1"): "hook-b-7c8be324b883"}
 OFFSETS = (-25, 0, 25)
 CHUNK = handoff.CHUNK_BYTES
 WIDTH = collection.JOINTS.size
@@ -26,7 +28,7 @@ def _reference(item):
     return adapt.digest([replan._control_digest(item), item["applied"], item["lift"]])
 
 
-def source(plate, grid, pins, lookup, volume):
+def source(plate, grid, pins, lookup, volume, *, adjust=False):
     """Forward only the nominal two-row opening, reset joints and verification hashes."""
     if not valid_grid(plate, grid):
         raise ValueError("Unknown offset start")
@@ -57,10 +59,36 @@ def source(plate, grid, pins, lookup, volume):
     prefix = opening(fixed)
     if prefix != opening(live):
         raise ValueError("Different arm starts")
-    return dict(experiment="offset", controller="primed", grid=grid, pins=pins, label=label, seed=case["seed"],
-                prefix=prefix, state=fixed["states"][0][5:19], recording=key, adapters=q["adapters"],
-                controls=dict(fixed=_reference(fixed), live=_reference(live)),
-                noise=[c["noise"] for c in original["calls"]], calls=adapt.digest(original["calls"]))
+    src = dict(experiment="offset", controller="primed", grid=grid, pins=pins, label=label, seed=case["seed"],
+               prefix=prefix, state=fixed["states"][0][5:19], recording=key, adapters=q["adapters"],
+               controls=dict(fixed=_reference(fixed), live=_reference(live)),
+               noise=[c["noise"] for c in original["calls"]], calls=adapt.digest(original["calls"]))
+    if adjust:
+        baseline = BASELINES[plate, grid]
+        doc = bounded.contact._report(baseline, lookup, volume)
+        src.update(experiment="adjust", baseline=baseline, checks=_checks(doc, plate, src))
+    return src
+
+
+def _checks(doc, plate, src):
+    """Pin the fixed trajectories and the first call, before corrected feedback diverges."""
+    p = doc["protocol"]
+    if (doc["experiment"] != "offset" or doc["plate"] != plate or not doc["replay_identical"]
+            or p["grid"] != src["grid"] or p["recording"] != src["recording"] or p["adapters"] != src["adapters"]
+            or p["split"] != adapt.digest(src["pins"]) or p["compiler_flag"] != pi05.FIXED_KERNELS
+            or p["opening_sha256"] != hashlib.sha256(src["prefix"]).hexdigest() or p["offsets_um"] != list(OFFSETS)
+            or not p["progressive"] or p["nodes"] != 96 or p["after_first"] != 16 or p["fixed_strides"] != 1.775):
+        raise ValueError("Different offset baseline")
+    checks = []
+    for dx in OFFSETS:
+        fixed, live = [next(r for r in doc["results"] if r["offset_um"] == dx and r["variant"] == v)
+                       for v in ("fixed", "live")]
+        if (not fixed["lift"]["passed"] or fixed["reset_rgb"] != live["reset_rgb"]
+                or live["calls"][0]["noise"] != src["noise"][0] or any(
+                    r["seed"] != src["seed"] or r["states"][0][5:19] != src["state"] for r in (fixed, live))):
+            raise ValueError("Changed offset pair")
+        checks.append(dict(fixed=_reference(fixed), first=adapt.digest(live["calls"][0]), reset=fixed["reset_rgb"]))
+    return checks
 
 
 def check_source(plate, src):
@@ -68,7 +96,13 @@ def check_source(plate, src):
     if not valid_grid(plate, mode):
         raise ValueError("Unknown offset start")
     case, = [c for c, _ in validation.cases(plate)[::2] if c["mode"] == mode]
-    if (src["experiment"] != "offset" or src["controller"] != "primed"
+    if src["experiment"] == "adjust":
+        if (src["baseline"] != BASELINES[plate, mode] or len(src["checks"]) != len(OFFSETS)
+                or any(set(c) != {"fixed", "first", "reset"} for c in src["checks"])):
+            raise ValueError("Unverified offset baseline")
+    elif src["experiment"] != "offset" or "checks" in src or "baseline" in src:
+        raise ValueError("Unknown comparison")
+    if (src["controller"] != "primed"
             or src["recording"] != REFERENCES[plate, mode] or src["label"] != dict(bounded._cases(plate))[mode]
             or src["seed"] != case["seed"] or src["adapters"] != [src[k]["adapter"] for k in ("parent", "summary")]
             or len(src["prefix"]) != 2*WIDTH or len(src["state"]) != 14 or len(src["noise"]) != 4
@@ -109,7 +143,8 @@ def _check_live(item, src, client, tape, times):
     previous = None
     for j, raw in enumerate(client.replies):
         chunk = tape[j*CHUNK:(j+1)*CHUNK]
-        replan._audit("seat", j*4, raw, chunk, src["prefix"], previous)
+        replan._audit("seat", j*4, raw, chunk, src["prefix"], previous,
+                      fixed_picker=src.get("experiment") == "adjust")
         previous = chunk
     item.update(calls=calls, raw=[r.hex() for r in client.replies], inference_ms=times,
                 camera_sha256=client.images, requests=n, replan_count=n-1)
@@ -131,9 +166,10 @@ def _compare(results, src):
     nominal = {r["variant"]: r for r in results if r["offset_um"] == 0}
     if len(results) != 6 or set(nominal) != {"fixed", "live"}:
         raise ValueError("Missing nominal controls")
-    for key, control in nominal.items():
-        control["matched_reference"] = _reference(control) == src["controls"][key]
-    nominal["live"]["matched_calls"] = adapt.digest(nominal["live"]["calls"]) == src["calls"]
+    if "checks" not in src:
+        for key, control in nominal.items():
+            control["matched_reference"] = _reference(control) == src["controls"][key]
+        nominal["live"]["matched_calls"] = adapt.digest(nominal["live"]["calls"]) == src["calls"]
     for dx in OFFSETS:
         pair = {r["variant"]: r for r in results if r["offset_um"] == dx}
         fixed, live = pair["fixed"], pair["live"]
@@ -149,10 +185,24 @@ def _compare(results, src):
         live["from_fixed"] = _deltas(fixed, live)
         if any(i < 2 for i in live["from_fixed"]["arms"]):
             raise ValueError("Unmatched opening targets")
+        if "checks" in src:
+            check = src["checks"][OFFSETS.index(dx)]
+            fixed["matched_reference"] = _reference(fixed) == check["fixed"]
+            live["matched_first"] = adapt.digest(live["calls"][0]) == check["first"]
+            live["matched_reset"] = live["reset_rgb"] == check["reset"]
+            # Include all previews, even if the clearance guard truncated the drive.
+            n = live["requests"]*CHUNK
+            def picker_tape(case):
+                tape = bytes.fromhex(case["applied"])[:n]
+                return [tape[k+24:k+28] for k in range(0, len(tape), WIDTH)]
+            if picker_tape(live) != picker_tape(fixed):
+                raise ValueError("Picker schedule differs from the fixed control")
 
 
 def evaluate(build, run, plate, source, execute, mark, *, remaining):
     check_source(plate, source)
+    adjust = source["experiment"] == "adjust"
+    controller = "picker" if adjust else "seat"
     mode, label, seed = source["grid"], source["label"], source["seed"]
     fixture, scene, opening = build/"ring.xml", build/"station.xml", build/"opening.bin"
     mark("offset-fixture")
@@ -170,7 +220,7 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
         out.mkdir(parents=True)
         frames.mkdir()
         cmd = ["timeout", "--kill-after=2s", str(remaining()), build/"oring_policy", scene, out, frames, plate,
-               "refined", "4", str(seed), "--offset", mode, "seat" if live else "fixed", opening, str(dx)]
+               "refined", "4", str(seed), "--offset", mode, controller if live else "fixed", opening, str(dx)]
         if live:
             client = bounded._Live(models[label])
             times = policy.episode(cmd, client, "refined", seed, 4, lambda _: None)
@@ -185,6 +235,8 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
         if not abs(measured-dx) < 1e-8:
             raise ValueError("Wrong fixture displacement")
         item.update(applied=tape.hex(), scene=meta, measured_um=measured, requests=0)
+        if adjust:
+            item["picker_schedule"] = "fixed"
         if live:
             _check_live(item, source, client, tape, times)
         if len(tape) > 4*CHUNK:
@@ -216,8 +268,10 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
                     openpi=pi05.OPENPI, prompt=policy.PROMPTS["ring"], recording=source["recording"],
                     opening_sha256=hashlib.sha256(source["prefix"]).hexdigest(), scripted_arm_targets=2,
                     fixed_strides=1.775, feedback_frames=[0, 4, 8, 12], lift_m=.0015, hold_frame=24)
+    if adjust:
+        protocol.update(baseline=source["baseline"], picker_schedule="fixed")
     collection._dump(run/"summary.json", dict(
-        plate=plate, tool="hook", experiment="offset", protocol=protocol, results=results,
+        plate=plate, tool="hook", experiment=source["experiment"], protocol=protocol, results=results,
         frames=sum(r["frames"] for r in results), video_frames=count, steps=sum(int(r["steps"]) for r in results),
         duration_s=sum(r["elapsed_s"] for r in results), timestep_s=retention_score.DT, replay_identical=True,
         mujoco_version=results[0]["mujoco_version"], passed=False))

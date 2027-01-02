@@ -3,6 +3,7 @@
 #include "slides.h"
 #include <algorithm>
 #include <charconv>
+#include <cstring>
 #include <limits>
 #include <optional>
 #include <vector>
@@ -156,8 +157,10 @@ struct PreviewPlan {
   // The separate script client supplies all of its own requests.
   static PreviewPlan bounded(std::string_view code,std::istream* in,std::string_view mode="--bounded") {
     if(mode=="--offset") {
-      if(!in || (code!="seat" && code!="fixed")) throw std::runtime_error("Invalid alignment controller");
-      auto result=bounded(code,in,code=="seat"?"--steer":"--fixed-speed");
+      if(!in || (code!="seat" && code!="fixed" && code!="picker"))
+        throw std::runtime_error("Invalid alignment controller");
+      auto result=bounded(code=="picker"?"seat":code,in,code=="fixed"?"--fixed-speed":"--steer");
+      result.code=code;
       result.frames=lift_frames;
       return result;
     }
@@ -275,14 +278,20 @@ struct PreviewPlan {
       }
       // The preceding segment ended at knot 4 with a tangent set by
       // knots 3, 4 and 5. Keep that endpoint and its forward neighbour.
-      // Both clips take the new prediction immediately.
+      // Neither clip uses this two-knot carry.
       for(int i=0;i<2;++i) for(int arm:{0,7}) {
         const auto& q=frame?(*previous)[4+i]:(*start)[i];
         std::copy_n(q.begin()+arm,6,prediction[i].begin()+arm);
       }
       constexpr float opening=280.f/380.f;
-      if(code=="reach" || code=="seat") {
-        seat_arms(prediction,*start,frame,previous,code=="seat");
+      if(code=="reach" || code=="seat" || code=="picker") {
+        seat_arms(prediction,*start,frame,previous,code!="reach");
+        if(code=="picker") {
+          // Only the picker opening follows the absolute fixed-speed clock.
+          // Its schedule is independent of the initial arm pose and stride.
+          const auto fixed=fixed_targets(frame,{}, {},1.775);
+          for(int i=0;i<16;++i) prediction[i][6]=fixed[i][6];
+        }
         if(code=="reach") for(auto& q:prediction)
           for(int j:{6,13}) q[j]=std::min(q[j],opening);
       } else if(code=="axis" || code=="tube" || code=="edge" || code=="cap" || code=="joint") {
@@ -500,6 +509,38 @@ inline void test_fixed_speed() {
   }
 }
 
+inline void test_picker_clip() {
+  Chunk prefix{};
+  prefix[1][0]=1;
+  prefix[1][7]=-2;
+  auto plan=[&](std::string_view code) {
+    std::istringstream in(std::string(reinterpret_cast<const char*>(&prefix),2*sizeof(State)));
+    return PreviewPlan::bounded(code,&in,"--offset");
+  };
+  const auto seat=plan("seat"),picker=plan("picker"),fixed=plan("fixed");
+  Chunk last_seat{},last_picker{};
+  for(int frame:{0,4,8,12}) {
+    Chunk expected{};
+    for(auto& q:expected) {
+      q[0]=frame?-100.f:100.f;
+      q[7]=100.f;
+      q[6]=.99f;
+      q[13]=.1f;
+    }
+    auto actual=expected;
+    seat.apply(frame,expected,frame?&last_seat:nullptr);
+    picker.apply(frame,actual,frame?&last_picker:nullptr);
+    last_seat=expected;
+    last_picker=actual;
+    const auto baseline=fixed.fixed_targets(frame);
+    for(int j:{0,6,7,13}) if(!frame && expected[2][j]==baseline[2][j])
+      throw std::runtime_error("Indistinguishable picker test inputs");
+    for(int i=0;i<16;++i) expected[i][6]=baseline[i][6];
+    if(std::memcmp(&actual,&expected,sizeof actual))
+      throw std::runtime_error("Picker control changed a live channel or missed a clip preview");
+  }
+}
+
 inline void test_crossed_tapes() {
   std::string bytes;
   for(int k=0;k<8;++k) {
@@ -602,6 +643,7 @@ inline void test_preview() {
   test_bounded_handoff();
   test_replans();
   test_fixed_speed();
+  test_picker_clip();
   test_crossed_tapes();
   test_isolation();
   Chunk script{},learned{};
@@ -631,6 +673,8 @@ inline void test_preview() {
     throw std::runtime_error("Accepted malformed preview");
   };
   const auto rows=bytes.substr(0,2*sizeof(State));
+  reject([&] { std::istringstream in(rows); PreviewPlan::bounded("right",&in,"--offset"); });
+  reject([&] { std::istringstream in(rows); PreviewPlan::bounded("picker",&in,"--steer"); });
   const std::string pairs(10*sizeof(State),'\0');
   reject([] { PreviewPlan::bounded("measured",nullptr,"--measured"); });
   reject([&] { std::istringstream in(pairs); PreviewPlan::bounded("fixed",&in,"--measured"); });

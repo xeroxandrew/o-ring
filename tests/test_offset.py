@@ -72,6 +72,30 @@ class OffsetTests(unittest.TestCase):
             with patch.dict(results[index], {field: value}), self.assertRaises(ValueError):
                 o._compare(results, src)
 
+    def test_adjustment_checks_all_starts_before_feedback(self):
+        results = controls()
+        checks = []
+        for dx, fixed, live in zip(o.OFFSETS, results[::2], results[1::2]):
+            live["calls"] = [{"offset": dx}, {"feedback": "different"}]
+            live["requests"] = 2
+            checks.append(dict(fixed=o._reference(fixed), first=o.adapt.digest({"offset": dx}), reset=str(dx)))
+        src = dict(state=row(), checks=checks)
+        o._compare(results, src)
+        self.assertTrue(all(r["matched_reference"] for r in results[::2]))
+        self.assertTrue(all(r["matched_reset"] and r["matched_first"] for r in results[1::2]))
+        results[0]["steps"] -= 1
+        results[3]["calls"][0] = {}
+        results[4]["reset_rgb"] = results[5]["reset_rgb"] = "different"
+        o._compare(results, src)
+        self.assertFalse(results[0]["matched_reference"])
+        self.assertFalse(results[3]["matched_first"])
+        self.assertFalse(results[5]["matched_reset"])
+        buf = bytearray.fromhex(results[5]["applied"])
+        o.collection.JOINTS.pack_into(buf, 31*o.WIDTH, *row(0, 1))
+        results[5]["applied"] = buf.hex()
+        with self.assertRaisesRegex(ValueError, "Picker schedule"):
+            o._compare(results, src)
+
     def test_count_only_executed_arm_and_clip_rows(self):
         a, b = controls()[:2]
         buf = bytearray.fromhex(b["applied"])

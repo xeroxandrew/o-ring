@@ -658,6 +658,35 @@ This command reserves one worker and runs the three starts in parallel. The [wor
 
 The [stride check](../src/simulation/stride_check.cpp) takes the componentwise median of the first six-joint displacement on each arm from training episodes 1–5 of the same plate. Starting from the measured reset joints, generate the fixed midpoint commands before reading the archived tape. Compare all 64 rows across the four previews, including 16 executed targets. The check leaves the fixture reset unchanged.
 
+### Picker clearance on B1
+
+Start from the [matched plate offsets](#matched-plate-offsets) and set `$tag` to a fresh GitHub draft. The private manifest must resolve those three recordings and their inputs. Phase `adjust` keeps separate CPU and GPU launch counts.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run isolate --plate B --grid all --tool hook --fixed-kernels --primed --video-draft $tag
+```
+
+Four CPU workers replay the two available command chunks from [B1 at +25 µm](https://github.com/xeroxandrew/o-ring/releases/download/station-plate-offsets/hook-b-7c8be324b883.mp4). Each trial ends at the first guard or after eight commands. No model runs during replay. To select a single worker, use one of the following grids.
+
+| Grid | Applied commands |
+|---|---|
+| `core16`, `core32` | Cross fixed and recorded arm targets with fixed and recorded clips. |
+| `speed16`, `speed32` | Change the first predicted picker step to 1.70 or 1.775 strides, then separately substitute only the left or only the right clip. |
+
+The [C++ swaps](../src/simulation/preview.h) include every preview row. For a speed change, shift the remaining left-arm targets through index 10 by the same joint displacement. This preserves subsequent strides up to rounding and returns to the common depth at index 11. Every other channel comes from the recorded live approach.
+
+The suffix is the number of subdivisions per 6.25 µs base step, including the first camera interval. Match the same pose at solve 421487 on the original grid and 842973 on the finer grid. The guard reads the pose at the start of each solve. In `summary.json`, check `matched_reference` on both original controls in `core16`. An eight-command prefix says nothing about retention.
+
+After checking the swaps, run the correction against fixed speed on A1, A2 and B1. Review and commit the CPU recording index first.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run adjust --plate AB --grid all --tool hook --fixed-kernels --primed --video-draft $tag
+```
+
+The three A100 workers repeat the original pairs with live inference. The picker clip uses the fixed schedule on every placement. π0.5 still controls both bounded arms and the receiver clip during seating. The lift and guard thresholds stay the same. Use the same single-worker selectors as `offset`.
+
+Check `matched_reference` on every fixed run and `matched_reset` and `matched_first` on every live run against the original offset recordings. The [checker](../cloud/offset.py) compares the left clip with the paired fixed tape, including previews. Later predictions may differ as the controller observes its own motion.
+
 ### Matched plate offsets
 
 Use phase `offset`, the same validated adapters as [live seating](../STATUS.md#replan-clearance), and the three reference [lift recordings](../STATUS.md#lift-recordings). Set `$tag` to a fresh GitHub draft release.

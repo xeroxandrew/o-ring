@@ -15,6 +15,8 @@ from cloud.validation_video import INK, LINE, MUTED, _text
 
 OFFSETS = (-25, 0, 25)
 TITLES = {"fixed": "Fixed speed", "live": "Live π0.5"}
+FIXED_PICKER = ("During seating, π0.5 drives both arms and the right clip. The left clip follows the fixed schedule. "
+                "Both use the same 1.50 mm lift.")
 
 
 def _pairs(plate, results):
@@ -34,6 +36,8 @@ def _pairs(plate, results):
         pairs.setdefault(offset, {})[key] = c
     if len(pairs)*2 != len(results) or any(p.keys() != TITLES.keys() for p in pairs.values()):
         raise ValueError("Missing fixed or live comparison")
+    if len({p["live"].get("picker_schedule") == "fixed" for p in pairs.values()}) != 1:
+        raise ValueError("Mixed picker schedules")
     return [[pairs[d][key] for key in TITLES] for d in sorted(pairs)]
 
 
@@ -59,6 +63,7 @@ def _shift(offset):
 
 def _frame(build, pair, times, clock, span, t):
     c = pair[0]
+    corrected = pair[1].get("picker_schedule") == "fixed"
     canvas, draw = _page(c["plate"], c["mode"][-1], "Alignment",
                          f"Simulation   {1000*t:.4f} ms    ·    30 Hz")
     _text(draw, 805, 46, "Plate X", 24, MUTED)
@@ -74,6 +79,8 @@ def _frame(build, pair, times, clock, span, t):
         frame, exposure, replans, ended = _exposure(c, t)
         title = TITLES[c["variant"]]
         source = f"Replies   {min(4, replans+1)} / 4" if c["live"] else "No model input"
+        if corrected and c["live"]:
+            source = "Fixed left clip   ·   "+source
         _text(draw, x, 117, title, 28, bold=True)
         _text(draw, x+230, 117, source, 22, MUTED)
         _text(draw, x+width, 117, f"Camera   {1000*exposure:.4f} ms", 21, MUTED, right=True)
@@ -94,7 +101,9 @@ def _frame(build, pair, times, clock, span, t):
             _text(draw, x+60+round((width-64)*clock[k]/clock[-1]), 798, label, 18, MUTED, right=True)
         _lift_metrics(draw, x, width, c["lift"], ended)
     draw.line((40, 947, 1880, 947), fill=LINE, width=2)
-    _text(draw, 40, 978, "Same starting joints and first two arm targets. Live updates end after seating. Both use the same 1.50 mm picker lift.", 23)
+    caption = (FIXED_PICKER if corrected else
+               "Same starting joints and first two arm targets. Live updates end after seating. Both use the same 1.50 mm picker lift.")
+    _text(draw, 40, 978, caption, 23)
     _text(draw, 40, 1016, "Lines show minimum swept clearance by arm. Cameras freeze at each stop. Dashes mark unavailable measurements.", 23, MUTED)
     _text(draw, 40, 1054, "Retention requires all four pads above 0.1 µN, rise ≥0.50 mm for ≥100 ms and slip ≤100 µm from crossing and hold start.", 23, MUTED)
     return canvas
@@ -130,14 +139,17 @@ def compose(build, plate, results):
 
 def render_report(run, tag):
     data = json.loads((run/"summary.json").read_text())
+    pairs = _pairs(data["plate"], data["results"])
+    corrected = pairs[0][1].get("picker_schedule") == "fixed"
     rows = []
-    for pair in _pairs(data["plate"], data["results"]):
+    for pair in pairs:
         for c in pair:
             s, terminal = c["lift"], c["terminal"]
             tracked = s["node"] >= 0 and s["samples"]
             held = tracked and s["hold_samples"]
             status, _ = _lift_verdict(dict(c, trace=[terminal]))
-            values = [_shift(c["offset_um"]), TITLES[c["variant"]], c["requests"], status,
+            label = TITLES[c["variant"]]+(" · fixed left clip" if corrected and c["live"] else "")
+            values = [_shift(c["offset_um"]), label, c["requests"], status,
                       f'{1000*c["elapsed_s"]:.4f}', *(f'{1e6*terminal[k+"_margin_m"]:.3f}' for k, _ in SIDES),
                       f'{1000*c["both_final_s"]:.3f}', f'{1e6*s["peak_m"]:.2f}' if tracked else "—",
                       f'{1e6*s["held_m"]:.2f}' if held else "—",
@@ -146,13 +158,16 @@ def render_report(run, tag):
             rows.append("<tr>"+"".join(f"<td>{escape(str(v))}</td>" for v in values)+"</tr>")
     c = data["results"][0]
     title = f'Plate alignment on {c["plate"]}{c["mode"][-1]}'
+    if corrected:
+        title += " with a fixed left clip schedule"
+    note = FIXED_PICKER if corrected else "Only the live approach queries π0.5 during seating. Both use the same 1.50 mm lift."
     policy = _policy(tag).replace("script-src 'unsafe-inline'", "script-src 'none'")
     html = f"""<!doctype html><html lang="en"><meta charset="utf-8">{policy}
 <title>{title}</title><style>body{{font:16px system-ui;max-width:1240px;margin:2em auto;color:#18384a}}
 video,table{{width:100%}}div{{overflow:auto}}table{{border-collapse:collapse;font-variant-numeric:tabular-nums}}
 td,th{{text-align:right;padding:7px;border-bottom:1px solid #ccd9dd}}tr:nth-child(even){{background:#edf6f6}}
 </style><h1>{title}</h1><p>The plate shifts along X. The arms start at the same joints and share the first two arm targets.
-Fixed speed uses no model input. Only the live approach queries π0.5 during seating. Both use the same 1.50 mm lift.</p>
+Fixed speed uses no model input. {note}</p>
 {player(run.name, tag)}<div><table><tr><th>Plate X</th><th>Approach</th><th>Replies</th><th>Result</th>
 <th>End (ms)</th><th>Left (µm)</th><th>Right (µm)</th><th>Final contact (ms)</th><th>Peak (µm)</th>
 <th>Min hold (µm)</th><th>Slip (µm)</th><th>Hold slip (µm)</th><th>Hold (ms)</th></tr>{"".join(rows)}</table></div>

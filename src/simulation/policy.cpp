@@ -521,10 +521,10 @@ void test_lift_path() {
   const std::string bytes(reinterpret_cast<const char*>(original.data()),sizeof original);
   std::istringstream in(bytes);
   auto plan=PreviewPlan::bounded("lift",&in,"--retention");
-  for(const auto code:{"fixed","seat"}) {
+  for(const auto code:{"fixed","seat","picker"}) {
     std::istringstream pair(bytes.substr(0,2*sizeof(State)));
     const auto offset=PreviewPlan::bounded(code,&pair,"--offset");
-    if(!offset.offset_test() || !offset.start || !offset.replan_test ||
+    if(offset.code!=code || !offset.offset_test() || !offset.start || !offset.replan_test ||
        (offset.fixed_speed>0)!=(std::string_view(code)=="fixed"))
       throw std::runtime_error("Changed alignment handoff");
   }
@@ -1139,7 +1139,7 @@ int main(int argc,char** argv) try {
   // oring_policy scene output frames plate refined 4 seed --measured mode measured pairs.bin
   // oring_policy scene output frames plate refined 4 seed --cross mode base|arms|clips|both tapes.bin
   // oring_policy scene output frames plate refined 4 seed --retention mode lift prefix.bin
-  // oring_policy scene output frames plate refined 4 seed --offset mode fixed|seat pair.bin -25|0|25
+  // oring_policy scene output frames plate refined 4 seed --offset mode fixed|seat|picker pair.bin -25|0|25
   // oring_policy scene output frames B refined 4 2007 --isolate valid1 variant tapes.bin 16|32
   const auto counts=argc==12?std::optional<std::string_view>(argv[11]):std::nullopt;
   PreviewPlan isolation;
