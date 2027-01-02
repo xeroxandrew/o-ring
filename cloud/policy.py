@@ -113,7 +113,7 @@ def episode(command, model, task, seed, window, mark, tape=None):
 def check(row, timings, task, window, *, refinement=1, after_first=1):
     if refinement not in (1, 2, 4) or refinement != 1 and task != "replay":
         raise ValueError("Unexpected command grid refinement")
-    if after_first != 1 and (task != "refined" or after_first not in (2, 4, 8, 16)):
+    if after_first != 1 and (task != "refined" or after_first not in (2, 4, 8, 16, 32)):
         raise ValueError("Unexpected refinement after the first interval")
     if len(row) != len(FIELDS) or row[0] != task or not re.fullmatch("[a-z_]+", row[5]):
         raise ValueError("Unexpected policy report")
@@ -127,9 +127,13 @@ def check(row, timings, task, window, *, refinement=1, after_first=1):
     n = int(result["frames"])
     elapsed = result["steps"]*result["dt_s"]
     if task in ("refined", "fine_start", "replay"):
-        fine = min(result["steps"], 5333*16*refinement)
-        elapsed -= fine*(1-after_first/16)*result["dt_s"]
-        result.update(fine_steps=int(fine), first_dt_s=result["dt_s"]*after_first/16)
+        # A 32-way replay halves every step, including the first interval.
+        if after_first == 32 and result["dt_s"] != 6.25e-6/32:
+            raise ValueError("Expected uniform half steps throughout the B1 replay")
+        first = max(16, after_first)
+        fine = min(result["steps"], 5333*first*refinement)
+        elapsed -= fine*(1-after_first/first)*result["dt_s"]
+        result.update(fine_steps=int(fine), first_dt_s=result["dt_s"]*after_first/first)
     if (n < 1 or n > 150 or len(timings) != (n+window-1)//window
             or result["success"] != (result["outcome"] == "success")
             or abs(result["elapsed_s"]-elapsed) > 1e-9

@@ -76,7 +76,7 @@ def _check_trace(rows, commands, item, trace, *, after_first=1):
     # Camera times always round to the original 6.25 microsecond grid.
     grid = 6.25e-6
     if (not 1 <= n <= 141 or len(rows) != n or len(trace) != (n+WINDOW-1)//WINDOW
-            or len(commands) != len(trace)*WINDOW or after_first not in (1, 2, 4, 8, 16)
+            or len(commands) != len(trace)*WINDOW or after_first not in (1, 2, 4, 8, 16, 32)
             or item["dt_s"] != grid/after_first
             or item["outcome"] in ("horizon", "success") and n != 141
             or item["success"] and (item["hits"] or not item["deposited"])):

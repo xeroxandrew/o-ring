@@ -22,6 +22,8 @@ cloud/compare.py
 cloud/contact_report.py
 cloud/control.py
 cloud/corpus.py
+cloud/isolate.py
+cloud/isolate_video.py
 cloud/offset.py
 cloud/offset_video.py
 cloud/outward.py
@@ -133,6 +135,8 @@ tests/test_bounded.py
 tests/test_bounded_video.py
 tests/test_capture_report.py
 tests/test_collection.py
+tests/test_isolate.py
+tests/test_isolate_video.py
 tests/test_offset.py
 tests/test_offset_video.py
 tests/test_pilot.py
