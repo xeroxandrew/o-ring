@@ -54,6 +54,8 @@ With [the plate shifted under fixed arm starts](STATUS.md#matched-plate-offsets)
 
 [Changing only the left clip schedule](STATUS.md#picker-clearance-on-b1) restored 9/9 with live feedback. The B1 stop tracked the clip commands at both timesteps. Changing the first arm speed alone still triggered the guard. [Watch the clip swaps](https://github.com/xeroxandrew/o-ring/releases/download/station-offset-clearance/hook-b-726ebe79d666.mp4) · [Corrected B1](https://github.com/xeroxandrew/o-ring/releases/download/station-offset-clearance/hook-b-eb5003960f79.mp4) · [All seven recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-offset-clearance)
 
+At −25 µm the [fixed right clip](STATUS.md#receiver-clip) recovered about 10 µm of clearance on A2 and B1 and 1.1 µm on A1. The result held on both fixed and recorded arm commands. All 12 lifts retained the ring. [Watch B1](https://github.com/xeroxandrew/o-ring/releases/download/station-receiver-clip/hook-b-7321e98a8c14.mp4) · [All three starts](https://github.com/xeroxandrew/o-ring/releases/tag/station-receiver-clip)
+
 ## Run the station
 
 Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5. See the [contact and camera checks](docs/cloud.md#contact-and-camera-checks) to reproduce the refinement. For [repeatable first predictions](STATUS.md#first-prediction-across-workers), use [the same compiler setting](docs/cloud.md#first-prediction-across-workers) on both runs.

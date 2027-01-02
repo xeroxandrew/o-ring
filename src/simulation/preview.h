@@ -169,13 +169,7 @@ struct PreviewPlan {
       PreviewPlan result{code,{},lift_frames,{},true};
       for(int frame=0;frame<handoff_frames;frame+=4) result.crossed.push_back(read_chunk(*in));
       require_end(*in);
-      // The last chunk starts at target 12. Closure must be complete at
-      // target 13, with an unbroken hold through the last preview at 18.
-      const auto& last=result.crossed.back();
-      if(last[3][6]!=0 || last[3][13]!=0)
-        throw std::runtime_error("Expected both clips closed before lift");
-      for(int j=1;j<=6;++j) if(last[j]!=last[3])
-        throw std::runtime_error("Approach still moving at lift splice");
+      require_closed(result.crossed.back());
       return result;
     }
     if(mode=="--measured") {
@@ -185,18 +179,32 @@ struct PreviewPlan {
       require_end(*in);
       return result;
     }
-    if(mode=="--cross") {
-      const bool arms=code=="arms" || code=="both";
-      const bool clips=code=="clips" || code=="both";
-      if(!in || (!arms && !clips && code!="base")) throw std::runtime_error("Invalid tape comparison");
-      PreviewPlan result{code,{},handoff_frames,{},true};
+    if(mode=="--cross" || mode=="--receiver") {
+      const bool receiver=mode=="--receiver";
+      const bool both=code==(receiver?"recorded":"both");
+      const bool arms=code=="arms" || both;
+      const bool clips=code==(receiver?"clip":"clips") || both;
+      if(!in || (!arms && !clips && code!=(receiver?"fixed":"base")))
+        throw std::runtime_error("Invalid tape comparison");
+      PreviewPlan result{code,{},receiver?lift_frames:handoff_frames,{},true};
       // Each tape contains all four applied chunks. Select before interpolation
       // so a later replan cannot overwrite an earlier chunk's preview.
       for(int frame=0;frame<handoff_frames;frame+=4) result.crossed.push_back(read_chunk(*in));
-      for(auto& chunk:result.crossed) {
+      for(int c=0;c<handoff_frames/4;++c) {
+        auto& chunk=result.crossed[c];
         const auto live=read_chunk(*in);
-        for(int i=0;i<16;++i) for(int j=0;j<14;++j)
+        if(receiver && c==handoff_frames/4-1) {
+          require_closed(chunk);
+          require_closed(live);
+        }
+        for(int i=0;i<16;++i) for(int j=0;j<14;++j) {
+          // A receiver swap is identifiable only with the same opening
+          // arm pair and the same picker clip, including every preview.
+          if(receiver && (j==6 || (c==0 && i<2 && j!=13)) && chunk[i][j]!=live[i][j])
+            throw std::runtime_error("Changed opening arm pair or picker clip");
+          if(receiver && j==6) continue;
           if(j%7==6?clips:arms) chunk[i][j]=live[i][j];
+        }
       }
       require_end(*in);
       return result;
@@ -321,6 +329,15 @@ struct PreviewPlan {
   }
 
  private:
+  // The last chunk starts at target 12. Closure must be complete at
+  // target 13, with an unbroken hold through the last preview at 18.
+  static void require_closed(const Chunk& last) {
+    if(last[3][6]!=0 || last[3][13]!=0)
+      throw std::runtime_error("Expected both clips closed before lift");
+    for(int j=1;j<=6;++j) if(last[j]!=last[3])
+      throw std::runtime_error("Approach still moving at lift splice");
+  }
+
   static void require_end(std::istream& in) {
     if(in.peek()!=std::char_traits<char>::eof() || !in.eof() || in.bad())
       throw std::runtime_error("Unexpected preview data");

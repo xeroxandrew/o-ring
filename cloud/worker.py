@@ -43,14 +43,14 @@ INFERENCE = ("pi05block", "pi05ring", "yamcheck", "pi05refined", "pi05repeat")
 POLICY = ("interface", "stockcheck", "guardcheck", "impact", "focus", *INFERENCE)
 TRAINING = ("lora", "approach")
 REPLANS = ("replan", "steer")
-PARALLEL = {"cross": 3, "retention": 6, "offset": 3, "isolate": 4, "adjust": 3}
+PARALLEL = {"cross": 3, "retention": 6, "offset": 3, "isolate": 4, "adjust": 3, "receiver": 3}
 REPLAN_JOBS = ("speed", *PARALLEL, *REPLANS)
 BOUNDED = ("bounded", *REPLAN_JOBS)
 DIAGNOSTICS = ("slides", "paths", "preview", "armhandoff", *BOUNDED)
 HANDOFF_SWEEPS = ("handoffcontact", "handoffimpulse", "handoffguards")
 HANDOFF_CONTACT = ("handoffseed", *HANDOFF_SWEEPS)
 PAIRED = ("paired", "approachcheck", *DIAGNOSTICS, *HANDOFF_CONTACT)
-CPU_SWEEPS = ("speed", "cross", "retention", "isolate", "replan", *HANDOFF_SWEEPS)
+CPU_SWEEPS = ("speed", "cross", "retention", "isolate", "receiver", "replan", *HANDOFF_SWEEPS)
 GPU = (*INFERENCE, *TRAINING, *(name for name in PAIRED if name not in CPU_SWEEPS))
 PILOT = ("pilot", "holdout", "recovery", "stress")
 COLLECTION = ("collect", "control", "outward", "readback", *PILOT)
@@ -261,10 +261,10 @@ def make_job(volume_name: str, experiment: str):
             extra += ("cloud/replan.py", "cloud/replan_video.py", "cloud/retention_score.py")
         if experiment == "cross":
             extra += ("cloud/stride_check.py",)
-        if experiment in ("offset", "adjust", "isolate"):
+        if experiment in ("offset", "adjust", "isolate", "receiver"):
             extra += ("cloud/offset.py", "cloud/offset_video.py")
-        if experiment == "isolate":
-            extra += ("cloud/isolate.py", "cloud/isolate_video.py")
+        if experiment in ("isolate", "receiver"):
+            extra += (f"cloud/{experiment}.py", f"cloud/{experiment}_video.py")
     if collection:
         if experiment in ("collect", "readback", *PILOT):
             from cloud.episodes import configure
@@ -341,15 +341,18 @@ def make_job(volume_name: str, experiment: str):
             if collection and (fixed_kernels is not True or tool != "hook" or plate not in ("A", "B")
                                or (experiment in ("control", "outward")) != bool(replay)):
                 raise ValueError
-            needs_parent = experiment not in ("paired", "speed", "cross", "retention", "isolate", *HANDOFF_SWEEPS)
+            needs_parent = experiment not in ("paired", "speed", "cross", "retention", "isolate", "receiver",
+                                               *HANDOFF_SWEEPS)
             if paired and (fixed_kernels is not True or not replay or tool != "hook"
                            or plate not in ("A", "B", "AB") or combined != ("retry" in replay)
                            or needs_parent != ("parent" in replay)):
                 raise ValueError
             if experiment == "bounded" and "grid" in replay:
                 raise ValueError
-            if experiment in ("offset", "adjust", "isolate"):
-                if experiment == "isolate":
+            if experiment in ("offset", "adjust", "isolate", "receiver"):
+                if experiment == "receiver":
+                    from cloud.receiver import valid_grid, check_source
+                elif experiment == "isolate":
                     from cloud.isolate import valid_grid, check_source
                 else:
                     from cloud.offset import valid_grid, check_source
@@ -386,7 +389,7 @@ def make_job(volume_name: str, experiment: str):
                         raise ValueError
                 if not 1 <= sum(len(r["cases"]) for r in retry.values()) <= 4:
                     raise ValueError
-            if experiment == "isolate":
+            if experiment in ("isolate", "receiver"):
                 if replay["controller"] != "primed" or any(k in replay for k in ("key", "summary", "prior_key")):
                     raise ValueError
                 check_source(plate, replay)
@@ -607,7 +610,9 @@ def make_job(volume_name: str, experiment: str):
                     remaining()
 
                 if paired:
-                    if experiment == "isolate":
+                    if experiment == "receiver":
+                        from cloud.receiver import evaluate, render_report
+                    elif experiment == "isolate":
                         from cloud.isolate import evaluate, render_report
                     elif experiment in ("offset", "adjust"):
                         from cloud.offset import evaluate, render_report
@@ -780,7 +785,8 @@ def make_job(volume_name: str, experiment: str):
             if collection or paired:
                 import traceback
                 sites = [str(f.lineno) for f in traceback.extract_tb(exc.__traceback__)
-                         if Path(f.filename).name in ("isolate.py", "isolate_video.py", "offset.py", "offset_video.py",
+                         if Path(f.filename).name in ("receiver.py", "receiver_video.py", "isolate.py", "isolate_video.py",
+                                                     "offset.py", "offset_video.py",
                                                      "replan.py", "replan_video.py", "retention_score.py",
                                                      "stride_check.py", "bounded.py", "bounded_video.py",
                                                       "handoff_guards.py", "handoff_guards_video.py",

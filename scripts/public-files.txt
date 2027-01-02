@@ -52,6 +52,8 @@ cloud/pi05.py
 cloud/policy.py
 cloud/preview.py
 cloud/preview_video.py
+cloud/receiver.py
+cloud/receiver_video.py
 cloud/replan.py
 cloud/replan_video.py
 cloud/retention_score.py
@@ -161,6 +163,8 @@ tests/test_path_reference.py
 tests/test_paths.py
 tests/test_policy.py
 tests/test_preview.py
+tests/test_receiver.py
+tests/test_receiver_video.py
 tests/test_replan.py
 tests/test_replan_video.py
 tests/test_retention_score.py

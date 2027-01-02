@@ -504,6 +504,52 @@ void test_early_stop() {
   throw std::runtime_error("Accepted prediction after guard");
 }
 
+void test_receiver(const std::array<Chunk,4>& fixed,const PreviewPlan& lift) {
+  auto recorded=fixed;
+  for(int c=0;c<4;++c) for(int i=0;i<16;++i) {
+    if(c==3 && i>=1 && i<=6) continue; // stationary splice
+    const float delta=.001f*(16*c+i+1);
+    recorded[c][i][13]=delta;
+    if(c || i>=2) for(int j=0;j<14;++j) if(j%7!=6) recorded[c][i][j]+=delta;
+  }
+  auto bytes=[&] {
+    return std::string(reinterpret_cast<const char*>(fixed.data()),sizeof fixed)+
+           std::string(reinterpret_cast<const char*>(recorded.data()),sizeof recorded);
+  };
+  for(std::string_view code:{"fixed","arms","clip","recorded"}) {
+    std::istringstream input(bytes());
+    auto plan=PreviewPlan::bounded(code,&input,"--receiver");
+    if(!plan.replan_test || plan.offset_test() || plan.fixed_speed || plan.start)
+      throw std::runtime_error("Unexpected receiver controller");
+    append_lift(plan);
+    for(int c=0;c<4;++c) for(int i=0;i<16;++i) for(int j=0;j<14;++j) {
+      const bool use_recorded=code=="recorded" || (j==13?code=="clip":code=="arms");
+      if(plan.crossed[c][i][j]!=(use_recorded?recorded:fixed)[c][i][j])
+        throw std::runtime_error("Changed receiver swap or preview");
+    }
+    if(plan.crossed.size()!=7 || !std::equal(plan.crossed.begin()+4,plan.crossed.end(),lift.crossed.begin()+4))
+      throw std::runtime_error("Changed receiver lift");
+  }
+  auto reject=[](std::string_view code,const std::string& data) {
+    std::istringstream input(data);
+    try { PreviewPlan::bounded(code,&input,"--receiver"); }
+    catch(const std::runtime_error&) { return; }
+    throw std::runtime_error("Accepted invalid receiver tapes");
+  };
+  for(auto code:{"base","clips","both","seat",""}) reject(code,bytes());
+  reject("arms",bytes().substr(0,8*sizeof(Chunk)-1));
+  reject("clip",bytes()+"x");
+  // Validate both sources even for controls that discard an entire tape.
+  for(float* target:{&recorded[0][0][0],&recorded[0][1][7],&recorded[3][15][6],&recorded[3][3][13]}) {
+    const auto old=*target;
+    *target+=.01f;
+    reject("fixed",bytes());
+    *target=old;
+  }
+  recorded[3][15][13]=std::numeric_limits<float>::quiet_NaN();
+  reject("fixed",bytes());
+}
+
 void test_lift_path() {
   const double pitch=79*std::numbers::pi/180;
   const auto angles=oring::Arms::solve(.06,.06,pitch);
@@ -532,6 +578,7 @@ void test_lift_path() {
   if(!plan.lifting() || !plan.replan_test || plan.crossed.size()!=7 ||
      !std::equal(original.begin(),original.end(),plan.crossed.begin()))
     throw std::runtime_error("Lift changed seated prefix");
+  test_receiver(original,plan);
   Sender sender;
   auto receiver=subscribe(sender);
   std::vector<Chunk> knots(2);
@@ -1005,9 +1052,11 @@ int main(int argc,char** argv) try {
   const bool mask=(argc==11 || argc==12) && std::string_view(argv[8])=="--preview";
   const bool offset=argc==13 && std::string_view(argv[8])=="--offset";
   const bool isolate=argc>8 && std::string_view(argv[8])=="--isolate";
+  const bool receiver_test=argc>8 && std::string_view(argv[8])=="--receiver";
+  if(receiver_test && argc!=12) throw std::runtime_error("Expected paired receiver tapes");
   const auto variant=(argc==11 || argc==12 || offset || isolate)?std::string_view(argv[8]):std::string_view{};
   const bool fixed=variant=="--fixed-speed",cross=variant=="--cross",measured=variant=="--measured";
-  const bool retention=variant=="--retention";
+  const bool retention=variant=="--retention" || receiver_test;
   const bool bounded=fixed || cross || measured || retention || offset || isolate ||
                      variant=="--bounded" || variant=="--replan" || variant=="--replan-full" || variant=="--steer";
   if(isolate && (argc!=13 || std::string_view(argv[4])!="B" || std::string_view(argv[7])!="2007" ||
@@ -1018,7 +1067,7 @@ int main(int argc,char** argv) try {
   const int handoff=isolate?std::stoi(argv[12]):bounded?16:variant=="--handoff-fine"?4:variant=="--handoff"?1:0;
   if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11 && !script && !mask && !handoff && !grid)
     throw std::runtime_error("Invalid policy arguments");
-  const std::string_view shift=offset?argv[12]:isolate?"25":"0";
+  const std::string_view shift=offset?argv[12]:isolate?"25":receiver_test?"-25":"0";
   if(shift!="-25" && shift!="0" && shift!="25") throw std::runtime_error("Invalid plate offset");
   const int plate_um=shift=="0"?0:shift=="25"?25:-25;
   auto model=oring::variation::load(argv[1],replay?argv[6]:"",plate_um);
@@ -1141,6 +1190,7 @@ int main(int argc,char** argv) try {
   // oring_policy scene output frames plate refined 4 seed --retention mode lift prefix.bin
   // oring_policy scene output frames plate refined 4 seed --offset mode fixed|seat|picker pair.bin -25|0|25
   // oring_policy scene output frames B refined 4 2007 --isolate valid1 variant tapes.bin 16|32
+  // oring_policy scene output frames plate refined 4 seed --receiver mode fixed|arms|clip|recorded pair.bin
   const auto counts=argc==12?std::optional<std::string_view>(argv[11]):std::nullopt;
   PreviewPlan isolation;
   if(bounded) {
@@ -1178,7 +1228,7 @@ int main(int argc,char** argv) try {
     if(isolation.cached()) tape.push_back(isolation.targets(std::cin));
     const oring::capture::Trial trial{plate,"deposit",placement,dense?144:96,oring::capture::report_step};
     oring::collection::scene(m,trial,argv[2],argv[7]);
-    if(offset || isolate) {
+    if(offset || isolate || receiver_test) {
       const int floor=mj_name2id(m,mjOBJ_GEOM,"groove_floor");
       if(floor<0) throw std::runtime_error("Missing groove floor");
       const double dx=m->body_pos[3*m->geom_bodyid[floor]]*1e6;

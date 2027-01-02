@@ -687,6 +687,18 @@ The three A100 workers repeat the original pairs with live inference. The picker
 
 Check `matched_reference` on every fixed run and `matched_reset` and `matched_first` on every live run against the original offset recordings. The [checker](../cloud/offset.py) compares the left clip with the paired fixed tape, including previews. Later predictions may differ as the controller observes its own motion.
 
+### Receiver clip
+
+Use the three [picker correction](#picker-clearance-on-b1) recordings and a fresh GitHub draft. Phase `receiver` starts one CPU worker each for A1, A2 and B1. To run a single start, specify plate A or B and grid `valid1`, or A and `valid2`.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run receiver --plate AB --grid all --tool hook --fixed-kernels --primed --video-draft $tag
+```
+
+At −25 µm along X, compare `fixed` with `clip` on fixed arm targets, then `arms` with `recorded` on saved π0.5 arm targets. Within each pair only the right clip switches from fixed to recorded. Both use the fixed picker schedule. [C++](../src/simulation/preview.h) selects every target before interpolation, including the preview rows, then applies the common 1.50 mm lift and hold. There are no new predictions.
+
+Check `matched_reference` for both original controls and `lift.passed` for each trial in `summary.json`. Compare terminal `right_margin_m` within each pair. [The audit](../cloud/receiver.py) checks the source of every channel and the complete lift against the archived commands. These runs end after the hold, before coordinated peeling.
+
 ### Matched plate offsets
 
 Use phase `offset`, the same validated adapters as [live seating](../STATUS.md#replan-clearance), and the three reference [lift recordings](../STATUS.md#lift-recordings). Set `$tag` to a fresh GitHub draft release.

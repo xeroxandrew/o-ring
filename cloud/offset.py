@@ -199,6 +199,19 @@ def _compare(results, src):
                 raise ValueError("Picker schedule differs from the fixed control")
 
 
+def _write_tables(run, results):
+    with (run/"trajectory.csv").open("w", newline="") as stream, (run/"validation.csv").open("w", newline="") as table:
+        trajectory = csv.DictWriter(stream, fieldnames=["case", *paths.HEADER])
+        trajectory.writeheader()
+        cols = ["case", "seed", "offset_um", "variant", "requests", "replan_count", "guard_pair", "slide_stop",
+                "samples", *replan.LOADS, *policy.FIELDS, *("lift_"+k for k in retention_score.FIELDS)]
+        scores = csv.DictWriter(table, fieldnames=cols, extrasaction="ignore")
+        scores.writeheader()
+        for item in results:
+            trajectory.writerows(dict(r, case=item["case"]) for r in item.pop("trace"))
+            scores.writerow(dict(item, **{"lift_"+k: v for k, v in item["lift"].items()}))
+
+
 def evaluate(build, run, plate, source, execute, mark, *, remaining):
     check_source(plate, source)
     adjust = source["experiment"] == "adjust"
@@ -252,16 +265,7 @@ def evaluate(build, run, plate, source, execute, mark, *, remaining):
     _compare(results, source)
     mark("offset-video")
     count = offset_video.compose(build, plate, results)
-    with (run/"trajectory.csv").open("w", newline="") as stream, (run/"validation.csv").open("w", newline="") as table:
-        trajectory = csv.DictWriter(stream, fieldnames=["case", *paths.HEADER])
-        trajectory.writeheader()
-        cols = ["case", "seed", "offset_um", "variant", "requests", "replan_count", "guard_pair", "slide_stop",
-                "samples", *replan.LOADS, *policy.FIELDS, *("lift_"+k for k in retention_score.FIELDS)]
-        scores = csv.DictWriter(table, fieldnames=cols, extrasaction="ignore")
-        scores.writeheader()
-        for item in results:
-            trajectory.writerows(dict(r, case=item["case"]) for r in item.pop("trace"))
-            scores.writerow(dict(item, **{"lift_"+k: v for k, v in item["lift"].items()}))
+    _write_tables(run, results)
     protocol = dict(compiler_flag=pi05.FIXED_KERNELS, controller="primed", split=adapt.digest(source["pins"]),
                     grid=mode, offsets_um=OFFSETS, axis="x", nodes=96, window=4, chunk=16, horizon=28, fps=30,
                     after_first=16, progressive=True, adapters=source["adapters"], weights=pi05.REVISION,
