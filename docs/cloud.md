@@ -687,6 +687,28 @@ The three A100 workers repeat the original pairs with live inference. The picker
 
 Check `matched_reference` on every fixed run and `matched_reset` and `matched_first` on every live run against the original offset recordings. The [checker](../cloud/offset.py) compares the left clip with the paired fixed tape, including previews. Later predictions may differ as the controller observes its own motion.
 
+### Lateral alignment
+
+Use a fresh GitHub draft and the three private [fixed-speed controls](#live-arms-with-fixed-clips). Both commands share the `lateral` phase. Each starts one CPU worker per start. Each worker pairs the uncorrected approach with a translated one at −25, 0 and +25 µm along X. Repeat an individual worker with plate A or B and grid `valid1`, or plate A and `valid2`.
+
+Run the known-offset comparison first.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run lateral --plate AB --grid all --tool hook --fixed-kernels --primed --video-draft $tag
+```
+
+For each start, take the smallest `gap_m` over its three offsets separately for each controller. Proceed to wrist estimation only if all three worst cases improve, all nine pairs retain through the hold, and all zero-shift trials and reference controls match. Report each signed change even if the minimum improves. Resolution is limited to one mesh and timestep.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run wrist --plate AB --grid all --tool hook --fixed-kernels --primed --video-draft $tag
+```
+
+[The controller](../src/simulation/policy.cpp) takes the first two arm targets followed by a separate signed displacement in µm. It preserves targets 0–2, applies half the displacement at target 3 and the full amount at 4. Both tool mounts move in the same world direction. It checks each preview and lift target against the nominal pose by forward kinematics. Seating speed stays at 1.775 strides and both clips follow the fixed schedule. The picker rises 1.50 mm from the corrected seat.
+
+[The wrist estimator](../src/simulation/wrist.cpp) uses the two 640 × 360 wrist views at reset. A centered render at the same joints supplies a nominal image and two render-only calibration views at ±40 µm. The estimator fits the signed change in RGB relative to nominal. It checks each wrist and the pooled fit, rejects disagreements over 10 µm or opposite directions and limits the accepted translation to ±25 µm. Rejection leaves the path unchanged. The controller sees no labels from the shifted fixture. These exact simulated calibration conditions omit camera noise and calibration drift.
+
+Read `vision.fused_um` before clipping and `correction_um` after clipping in the corrected rows of `summary.json`. Use `trajectory.csv` to check measured mount motion at matched steps. The reset views are temporary. [The paired audit](../cloud/lateral.py) verifies the reset, first interval, clips, controls and lift. No model calls or training.
+
 ### Live arms with fixed clips
 
 Phase `livearms` uses the three [picker correction](#picker-clearance-on-b1) recordings to check the starting images, first predictions and fixed-speed trajectories. It also needs the two private adapters and their original split. Set `$tag` to a fresh GitHub draft.
