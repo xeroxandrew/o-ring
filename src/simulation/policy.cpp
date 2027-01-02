@@ -122,7 +122,11 @@ double lift_height(int k) {
 void append_lift(PreviewPlan& plan) {
   if(!plan.lifting() || plan.crossed.size()!=PreviewPlan::handoff_frames/4)
     throw std::runtime_error("Missing seated prefix");
-  const State seat=plan.crossed.back()[3];
+  const auto& last=plan.crossed.back();
+  const State seat=last[3];
+  if(seat[6]!=0 || seat[13]!=0 || !std::all_of(last.begin()+1,last.begin()+7,
+                                               [&](const State& q){ return q==seat; }))
+    throw std::runtime_error("Lift requires a stationary closed seat");
   for(int frame=PreviewPlan::handoff_frames;frame<plan.frames;frame+=4) {
     auto& chunk=plan.crossed.emplace_back();
     for(int j=0;j<16;++j) chunk[j]=lifted_target(seat,lift_height(frame+j));
@@ -509,6 +513,13 @@ void test_lift_path() {
   const std::string bytes(reinterpret_cast<const char*>(original.data()),sizeof original);
   std::istringstream in(bytes);
   auto plan=PreviewPlan::bounded("lift",&in,"--retention");
+  for(const auto code:{"fixed","seat"}) {
+    std::istringstream pair(bytes.substr(0,2*sizeof(State)));
+    const auto offset=PreviewPlan::bounded(code,&pair,"--offset");
+    if(!offset.offset_test() || !offset.start || !offset.replan_test ||
+       (offset.fixed_speed>0)!=(std::string_view(code)=="fixed"))
+      throw std::runtime_error("Changed alignment handoff");
+  }
   append_lift(plan);
   if(!plan.lifting() || !plan.replan_test || plan.crossed.size()!=7 ||
      !std::equal(original.begin(),original.end(),plan.crossed.begin()))
@@ -653,6 +664,7 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
   const auto& knots=preview?plan:tape;
   const bool live=preview && cam && !mixed && !isolation.cached() && !isolation.fixed_speed &&
                   isolation.crossed.empty();
+  PreviewPlan suffix;
   std::unique_ptr<mjData,decltype(&mj_deleteData)> observation(live?mj_makeData(m):nullptr,mj_deleteData);
   if(live && !observation) throw std::runtime_error("Missing observation buffer");
   double moved[2]{},finger[2]{};
@@ -662,8 +674,9 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
     if(step!=begin) throw std::runtime_error("Policy timing drift");
     m->opt.timestep=frame?dt:dt/clock.ratio;
     const bool refresh_now=preview && frame%window==0;
+    const bool request_now=refresh_now && live && (!isolation.offset_test() || frame<PreviewPlan::handoff_frames);
     if(refresh_now) {
-      if(live) {
+      if(request_now) {
         // The controller needs the previous solve's friction constraints.
         // Read the current pose on a copy so step1 cannot overwrite them.
         mj_copyData(observation.get(),m,d);
@@ -675,6 +688,16 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
         isolation.apply(frame,tape.back(),tape.size()>1?&tape[tape.size()-2]:nullptr);
       } else if(receiver) {
         tape.push_back(receiver->at(frame/window).get());
+      } else if(isolation.offset_test() && frame>=PreviewPlan::handoff_frames) {
+        // Only the executed approach determines the lift. No new prediction
+        // or plate position is available to this part of the controller.
+        if(frame==PreviewPlan::handoff_frames) {
+          suffix=isolation;
+          suffix.crossed=tape;
+          append_lift(suffix);
+          check_lift(m,suffix);
+        }
+        tape.push_back(suffix.crossed.at(frame/window));
       } else if(!isolation.crossed.empty()) {
         tape.push_back(isolation.crossed.at(frame/window));
       } else if(isolation.fixed_speed) {
@@ -704,12 +727,19 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
     const auto state=drive.read(d);
     write_calibration(views,m,d,ring,frame);
     if(cam) {
-      if(refresh_now && live) {
+      if(request_now) {
         auto images=cam->images;
         cam->capture(d);
         if(state!=drive.read(observation.get()) || images!=cam->images)
           throw std::runtime_error("Live tracker observation mismatch");
       } else cam->capture(d);
+      if(isolation.offset_test() && !frame) {
+        // Pair the raw, unannotated reset views before evaluating outcomes.
+        std::ofstream initial_views(frames/"reset.rgb",std::ios::binary);
+        for(const auto& image:cam->images)
+          initial_views.write(reinterpret_cast<const char*>(image.data()),image.size());
+        if(!initial_views) throw std::runtime_error("Missing offset reset observations");
+      }
       const std::string label=validation?caption:replay?plate+"   "+controller+"   "+placement+
           (margins?"   "+std::to_string(1e6*dt)+" us":""):
           impact?plate+"   "+std::to_string(nodes)+(shifted?" shifted":" nodes")+
@@ -940,6 +970,7 @@ void test_contact_targets() {
 
 int main(int argc,char** argv) try {
   if(argc==2 && std::string_view(argv[1])=="--test") {
+    oring::variation::test_plate_offset();
     test_clock();
     test_load_intervals();
     test_lift_retention();
@@ -964,21 +995,25 @@ int main(int argc,char** argv) try {
   const bool replay=argc>=7 && argc<=9 && std::string_view(argv[4])=="--replay";
   const bool script=argc==13 && std::string_view(argv[8])=="--paths-script";
   const bool isolate=(argc==11 || argc==12) && std::string_view(argv[8])=="--preview";
-  const auto variant=(argc==11 || argc==12)?std::string_view(argv[8]):std::string_view{};
+  const bool offset=argc==13 && std::string_view(argv[8])=="--offset";
+  const auto variant=(argc==11 || argc==12 || offset)?std::string_view(argv[8]):std::string_view{};
   const bool fixed=variant=="--fixed-speed",cross=variant=="--cross",measured=variant=="--measured";
   const bool retention=variant=="--retention";
-  const bool bounded=fixed || cross || measured || retention || variant=="--bounded" || variant=="--replan" ||
+  const bool bounded=fixed || cross || measured || retention || offset || variant=="--bounded" || variant=="--replan" ||
                      variant=="--replan-full" || variant=="--steer";
   const int handoff=bounded?16:variant=="--handoff-fine"?4:variant=="--handoff"?1:0;
   if(argc!=3 && !replay && argc!=8 && argc!=9 && argc!=11 && !script && !isolate && !handoff && !grid)
     throw std::runtime_error("Invalid policy arguments");
-  auto model=oring::variation::load(argv[1],replay?argv[6]:"");
+  const std::string_view shift=offset?argv[12]:"0";
+  if(shift!="-25" && shift!="0" && shift!="25") throw std::runtime_error("Invalid plate offset");
+  const int plate_um=shift=="0"?0:shift=="25"?25:-25;
+  auto model=oring::variation::load(argv[1],replay?argv[6]:"",plate_um);
   auto* m=model.get();
   // Only saved or model-free seating commands use the denser fixture.
   const bool dense=fixed?std::string_view(argv[10])=="dense":
                    variant=="--replan-full" && std::string_view(argv[10])=="seat" &&
                    m->nflex==1 && m->flex_vertnum[0]==144;
-  if((fixed || cross || measured || retention) && (m->nflex!=1 || m->flex_vertnum[0]!=(dense?144:96)))
+  if((fixed || cross || measured || retention || offset) && (m->nflex!=1 || m->flex_vertnum[0]!=(dense?144:96)))
     throw std::runtime_error("Unexpected seating mesh");
   std::unique_ptr<mjData,decltype(&mj_deleteData)> d(mj_makeData(m),mj_deleteData);
   if(!d) throw std::runtime_error("Missing policy state");
@@ -1089,13 +1124,14 @@ int main(int argc,char** argv) try {
   // oring_policy scene output frames plate refined 4 seed --measured mode measured pairs.bin
   // oring_policy scene output frames plate refined 4 seed --cross mode base|arms|clips|both tapes.bin
   // oring_policy scene output frames plate refined 4 seed --retention mode lift prefix.bin
+  // oring_policy scene output frames plate refined 4 seed --offset mode fixed|seat pair.bin -25|0|25
   const auto counts=argc==12?std::optional<std::string_view>(argv[11]):std::nullopt;
   PreviewPlan isolation;
   if(bounded) {
     if(seed==2008) throw std::runtime_error("Unexpected handoff start");
     std::ifstream input;
-    if(argc==12) input.open(argv[11],std::ios::binary);
-    isolation=PreviewPlan::bounded(argv[10],argc==12?&input:nullptr,variant);
+    if(argc==12 || offset) input.open(argv[11],std::ios::binary);
+    isolation=PreviewPlan::bounded(argv[10],argc==12 || offset?&input:nullptr,variant);
     if(retention) {
       append_lift(isolation);
       check_lift(m,isolation);
@@ -1125,6 +1161,14 @@ int main(int argc,char** argv) try {
     if(isolation.cached()) tape.push_back(isolation.targets(std::cin));
     const oring::capture::Trial trial{plate,"deposit",placement,dense?144:96,oring::capture::report_step};
     oring::collection::scene(m,trial,argv[2],argv[7]);
+    if(offset) {
+      const int floor=mj_name2id(m,mjOBJ_GEOM,"groove_floor");
+      if(floor<0) throw std::runtime_error("Missing groove floor");
+      const double dx=m->body_pos[3*m->geom_bodyid[floor]]*1e6;
+      std::ofstream measured_shift(fs::path(argv[2])/"plate_um.txt");
+      if(!(std::abs(dx-plate_um)<1e-8) || !(measured_shift<<std::setprecision(17)<<dx))
+        throw std::runtime_error("Incorrect compiled displacement");
+    }
   }
   const bool first_command=argc==9;
   if(first_command && (std::string_view(argv[8])!="--first-command" || (task!="ring" && task!="refined")))

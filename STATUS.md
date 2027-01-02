@@ -1,5 +1,38 @@
 # Results
 
+## Matched plate offsets
+
+**Fixed speed retained the ring in 9/9 trials. Live π0.5 retained it in 8/9.** Both passed at every nominal start. When the plate moved 25 µm toward the receiver on B1, the live approach stopped before lift. Fixed speed had more clearance in all six shifted pairs.
+
+Each cell gives **fixed / live** minimum swept clearance in µm after the blade bend allowance. Larger is better. Each video shows the three offsets in column order.
+
+| Start | −25 µm | 0 µm | +25 µm |
+|---|---:|---:|---:|
+| [A1](https://github.com/xeroxandrew/o-ring/releases/download/station-plate-offsets/hook-a-9a50bb494012.mp4) | 33.15 / 30.59 | 30.72 / 33.51 | 5.98 / 4.11 |
+| [A2](https://github.com/xeroxandrew/o-ring/releases/download/station-plate-offsets/hook-a-f04413174440.mp4) | 33.20 / 23.63 | 56.50 / 48.37 | 47.08 / 38.80 |
+| [B1](https://github.com/xeroxandrew/o-ring/releases/download/station-plate-offsets/hook-b-7c8be324b883.mp4) | 33.11 / 23.51 | 31.21 / 21.48 | 6.47 / **stop** |
+
+### Where B1 stopped
+
+At +25 µm the left shaft used up its clearance after 164.643 ms, between the second and third scheduled predictions. The tip still had 29.03 µm of swept clearance. The [guard](src/physics/policy.h) stopped the approach when the shaft bound fell just below the bend allowance. The video rounds this margin to −0.000 µm. No rigid strike was detected. The lift never started.
+
+At the same offset, fixed speed kept 6.47 µm of clearance. All 17 trials that reached the [common 1.50 mm lift](#how-we-checked-retention) held for 133.331 ms. The lowest rise during a hold was 1,492.96 µm. Worst slip was 5.41 µm.
+
+### What the controller changed
+
+The [C++ fixture](src/physics/calibration.h) moved the plate and seated ring together along X. Within a start, the arms kept their reset joints and first two arm targets. Each pair began with identical camera images, and each offset used the same random draws. The overhead image stayed identical at reset. Both wrist images changed with every shift. All six changes reached the processed model inputs and changed the first prediction.
+
+The [seating controller](src/simulation/handoff_guards.h) keeps the original insertion direction. It limits the model’s requested arm speed to 1.70–1.85 times the first arm displacement per command, then stops at a common depth. Fixed speed uses 1.775 and a preset clip schedule.
+
+- **A1 and A2.** All 72 shifted arm predictions for targets 2–10 changed. Each still hit the same speed limit as at zero offset. The arm targets and their previews stayed identical. The clip commands changed.
+- **B1.** At −25 µm, arm targets 8–10 changed. At +25 µm, the first model-controlled picker step switched from 1.70 to 1.85. The initial clip commands also changed. Isolate the two effects before attributing the stop to either one.
+
+These are three calibrated starts. A used the 49-update adapter and B the one-update adapter. Compare controllers within each start. The test covers seating and a scripted local lift. It cannot establish the value of learned lateral correction or feedback during lift.
+
+Three A100 workers ran concurrently at [`4e4cf95`](https://github.com/xeroxandrew/o-ring/commit/4e4cf9537d66526326c1799e3d06c77fce2ce25e) with fixed kernels, 96 aligned nodes, 0.390625 µs steps and the progressive floor. Each build passed 20 native tests. All 18 C++ replays matched, including the guard stop. All six nominal runs reproduced the [earlier lift results](#lift-after-seating), and all 12 nominal predictions matched the [live recordings](#replan-clearance).
+
+[All three recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-plate-offsets) · [Run the comparison](docs/cloud.md#matched-plate-offsets)
+
 ## Lift after seating
 
 **All eight approaches retained the ring at all three starts.** The extra 15.818 ms of [four-pad contact on A1](#compared-with-repeating-the-first-prediction) from updating the arms made no difference to the retention verdict. Fixed speed and a [stride from measured joints](#starting-without-the-scripted-pair) also passed without any π0.5 commands.

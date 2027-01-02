@@ -74,7 +74,7 @@ struct Reaction {
 struct Inspection {
   int hits=0;
   bool clear=true;
-  Inspection(const mjtNum* p,int n,double floor) {
+  Inspection(const mjtNum* p,int n,double floor,double center_x=0) {
     static const auto probes=[] {
       std::array<std::array<double,2>,128> a{};
       for (int i=0;i<128;++i) {
@@ -93,13 +93,13 @@ struct Inspection {
       const auto project=[&](double u,double v){
         return rr>0?std::clamp((x*(u-a[0])+y*(v-a[1]))/rr,0.,1.):0.;
       };
-      const double s=project(0,0);
-      if (std::hypot(a[0]+s*x,a[1]+s*y)>.01626+section ||
-          std::max(std::hypot(a[0],a[1]),std::hypot(b[0],b[1]))<.01225-section) continue;
+      const double s=project(center_x,0);
+      if (std::hypot(a[0]-center_x+s*x,a[1]+s*y)>.01626+section ||
+          std::max(std::hypot(a[0]-center_x,a[1]),std::hypot(b[0]-center_x,b[1]))<.01225-section) continue;
       clear=false;
       for (int j=0;j<128;++j) {
         if (blocked[j]) continue;
-        const auto [u,v]=probes[j];
+        const double u=probes[j][0]+center_x,v=probes[j][1];
         const double t=project(u,v);
         // For a sloping edge, the nearest point can be at a probe end.
         const double dz=b[2]-a[2],z=a[2]+t*dz;
@@ -318,6 +318,12 @@ inline void test() {
   const Inspection high(v.data(),96,.0053);
   if (full.hits!=128 || full.clear || partial.hits==0 || partial.hits==128 || partial.clear ||
       high.hits || !high.clear) throw std::runtime_error("Groove probe failed");
+  // A point just beyond the outermost probe moves into range only when
+  // the plate moves toward it. Test the wider conservative bound too.
+  const mjtNum near[]{radius+section+10e-6,0,.007},far[]{.01626+section+10e-6,0,.007};
+  if (Inspection(near,1,.0053,-25e-6).hits || Inspection(near,1,.0053,25e-6).hits!=1 ||
+      !Inspection(far,1,.0053,-25e-6).clear || Inspection(far,1,.0053,25e-6).clear)
+    throw std::runtime_error("Misplaced groove probe or bound");
   const Trial t{"A","deposit","nominal",96,report_step};
   Script script{t,0};
   const Script baseline{{"A","tray","nominal",96,report_step},0};

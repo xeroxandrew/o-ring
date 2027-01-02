@@ -33,7 +33,7 @@ inline double segment(double x,double z,double u,double v) {
 
 struct Groove {
   double floor,top,inner;
-  double half_x=.030,half_y=.023;
+  double half_x=.030,half_y=.023,center_x=0;
   // Each wall plane encloses a prism on the plate only. Use a
   // separating axis when the complete tool part is past its edge.
   double outside(double x,double y,double dx,double dy) const {
@@ -104,6 +104,9 @@ struct Sweep {
   Point prev_a{},prev_b{};
   double previous=std::numeric_limits<double>::infinity();
   double update(const Groove& plate,Point a,Point b) {
+    // The rim, island and plate extents use plate-local coordinates.
+    a[0]-=plate.center_x;
+    b[0]-=plate.center_x;
     const double away=plate.outside((a[0]+b[0])/2,(a[1]+b[1])/2,
                                     std::abs(a[0]-b[0])/2,std::abs(a[1]-b[1])/2);
     const double gap=(away>radius+.001?away:std::max(away,plate.distance(a,b)))-radius;
@@ -117,7 +120,8 @@ struct Box {
   int geom;
   std::array<Point,8> corners{};
   double previous=std::numeric_limits<double>::infinity();
-  double update(const Groove& plate,const mjtNum* p,const mjtNum* rot,const mjtNum* half) {
+  double update(const Groove& plate,const mjtNum* world,const mjtNum* rot,const mjtNum* half) {
+    const Point p{world[0]-plate.center_x,world[1],world[2]};
     Point extent{};
     double travel=0;
     for (int i=0;i<8;++i) {
@@ -177,7 +181,7 @@ struct Clearance {
       throw std::runtime_error("Missing tool or plate geometry");
     plate={m->geom_pos[3*floor+2]+m->geom_size[3*floor+2],
            m->geom_pos[3*island+2]+m->geom_size[3*island+1],m->geom_size[3*island],
-           m->geom_size[3*floor],m->geom_size[3*floor+1]};
+           m->geom_size[3*floor],m->geom_size[3*floor+1],m->body_pos[3*m->geom_bodyid[floor]]};
     // The probe site marks its distal cap. A clip's site stays fixed at
     // the jaw midpoint, so measure the moving terminal sphere directly.
     tip_geom=m->geom_type[terminal]==mjGEOM_SPHERE ? terminal : -1;
@@ -254,8 +258,19 @@ inline void test_clearance() {
   check(cap.update(plate,q,q),-.00001);
   const mjtNum blade[]{.000038,.00036,.00115},identity[]{1,0,0,0,1,0,0,0,1};
   const mjtNum center[]{plate.inner+.000088,0,.0068};
+  const mjtNum aligned[]{f.x,-f.y,0,f.y,f.x,0,0,0,1};
   Box upright{0};
   check(upright.update(plate,center,identity,blade),.00005);
+  for(double dx:{-25e-6,25e-6}) {
+    auto shifted=plate;
+    shifted.center_x=dx;
+    // A fixed tool at +X gets closer to the island as it moves right.
+    check(Box{0}.update(shifted,center,identity,blade),.00005-dx);
+    const Point tip{-center[0],0,center[2]};
+    check(Sweep{-1,blade[0],0}.update(shifted,tip,tip),.00005+dx);
+    const mjtNum translated[]{f.x*(f.offset-.000088)+dx,f.y*(f.offset-.000088),.0068};
+    check(Box{0}.update(shifted,translated,aligned,blade),.00005);
+  }
   const double c=std::cos(.01),s=std::sin(.01);
   const mjtNum tilted[]{c,0,s,0,1,0,-s,0,c};
   const double gap=.000088-c*blade[0]-s*blade[2];
@@ -263,7 +278,6 @@ inline void test_clearance() {
   check(Box{0}.update(plate,center,tilted,blade),gap);
   check(upright.update(plate,center,tilted,blade),(.00005+gap-travel)/2);
   const mjtNum outer[]{f.x*(f.offset-.000088),f.y*(f.offset-.000088),.0068};
-  const mjtNum aligned[]{f.x,-f.y,0,f.y,f.x,0,0,0,1};
   check(Box{0}.update(plate,outer,aligned,blade),.00005);
   const mjtNum low[]{.014,0,plate.floor+blade[2]-.00001};
   check(Box{0}.update(plate,low,identity,blade),-.00001);
