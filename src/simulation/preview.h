@@ -63,7 +63,10 @@ struct PreviewPlan {
   bool enabled() const { return frames!=0; }
   bool lifting() const { return frames==lift_frames; }
   bool offset_test() const { return lifting() && start.has_value(); }
-  bool lateral() const { return code=="lateral" || code=="early"; }
+  static bool lateral_mode(std::string_view mode) {
+    return mode=="lateral" || mode=="early" || mode=="short" || mode=="lead";
+  }
+  bool lateral() const { return lateral_mode(code); }
   bool cached() const { return frames==1 && code!="script" && code!="111"; }
 
   // Zero selects the original single interval. Both handoff grids keep
@@ -160,7 +163,7 @@ struct PreviewPlan {
   static PreviewPlan bounded(std::string_view code,std::istream* in,std::string_view mode="--bounded") {
     if(mode=="--offset") {
       // The controller gets the requested translation, never the fixture label.
-      if(in && (code=="lateral" || code=="early")) {
+      if(in && lateral_mode(code)) {
         static_assert(sizeof(double)==8 && std::numeric_limits<double>::is_iec559);
         PreviewPlan result{code,{},lift_frames,Chunk{},true,1.775};
         for(int j:{0,1}) (*result.start)[j]=read_stride_state(*in);

@@ -137,15 +137,18 @@ void append_lift(PreviewPlan& plan) {
   }
 }
 
-// Advance the same two-interval ramp by one frame. Both plans keep targets
-// 0 and 1. The early plan changes the first Hermite interval via preview 2.
+// The short and lead schedules both arrive at target 2. Only lead shifts
+// target 1. Preview 2 also affects the first Hermite interval.
 double lateral_shift(const PreviewPlan& plan,int k) {
-  const int start=plan.code=="early"?1:2;
-  return plan.correction_um*1e-6*oring::capture::ramp(k,start,start+2);
+  const int finish=plan.code=="lateral"?4:plan.code=="early"?3:2;
+  const int start=finish-(plan.code=="short"?1:2);
+  return plan.correction_um*1e-6*oring::capture::ramp(k,start,finish);
 }
 
 void plan_lateral(PreviewPlan& plan) {
   for(int frame=0;frame<PreviewPlan::handoff_frames;frame+=4) {
+    // Derive the entire approach from the original pair before translating
+    // any commands. Feeding a shifted target 1 back would change every stride.
     auto& chunk=plan.crossed.emplace_back(plan.fixed_targets(frame));
     for(int i=0;i<16;++i) {
       const double dx=lateral_shift(plan,frame+i);
@@ -652,35 +655,40 @@ void test_lateral() {
     catch(const std::runtime_error&) { return; }
     throw std::runtime_error("Accepted invalid lateral input");
   };
-  for(auto code:{"lateral","early"}) {
+  struct Schedule { std::string_view code; std::array<double,4> weights; };
+  constexpr Schedule schedules[]{
+    {"lateral",{0,0,0,.5}},{"early",{0,0,.5,1}},
+    {"short",{0,0,1,1}},{"lead",{0,.5,1,1}}
+  };
+  for(const auto& schedule:schedules) {
     for(double bad:{-25.01,25.01,std::numeric_limits<double>::infinity(),
                     std::numeric_limits<double>::quiet_NaN()})
-      reject(code,input(bad));
-    reject(code,row+row);
-    reject(code,input(0)+"x");
+      reject(schedule.code,input(bad));
+    reject(schedule.code,row+row);
+    reject(schedule.code,input(0)+"x");
   }
+  reject("unknown",input(0));
   reject("fixed",input(0));
   std::istringstream in(row+row);
   auto fixed=PreviewPlan::bounded("fixed",&in,"--offset");
   for(int frame=0;frame<16;frame+=4) fixed.crossed.push_back(fixed.fixed_targets(frame));
   append_lift(fixed);
-  for(std::string_view code:{"lateral","early"}) for(double um:{-25.,0.,8.125,25.}) {
+  for(const auto& [code,weights]:schedules) for(double um:{-25.,0.,8.125,25.}) {
     std::istringstream stream(input(um));
     auto plan=PreviewPlan::bounded(code,&stream,"--offset");
     plan_lateral(plan);
     if(!plan.offset_test() || !plan.lateral() || plan.code!=code || plan.fixed_speed!=1.775 ||
        plan.correction_um!=um || plan.crossed.size()!=7)
       throw std::runtime_error("Unexpected lateral plan");
-    const int half=code=="early"?2:3;
     for(int c=0;c<7;++c) for(int i=0;i<16;++i) {
       const int k=4*c+i;
+      const double dx=um*1e-6*(k<4?weights[k]:1.);
       const auto& target=plan.crossed[c][i];
       const auto& base=fixed.crossed[c][i];
-      if((!um || k<half) && std::memcmp(target.data(),base.data(),sizeof(State)))
+      if(dx==0 && std::memcmp(target.data(),base.data(),sizeof(State)))
         throw std::runtime_error("Lateral plan changed an unshifted target");
       if(i<12 && c && (c!=4 || i<3) && target!=plan.crossed[c-1][i+4])
         throw std::runtime_error("Changed lateral preview at refresh");
-      const double dx=um*1e-6*(k<half?0:k==half?.5:1);
       for(int arm:{0,7}) {
         const double pitch=(arm?55:79)*std::numbers::pi/180;
         const auto expected=oring::Arms::solve(.06+(arm?dx:-dx),.06+(c>=4 && !arm?lift_height(k):0),pitch);
@@ -691,7 +699,7 @@ void test_lateral() {
       }
     }
   }
-  // With a moving opening only knots 2 and 3 may differ across schedules.
+  // Check the moving approach, including every preview and the lift.
   auto moving=[&](std::string_view code) {
     std::istringstream stream(input(25.));
     auto plan=PreviewPlan::bounded(code,&stream,"--offset");
@@ -699,14 +707,27 @@ void test_lateral() {
     plan_lateral(plan);
     return plan;
   };
+  auto compare=[](const PreviewPlan& from,const PreviewPlan& to,int first,int last) {
+    if(from.start!=to.start) throw std::runtime_error("Changed the stride input");
+    for(int c=0;c<7;++c) for(int i=0;i<16;++i) {
+      const auto& a=from.crossed[c][i];
+      const auto& b=to.crossed[c][i];
+      const int k=4*c+i;
+      const bool changed=std::memcmp(a.data(),b.data(),sizeof(State))!=0;
+      if(changed!=(first<=k && k<=last) || a[6]!=b[6] || a[13]!=b[13])
+        throw std::runtime_error("Early translation changed unrelated commands");
+    }
+  };
   const auto current=moving("lateral"),early=moving("early");
-  for(int c=0;c<7;++c) for(int i=0;i<16;++i) {
-    const auto& a=current.crossed[c][i];
-    const auto& b=early.crossed[c][i];
-    const bool changed=std::memcmp(a.data(),b.data(),sizeof(State))!=0;
-    if(changed!=(c==0 && (i==2 || i==3)) || a[6]!=b[6] || a[13]!=b[13])
-      throw std::runtime_error("Early translation changed unrelated commands");
-  }
+  const auto short_ramp=moving("short"),lead=moving("lead");
+  compare(current,early,2,3);
+  compare(early,short_ramp,2,2);
+  compare(short_ramp,lead,1,1);
+  std::vector<Chunk> sent(1);
+  refresh(sent,0,lead.crossed.front());
+  const auto first=segment(sent,0);
+  if(first.start!=short_ramp.crossed[0][0] || first.end!=lead.crossed[0][1] || first.next!=short_ramp.crossed[0][2])
+    throw std::runtime_error("Changed the first lead interval");
 }
 
 void test_lift_path() {
@@ -1362,7 +1383,7 @@ int main(int argc,char** argv) try {
   // oring_policy scene output frames plate refined 4 seed --measured mode measured pairs.bin
   // oring_policy scene output frames plate refined 4 seed --cross mode base|arms|clips|both tapes.bin
   // oring_policy scene output frames plate refined 4 seed --retention mode lift prefix.bin
-  // oring_policy scene output frames plate refined 4 seed --offset mode fixed|seat|picker|arms|lateral|early pair.bin -25|0|25
+  // oring_policy scene output frames plate refined 4 seed --offset mode fixed|seat|picker|arms|lateral|early|short|lead pair.bin -25|0|25
   // oring_policy scene output frames B refined 4 2007 --isolate valid1 variant tapes.bin 16|32
   // oring_policy scene output frames plate refined 4 seed --receiver mode fixed|arms|clip|recorded pair.bin
   const auto counts=argc==12?std::optional<std::string_view>(argv[11]):std::nullopt;
