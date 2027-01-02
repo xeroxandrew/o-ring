@@ -52,6 +52,8 @@ All eight [seating strategies](STATUS.md#lift-after-seating) retained the ring o
 
 With [the plate shifted under fixed arm starts](STATUS.md#matched-plate-offsets), fixed speed retained the ring in 9/9 trials and live π0.5 in 8/9. At +25 µm on B1, the live picker ran out of shaft clearance before lift. Fixed speed kept 6.47 µm. [Watch B1](https://github.com/xeroxandrew/o-ring/releases/download/station-plate-offsets/hook-b-7c8be324b883.mp4) · [All three starts](https://github.com/xeroxandrew/o-ring/releases/tag/station-plate-offsets)
 
+[Changing only the left clip schedule](STATUS.md#picker-clearance-on-b1) restored 9/9 with live feedback. The B1 stop tracked the clip commands at both timesteps. Changing the first arm speed alone still triggered the guard. [Watch the clip swaps](https://github.com/xeroxandrew/o-ring/releases/download/station-offset-clearance/hook-b-726ebe79d666.mp4) · [Corrected B1](https://github.com/xeroxandrew/o-ring/releases/download/station-offset-clearance/hook-b-eb5003960f79.mp4) · [All seven recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-offset-clearance)
+
 ## Run the station
 
 Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5. See the [contact and camera checks](docs/cloud.md#contact-and-camera-checks) to reproduce the refinement. For [repeatable first predictions](STATUS.md#first-prediction-across-workers), use [the same compiler setting](docs/cloud.md#first-prediction-across-workers) on both runs.
