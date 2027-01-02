@@ -60,6 +60,8 @@ With [both clips fixed](STATUS.md#live-arms-with-fixed-clips), fixed speed and l
 
 [Aligning both tools from the wrist views](STATUS.md#lateral-alignment) raised worst clearance from 5.98 to 9.22 µm. Using the exact shift gave 9.47 µm. All nine wrist-guided lifts retained the ring, though two placements lost clearance. [Watch B1](https://github.com/xeroxandrew/o-ring/releases/download/station-lateral-alignment/hook-b-6868b6391a79.mp4) · [All six comparisons](https://github.com/xeroxandrew/o-ring/releases/tag/station-lateral-alignment)
 
+[Starting the correction at reset](STATUS.md#wrist-correction-timing) raised the minimum clearance to 25.68 µm. Both 67 ms schedules held the ring in 9/9 cases. The gradual start reduced the largest sampled overshoot from 2.09 to 0.91 µm. [Watch B1](https://github.com/xeroxandrew/o-ring/releases/download/station-early-alignment/hook-b-c917842f11e9.mp4) · [All four schedules](https://github.com/xeroxandrew/o-ring/releases/tag/station-early-alignment)
+
 ## Run the station
 
 Follow the [pretrained evaluation](docs/cloud.md#pretrained-policy) to check the cameras and controls, then run π0.5. See the [contact and camera checks](docs/cloud.md#contact-and-camera-checks) to reproduce the refinement. For [repeatable first predictions](STATUS.md#first-prediction-across-workers), use [the same compiler setting](docs/cloud.md#first-prediction-across-workers) on both runs.

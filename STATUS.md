@@ -1,5 +1,49 @@
 # Results
 
+## Wrist correction timing
+
+**Use the lead ramp as the fixed-speed baseline.** It commands half the wrist correction at 33 ms and the full shift at 67 ms. Across the nine validation cases, the worst swept clearance rose from 9.22 to 25.68 µm. Every schedule held the ring in all nine lifts. This improves clearance on the tested starts. Retention was already 9/9.
+
+### What changed at the tightest pass?
+
+On B1 at +25 µm the wrist estimate requested 19.42 µm. The left mount had moved only 1.01 µm at the 72.07 ms sample with the original schedule. Advancing one frame gave it 11.41 µm at that sample. With the lead ramp it had moved 19.97 µm. The tightest shaft pass moved from 71.87–72.07 ms to 366.67–367.67 ms.
+
+The table gives each approach’s minimum swept clearance in µm after the bend allowance. Read the four [command schedules](docs/cloud.md#wrist-correction-timing) alongside the measurements. Both 67 ms schedules share all targets except the second.
+
+| Start | Plate X (µm) | Current · 133 ms | Earlier · 100 ms | Short · 67 ms | Lead · 67 ms |
+|---|---:|---:|---:|---:|---:|
+| A1 | −25 | 32.244 | 32.244 | 32.246 | 32.243 |
+| A1 | 0 | 30.718 | 30.718 | 30.718 | 30.718 |
+| A1 | +25 | 9.858 | 23.487 | 30.725 | 30.725 |
+| A2 | −25 | 37.411 | 49.041 | 54.803 | 54.803 |
+| A2 | 0 | 56.504 | 56.504 | 56.504 | 56.504 |
+| A2 | +25 | 53.394 | 56.516 | 56.517 | 56.516 |
+| B1 | −25 | 31.217 | 31.217 | 31.220 | 31.217 |
+| B1 | 0 | 31.207 | 31.207 | 31.207 | 31.207 |
+| B1 | +25 | 9.216 | 19.641 | 25.682 | 25.682 |
+
+At −25 µm on A1 and B1, the earlier and lead ramps lost less than 0.001 µm each relative to the current schedule. The left shaft still limits clearance there. The three centered cases reproduced the original controls exactly.
+
+### Why the gradual start?
+
+The largest difference in clearance between the two 67 ms schedules was under 0.003 µm. That is too small to choose between them at this resolution. We used overshoot as a secondary check. Across both mounts on the six shifted cases, the largest sampled overshoot fell from 2.09 µm with the short ramp to 0.91 µm with the lead ramp. The largest sampled excursion in the opposite direction fell from 2.50 µm to below 0.001 µm.
+
+For each sample in the first 150 ms, subtract the uncorrected mount X at the same solve in the [wrist comparison](#wrist-accuracy). Multiply by the sign of the command. Overshoot is the largest excess over the requested distance. The opposite excursion is the magnitude of the most negative value. These are sampled extrema. The swept clearance bound also accounts for the largest blade bend, which can occur later than the closest shaft pass.
+
+All 36 native replays matched. The minimum held rise was 1,493.24 µm and the largest slip was 5.41 µm over a 1.50 mm lift and 133.33 ms hold. The same nine simulated placements, calibration, mesh and timestep were used for all four schedules. Camera noise, mounting drift, finer timesteps and later extraction stages remain untested here.
+
+### Timing videos
+
+Each video shows −25, 0 and +25 µm at 0, 5 and 10 seconds. The lead ramp appears on the right in the second comparison.
+
+| Start | [133 vs 100 ms build](https://github.com/xeroxandrew/o-ring/commit/468fb68c878d26468b4684854e7f260b5344b233) | [67 ms build](https://github.com/xeroxandrew/o-ring/commit/875ab897dab6b049b7e8823bfa9e3bc3782481b8) |
+|---|---|---|
+| A1 | [Current vs earlier](https://github.com/xeroxandrew/o-ring/releases/download/station-early-alignment/hook-a-74456cf779d8.mp4) | [Short vs lead](https://github.com/xeroxandrew/o-ring/releases/download/station-early-alignment/hook-a-5fc05d1f9983.mp4) |
+| A2 | [Current vs earlier](https://github.com/xeroxandrew/o-ring/releases/download/station-early-alignment/hook-a-b456febb3ab6.mp4) | [Short vs lead](https://github.com/xeroxandrew/o-ring/releases/download/station-early-alignment/hook-a-6152533c0074.mp4) |
+| B1 | [Current vs earlier](https://github.com/xeroxandrew/o-ring/releases/download/station-early-alignment/hook-b-4c33d13095db.mp4) | [Short vs lead](https://github.com/xeroxandrew/o-ring/releases/download/station-early-alignment/hook-b-c917842f11e9.mp4) |
+
+[Reproduce](docs/cloud.md#wrist-correction-timing) · [All six recordings](https://github.com/xeroxandrew/o-ring/releases/tag/station-early-alignment)
+
 ## Lateral alignment
 
 **The wrist cameras raised the worst clearance from 5.98 to 9.22 µm.** Giving the controller the exact plate shift raised it to 9.47 µm. Both methods improved the worst case at each of the three starts. All nine wrist-guided lifts, all nine known-offset lifts and both sets of uncorrected controls retained the ring for 133.331 ms.
@@ -38,7 +82,7 @@ The [estimator](src/simulation/wrist.cpp) used one image from each wrist at rese
 
 ### What limited the correction?
 
-On B1 at +25 µm, the left shaft bound reached its minimum between 71.9 and 72.1 ms with wrist guidance. At the end of that interval the mount had moved only 1.0 µm relative to the uncorrected path. It reached the requested 19.42 µm shift by 133.3 ms. Even with the exact shift, the limiting interval was 71.5–71.7 ms. Test an earlier correction before changing the estimator.
+On B1 at +25 µm, the left shaft bound reached its minimum between 71.9 and 72.1 ms with wrist guidance. At the end of that interval the mount had moved only 1.0 µm relative to the uncorrected path. It reached the requested 19.42 µm shift by 133.3 ms. Even with the exact shift, the limiting interval was 71.5–71.7 ms. The [timing comparison](#wrist-correction-timing) uses these same estimates.
 
 Across all 36 runs, the largest forward kinematics error was 0.068 µm. At target 4 both measured mount displacements were within 0.064 µm of their requests. The minimum held rise was 1,493.09 µm and worst slip was 5.41 µm. All 36 C++ replays and all 18 fixed references matched.
 
