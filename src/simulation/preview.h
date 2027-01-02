@@ -52,6 +52,7 @@ struct PreviewPlan {
   double fixed_speed=0;
   std::vector<Chunk> crossed{};
   std::optional<Stride> training_stride{};
+  double correction_um=0;
 
   // One-interval swaps use saved predictions. For the longer handoff
   // the model must see its own observations again at frames 4, 8 and 12.
@@ -61,7 +62,7 @@ struct PreviewPlan {
   static constexpr int isolation_frames=8;
   bool enabled() const { return frames!=0; }
   bool lifting() const { return frames==lift_frames; }
-  bool offset_test() const { return lifting() && crossed.empty(); }
+  bool offset_test() const { return lifting() && start.has_value(); }
   bool cached() const { return frames==1 && code!="script" && code!="111"; }
 
   // Zero selects the original single interval. Both handoff grids keep
@@ -157,6 +158,17 @@ struct PreviewPlan {
   // The separate script client supplies all of its own requests.
   static PreviewPlan bounded(std::string_view code,std::istream* in,std::string_view mode="--bounded") {
     if(mode=="--offset") {
+      // The controller gets the requested translation, never the fixture label.
+      if(in && code=="lateral") {
+        static_assert(sizeof(double)==8 && std::numeric_limits<double>::is_iec559);
+        PreviewPlan result{code,{},lift_frames,Chunk{},true,1.775};
+        for(int j:{0,1}) (*result.start)[j]=read_stride_state(*in);
+        auto& dx=result.correction_um;
+        if(!in->read(reinterpret_cast<char*>(&dx),sizeof dx) || !std::isfinite(dx) || std::abs(dx)>25)
+          throw std::runtime_error("Invalid lateral correction");
+        require_end(*in);
+        return result;
+      }
       if(!in || (code!="seat" && code!="fixed" && code!="picker" && code!="arms"))
         throw std::runtime_error("Invalid alignment controller");
       auto result=code=="fixed"?bounded("fixed",in,"--fixed-speed"):bounded("seat",in,"--steer");

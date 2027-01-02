@@ -7,6 +7,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -112,6 +113,34 @@ class Cameras {
   Cameras(const Cameras&)=delete;
   Cameras& operator=(const Cameras&)=delete;
   ~Cameras() { release(); }
+
+  // Render reference displacements from the centered reset only. Shift the
+  // visual inputs to mjv_updateScene, never the simulation or the cameras.
+  void wrist_calibration(mjData* d,const std::filesystem::path& frames) {
+    const int plate=mj_name2id(m,mjOBJ_BODY,"plate");
+    if(!captured || plate<=0 || m->body_pos[3*plate]!=0 || m->nflex!=1 ||
+       m->flex_dim[0]!=1 || mj_name2id(m,mjOBJ_FLEX,"ring")!=0)
+      throw std::runtime_error("Expected a centered wrist calibration");
+    const auto nominal=images;
+    std::unique_ptr<mjData,decltype(&mj_deleteData)> visual(mj_makeData(m),mj_deleteData);
+    if(!visual) throw std::runtime_error("Missing calibration buffer");
+    for(int sign:{-1,1}) {
+      mj_copyData(visual.get(),m,d);
+      const double dx=sign*40e-6;
+      for(int i=0;i<m->ngeom;++i) if(m->geom_bodyid[i]==plate)
+        visual->geom_xpos[3*i]+=dx;
+      for(int i=0;i<m->flex_vertnum[0];++i)
+        visual->flexvert_xpos[3*(m->flex_vertadr[0]+i)]+=dx;
+      capture(visual.get());
+      std::ofstream out(frames/(sign<0?"minus.rgb":"plus.rgb"),std::ios::binary);
+      out.exceptions(std::ios::failbit|std::ios::badbit);
+      for(const auto& image:images)
+        out.write(reinterpret_cast<const char*>(image.data()),image.size());
+      out.close();
+    }
+    capture(d);
+    if(images!=nominal) throw std::runtime_error("Calibration changed the reset views");
+  }
 
   // Call with current kinematics, before advancing the next physics step.
   void capture(mjData* d) {

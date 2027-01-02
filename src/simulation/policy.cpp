@@ -98,18 +98,22 @@ void refresh(std::vector<Chunk>& plan,int frame,const Chunk& chunk) {
     plan.at((frame+j)/16)[(frame+j)%16]=chunk[j];
 }
 
-// Invert the elbow-up geometry of Arms::solve at the commanded seat.
-// The fixed pitch and radial reach keep the lift vertical for any base
-// yaw. The other wrist axes, both clips and the receiver never change.
-State lifted_target(State q,double rise) {
-  if(rise==0) return q;
-  const double shoulder=q[1],elbow=q[2],pitch=shoulder-elbow-q[3];
+// Invert Arms::solve at one target. Its x coordinate is measured outward
+// from the station, so a world +X shift has opposite signs at the two arms.
+// The planar approach keeps the wrist pitch and both clip channels intact.
+void translate_arm(State& q,int arm,double dx,double rise) {
+  if(dx==0 && rise==0) return;
+  const double shoulder=q[arm+1],elbow=q[arm+2],pitch=shoulder-elbow-q[arm+3];
   const double angle=elbow-shoulder+std::atan2(.060,.245);
   const double fore=std::hypot(.245,.060),reach=.074+.0353+.1347;
   const double x=.340-.020+.264*std::cos(shoulder)-fore*std::cos(angle)-reach*std::cos(pitch);
   const double z=.104+.264*std::sin(shoulder)+fore*std::sin(angle)-reach*std::sin(pitch);
-  const auto next=oring::Arms::solve(x,z+rise,pitch);
-  for(int j=1;j<=3;++j) q[j]=static_cast<float>(next[j]);
+  const auto next=oring::Arms::solve(x+(arm?dx:-dx),z+rise,pitch);
+  for(int j=1;j<=3;++j) q[arm+j]=static_cast<float>(next[j]);
+}
+
+State lifted_target(State q,double rise) {
+  translate_arm(q,0,0,rise);
   return q;
 }
 
@@ -131,6 +135,23 @@ void append_lift(PreviewPlan& plan) {
     auto& chunk=plan.crossed.emplace_back();
     for(int j=0;j<16;++j) chunk[j]=lifted_target(seat,lift_height(frame+j));
   }
+}
+
+// Keep the entire first Hermite interval (targets 0, 0, 1, 2) unchanged.
+// Reach the requested correction by the first refresh and retain it on lift.
+double lateral_shift(double um,int k) {
+  return um*1e-6*oring::capture::ramp(k,2,4);
+}
+
+void plan_lateral(PreviewPlan& plan) {
+  for(int frame=0;frame<PreviewPlan::handoff_frames;frame+=4) {
+    auto& chunk=plan.crossed.emplace_back(plan.fixed_targets(frame));
+    for(int i=0;i<16;++i) {
+      const double dx=lateral_shift(plan.correction_um,frame+i);
+      for(int arm:{0,7}) translate_arm(chunk[i],arm,dx,0);
+    }
+  }
+  append_lift(plan);
 }
 
 // Check every distinct suffix knot using the loaded fixture. Only scratch
@@ -174,6 +195,70 @@ void check_lift(const mjModel* m,const PreviewPlan& plan) {
       throw std::runtime_error("Nonvertical picker target");
     prior=q;
   }
+}
+
+// Compare the exact float32 targets sent to the servos with an unshifted
+// plan, including every overlapping preview and the full lift. Kinematics
+// uses separate scratch data and never moves the physical arms at reset.
+void check_lateral(const mjModel* m,const PreviewPlan& plan,const fs::path& out) {
+  auto base=plan;
+  base.correction_um=0;
+  base.crossed.clear();
+  plan_lateral(base);
+  std::unique_ptr<mjData,decltype(&mj_deleteData)> scratch(mj_makeData(m),mj_deleteData);
+  auto* d=scratch.get();
+  if(!d) throw std::runtime_error("Missing lateral check state");
+  double position_error=0,rotation_error=0;
+  for(int arm:{0,7}) {
+    const std::string prefix=arm?"right_":"left_";
+    const int site=mj_name2id(m,mjOBJ_SITE,(prefix+"tool_tip").c_str());
+    if(site<0) throw std::runtime_error("Missing lateral mount");
+    const int body=m->site_bodyid[site];
+    int joints[6];
+    for(int j=0;j<6;++j) {
+      joints[j]=mj_name2id(m,mjOBJ_JOINT,(prefix+"joint"+std::to_string(j+1)).c_str());
+      if(joints[j]<0) throw std::runtime_error("Missing lateral joint");
+    }
+    auto pose=[&](const State& q,mjtNum* pos,mjtNum* rot) {
+      for(int j=0;j<6;++j) {
+        const int joint=joints[j];
+        const auto* limit=m->jnt_range+2*joint;
+        const double angle=q[arm+j];
+        if(!(limit[0]<=angle && angle<=limit[1]))
+          throw std::runtime_error("Lateral target outside joint range");
+        d->qpos[m->jnt_qposadr[joint]]=angle;
+      }
+      mj_kinematics(m,d);
+      mju_copy4(rot,d->xquat+4*body);
+      mju_rotVecQuat(pos,m->site_pos+3*site,rot);
+      mju_addTo3(pos,d->xpos+3*body);
+    };
+    for(int frame=0;frame<plan.frames;frame+=4) for(int i=0;i<16;++i) {
+      const auto& nominal=base.crossed.at(frame/4)[i];
+      const auto& chunk=plan.crossed.at(frame/4);
+      const auto& q=chunk[i];
+      const double dx=lateral_shift(plan.correction_um,frame+i);
+      for(int j=arm;j<=arm+6;++j) {
+        if((dx==0 || j==arm || j>=arm+4) && q[j]!=nominal[j])
+          throw std::runtime_error("Lateral correction changed a fixed channel");
+        if(i && j<arm+6 && 30*std::abs(q[j]-chunk[i-1][j])>1.5)
+          throw std::runtime_error("Lateral target exceeds speed limit");
+      }
+      mjtNum goal[3],ref[4],actual[3],rot[4],delta[3];
+      pose(nominal,goal,ref);
+      pose(q,actual,rot);
+      goal[0]+=dx;
+      mju_subQuat(delta,rot,ref);
+      const double distance=mju_dist3(actual,goal),angle=mju_norm3(delta);
+      if(!(distance<.5e-6 && angle<1e-6))
+        throw std::runtime_error("Lateral target missed the requested translation");
+      position_error=std::max(position_error,distance);
+      rotation_error=std::max(rotation_error,angle);
+    }
+  }
+  std::ofstream file(out/"lateral.csv");
+  if(!(file<<std::setprecision(17)<<plan.correction_um<<','<<position_error*1e6<<','<<rotation_error<<'\n'))
+    throw std::runtime_error("Missing lateral check output");
 }
 
 // Start smoothing only when the cubic and the new spline can meet at
@@ -550,6 +635,59 @@ void test_receiver(const std::array<Chunk,4>& fixed,const PreviewPlan& lift) {
   reject("fixed",bytes());
 }
 
+void test_lateral() {
+  State q{};
+  for(int arm:{0,7}) {
+    const auto pose=oring::Arms::solve(.06,.06,(arm?55:79)*std::numbers::pi/180);
+    std::copy(pose.begin(),pose.end(),q.begin()+arm);
+  }
+  const std::string row(reinterpret_cast<const char*>(q.data()),sizeof q);
+  auto input=[&](double dx) {
+    return row+row+std::string(reinterpret_cast<const char*>(&dx),sizeof dx);
+  };
+  auto reject=[](std::string_view code,const std::string& bytes) {
+    std::istringstream in(bytes);
+    try { PreviewPlan::bounded(code,&in,"--offset"); }
+    catch(const std::runtime_error&) { return; }
+    throw std::runtime_error("Accepted invalid lateral input");
+  };
+  for(double bad:{-25.01,25.01,std::numeric_limits<double>::infinity(),
+                  std::numeric_limits<double>::quiet_NaN()})
+    reject("lateral",input(bad));
+  reject("lateral",row+row);
+  reject("lateral",input(0)+"x");
+  reject("fixed",input(0));
+  std::istringstream in(row+row);
+  auto fixed=PreviewPlan::bounded("fixed",&in,"--offset");
+  for(int frame=0;frame<16;frame+=4) fixed.crossed.push_back(fixed.fixed_targets(frame));
+  append_lift(fixed);
+  for(double um:{-25.,0.,8.125,25.}) {
+    std::istringstream stream(input(um));
+    auto plan=PreviewPlan::bounded("lateral",&stream,"--offset");
+    plan_lateral(plan);
+    if(!plan.offset_test() || plan.fixed_speed!=1.775 || plan.correction_um!=um || plan.crossed.size()!=7)
+      throw std::runtime_error("Unexpected lateral plan");
+    for(int c=0;c<7;++c) for(int i=0;i<16;++i) {
+      const int k=4*c+i;
+      const auto& target=plan.crossed[c][i];
+      const auto& base=fixed.crossed[c][i];
+      if((!um || k<=2) && std::memcmp(target.data(),base.data(),sizeof(State)))
+        throw std::runtime_error("Lateral plan changed an unshifted target");
+      if(i<12 && c && (c!=4 || i<3) && target!=plan.crossed[c-1][i+4])
+        throw std::runtime_error("Changed lateral preview at refresh");
+      const double dx=um*1e-6*(k<=2?0:k==3?.5:1);
+      for(int arm:{0,7}) {
+        const double pitch=(arm?55:79)*std::numbers::pi/180;
+        const auto expected=oring::Arms::solve(.06+(arm?dx:-dx),.06+(c>=4 && !arm?lift_height(k):0),pitch);
+        for(int j=0;j<7;++j) {
+          if(j>=1 && j<=3 ? std::abs(target[arm+j]-expected[j])>5e-7 : target[arm+j]!=base[arm+j])
+            throw std::runtime_error("Unexpected lateral knot");
+        }
+      }
+    }
+  }
+}
+
 void test_lift_path() {
   const double pitch=79*std::numbers::pi/180;
   const auto angles=oring::Arms::solve(.06,.06,pitch);
@@ -743,6 +881,8 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
         isolation.apply(frame,tape.back(),tape.size()>1?&tape[tape.size()-2]:nullptr);
       } else if(receiver) {
         tape.push_back(receiver->at(frame/window).get());
+      } else if(!isolation.crossed.empty()) {
+        tape.push_back(isolation.crossed.at(frame/window));
       } else if(isolation.offset_test() && frame>=PreviewPlan::handoff_frames) {
         // Only the executed approach determines the lift. No new prediction
         // or plate position is available to this part of the controller.
@@ -753,8 +893,6 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
           check_lift(m,suffix);
         }
         tape.push_back(suffix.crossed.at(frame/window));
-      } else if(!isolation.crossed.empty()) {
-        tape.push_back(isolation.crossed.at(frame/window));
       } else if(isolation.fixed_speed) {
         tape.push_back(isolation.fixed_targets(frame,initial));
       }
@@ -793,7 +931,13 @@ Result run(mjModel* m,mjData* d,Cameras* cam,const fs::path& frames,const std::s
         std::ofstream initial_views(frames/"reset.rgb",std::ios::binary);
         for(const auto& image:cam->images)
           initial_views.write(reinterpret_cast<const char*>(image.data()),image.size());
+        initial_views.close();
         if(!initial_views) throw std::runtime_error("Missing offset reset observations");
+        if(isolation.code=="lateral") {
+          const int id=mj_name2id(m,mjOBJ_BODY,"plate");
+          if(id<=0) throw std::runtime_error("Missing calibration plate");
+          if(m->body_pos[3*id]==0) cam->wrist_calibration(d,frames);
+        }
       }
       const std::string label=validation?caption:replay?plate+"   "+controller+"   "+placement+
           (margins?"   "+std::to_string(1e6*dt)+" us":""):
@@ -1030,6 +1174,7 @@ int main(int argc,char** argv) try {
     test_load_intervals();
     test_lift_retention();
     test_lift_path();
+    test_lateral();
     test_contact_grid();
     test_guard_targets();
     test_guard_trace();
@@ -1188,7 +1333,7 @@ int main(int argc,char** argv) try {
   // oring_policy scene output frames plate refined 4 seed --measured mode measured pairs.bin
   // oring_policy scene output frames plate refined 4 seed --cross mode base|arms|clips|both tapes.bin
   // oring_policy scene output frames plate refined 4 seed --retention mode lift prefix.bin
-  // oring_policy scene output frames plate refined 4 seed --offset mode fixed|seat|picker|arms pair.bin -25|0|25
+  // oring_policy scene output frames plate refined 4 seed --offset mode fixed|seat|picker|arms|lateral pair.bin -25|0|25
   // oring_policy scene output frames B refined 4 2007 --isolate valid1 variant tapes.bin 16|32
   // oring_policy scene output frames plate refined 4 seed --receiver mode fixed|arms|clip|recorded pair.bin
   const auto counts=argc==12?std::optional<std::string_view>(argv[11]):std::nullopt;
@@ -1235,6 +1380,11 @@ int main(int argc,char** argv) try {
       std::ofstream measured_shift(fs::path(argv[2])/"plate_um.txt");
       if(!(std::abs(dx-plate_um)<1e-8) || !(measured_shift<<std::setprecision(17)<<dx))
         throw std::runtime_error("Incorrect compiled displacement");
+    }
+    if(offset && isolation.code=="lateral") {
+      plan_lateral(isolation);
+      check_lateral(m,isolation,argv[2]);
+      check_lift(m,isolation);
     }
   }
   const bool first_command=argc==9;
