@@ -286,8 +286,12 @@ class LaunchTests(unittest.TestCase):
 
     @patch("cloud.launch.command", side_effect=AssertionError)
     def test_clearance_grids_require_matching_plates_and_fixed_kernels(self, command):
+        self.assertEqual(launch.PHASE["receiver"], "receiver")
+        self.assertNotIn("receiver", launch.GPU)
+        self.assertEqual(launch.estimate(dict(self.cfg, phase="receiver")), (24*1440, 24*3722+50))
+        starts_ab = [("A", "valid1"), ("A", "valid2"), ("B", "valid1")]
         cases = [("isolate", "B", [("B", g) for g in ("core16", "core32", "speed16", "speed32")]),
-                 ("adjust", "AB", [("A", "valid1"), ("A", "valid2"), ("B", "valid1")])]
+                 ("adjust", "AB", starts_ab), ("receiver", "AB", starts_ab)]
         for name, plate, starts in cases:
             self.assertEqual(launch._batch_starts(name, plate, "all"), starts)
             for p, g in starts:
@@ -298,12 +302,15 @@ class LaunchTests(unittest.TestCase):
                            dict(plate="B", grid="valid2"), dict(plate="AB", grid="core16"), dict(reload=True),
                            dict(fixed_kernels=False), dict(primed=False), dict(tool="probe"), dict(video_draft=None)):
                 with self.subTest(name=name, change=change), self.assertRaises(launch.Blocked):
-                    launch.launch(dict(phase="adjust"), name, **dict(opts, **change))
+                    launch.launch(dict(phase=launch.PHASE[name]), name, **dict(opts, **change))
+            with self.assertRaises(launch.Blocked):
+                launch.launch(dict(phase="adjust" if name == "receiver" else "receiver"), name, **opts)
         command.assert_not_called()
 
     def test_batches_preflight_all_reservations_and_keep_parallel_successes(self):
         for name, group in (("cross", "fixed"), ("retention", "core"), ("retention", "mix"),
-                            ("retention", "all"), ("offset", "all"), ("adjust", "all"), ("isolate", "all")):
+                            ("retention", "all"), ("offset", "all"), ("adjust", "all"), ("isolate", "all"),
+                            ("receiver", "all")):
             with self.subTest(name=name, group=group):
                 self._check_batch(name, group)
 
@@ -335,23 +342,30 @@ class LaunchTests(unittest.TestCase):
         self._check_worker_inputs(job, execute, replay, "cloud.offset.check_source", "cloud.offset.evaluate")
 
     @patch("subprocess.run")
-    def test_isolation_workers_take_only_recorded_controls(self, execute):
+    def test_cpu_workers_take_only_recorded_controls(self, execute):
         from cloud.worker import make_job
+        for name, workers, plate, grid in (("isolate", 4, "B", "core32"), ("receiver", 3, "A", "valid2")):
+            with self.subTest(name=name):
+                execute.reset_mock()
+                self._check_recorded_worker(make_job, execute, name, workers, plate, grid)
+
+    def _check_recorded_worker(self, make_job, execute, name, workers, plate, grid):
         execute.return_value.stdout = b"log"
         sdk = self.mock_modal()
         with patch.dict("sys.modules", {"modal": sdk}):
-            app, job = make_job("example", "isolate")
+            app, job = make_job("example", name)
         limits = app.function.call_args.kwargs
         self.assertNotIn("gpu", limits)
-        for key, value in dict(block_network=True, max_containers=4, retries=0, cpu=(8, 8),
+        for key, value in dict(block_network=True, max_containers=workers, retries=0, cpu=(8, 8),
                                memory=(16384, 16384), timeout=3600).items():
             self.assertEqual(limits[key], value)
         image = sdk.Image.debian_slim.return_value
+        image.pip_install.assert_called_once_with("pillow==11.2.1", "numpy==1.26.4")
         sources = {call.args[1] for call in image.add_local_file.call_args_list}
-        for mod in ("isolate", "isolate_video", "offset", "offset_video", "replan", "retention_score"):
+        for mod in (name, name+"_video", "offset", "offset_video", "replan", "retention_score"):
             self.assertIn(f"/root/cloud/{mod}.py", sources)
-        replay = dict(controller="primed", experiment="isolate", grid="core32", pins={})
-        self._check_worker_inputs(job, execute, replay, "cloud.isolate.check_source", "cloud.isolate.evaluate", "B")
+        replay = dict(controller="primed", experiment=name, grid=grid, pins={})
+        self._check_worker_inputs(job, execute, replay, f"cloud.{name}.check_source", f"cloud.{name}.evaluate", plate)
 
     @patch("subprocess.run")
     def test_retention_workers_verify_inputs_before_build(self, execute):
@@ -379,7 +393,7 @@ class LaunchTests(unittest.TestCase):
                    dict(replay=dict(replay, parent={})), dict(deadline=0)]
         if "parent" in replay:
             invalid.extend([dict(replay=dict(replay, controller="hold")), dict(replay=dict(replay, summary={"updates": 1}))])
-        if replay["experiment"] == "isolate":
+        if replay["experiment"] in ("isolate", "receiver"):
             invalid.extend(dict(replay=dict(replay, **{k: "bad"})) for k in ("key", "prior_key", "summary", "controller"))
         with patch(check, side_effect=ValueError) as review:
             for change in invalid:
@@ -408,9 +422,9 @@ class LaunchTests(unittest.TestCase):
         opts = dict(plate=plate, grid=group, tool="hook", primed=True, fixed_kernels=True, video_draft="station-"+name)
         gate = Barrier(n, timeout=5)
         caller = current_thread()
-        module = "cloud.offset" if offset else "cloud.isolate"
-        origin = module+".source" if offset or name == "isolate" else f"cloud.replan.{name}_source"
-        review = patch(module+".check_source") if cfg["phase"] == "adjust" else contextlib.nullcontext()
+        module = "cloud.offset" if offset else f"cloud.{name}"
+        origin = module+".source" if offset or name in ("isolate", "receiver") else f"cloud.replan.{name}_source"
+        review = patch(module+".check_source") if cfg["phase"] in ("adjust", "receiver") else contextlib.nullcontext()
         prior = dict(key="prior", summary={"updates": 1, "adapter": "one"}, pins={})
         continued = dict(key="continued", parent=prior["summary"], summary={"updates": 48, "adapter": "continued"},
                          pins={}, controller="primed")
@@ -470,7 +484,8 @@ class LaunchTests(unittest.TestCase):
                         launch.launch(cfg, name, **opts)
                 adapters.return_value = (continued, None)
                 inputs.assert_not_called()
-                with patch("cloud.offset.check_source", side_effect=[None, None, ValueError]):
+            if offset or name in ("isolate", "receiver"):
+                with patch(module+".check_source", side_effect=[None]*(n-1)+[ValueError]):
                     with self.assertRaisesRegex(launch.Blocked, "recordings"):
                         launch.launch(cfg, name, **opts)
                 usage.assert_not_called()
@@ -1212,7 +1227,7 @@ class LaunchTests(unittest.TestCase):
     def test_station_trials_require_linked_recordings(self):
         with tempfile.TemporaryDirectory() as root:
             video = dict(tag="station-blades", sha256="a"*64, size_bytes=321)
-            for experiment in ("bend", "tolerance", "margin", *SHALLOW, *DUAL_ARM, "offset", "isolate", "adjust"):
+            for experiment in ("bend", "tolerance", "margin", *SHALLOW, *DUAL_ARM, "offset", "isolate", "adjust", "receiver"):
                 with self.subTest(experiment=experiment):
                     key = artifacts.new_id()
                     path = Path(root) / key

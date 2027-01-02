@@ -477,11 +477,14 @@ def _batch_starts(experiment, plate, grid):
         if (plate, grid) == ("B", "all"):
             starts = [("B", g) for g in ("core16", "core32", "speed16", "speed32")]
         valid = all(isolate.valid_grid(p, g) for p, g in starts)
-    elif experiment in ("offset", "adjust"):
-        from cloud import offset
+    elif experiment in ("offset", "adjust", "receiver"):
+        if experiment == "receiver":
+            from cloud.receiver import valid_grid
+        else:
+            from cloud.offset import valid_grid
         if (plate, grid) == ("AB", "all"):
             starts = [("A", "valid1"), ("A", "valid2"), ("B", "valid1")]
-        valid = all(offset.valid_grid(p, g) for p, g in starts)
+        valid = all(valid_grid(p, g) for p, g in starts)
     else:
         from cloud import replan
         groups = {"cross": ("fixed", "repeat"), "retention": ("core", "mix")}[experiment]
@@ -500,7 +503,9 @@ def _launch_batch(cfg, rows, experiment, starts, pins, commit, video_draft, draf
     volume = volume_name()
     inputs = {}
     adapters = {}
-    if experiment == "isolate":
+    if experiment == "receiver":
+        from cloud.receiver import check_source, source
+    elif experiment == "isolate":
         from cloud.isolate import check_source, source
     elif experiment in ("offset", "adjust"):
         from cloud.offset import check_source, source
@@ -518,13 +523,13 @@ def _launch_batch(cfg, rows, experiment, starts, pins, commit, video_draft, draf
     for plate, grid in starts:
         try:
             replay = dict(source(plate, grid, pins, lookup, volume, **options), **adapters)
-            if experiment in ("offset", "adjust", "isolate"):
+            if experiment in ("offset", "adjust", "isolate", "receiver"):
                 check_source(plate, replay)
         except (IndexError, KeyError, OSError, StopIteration, TypeError, ValueError):
             raise Blocked("Unable to verify the seating recordings.") from None
         if (replay.get("controller") != "primed" or replay.get("experiment") != experiment
                 or replay.get("grid") != grid or replay.get("pins") != pins
-                or experiment == "isolate" and any(k in replay for k in ("key", "summary", "parent", "prior_key"))):
+                or experiment in ("isolate", "receiver") and any(k in replay for k in ("key", "summary", "parent", "prior_key"))):
             raise Blocked("Changed seating comparison.")
         inputs[artifacts.new_id()] = plate, grid, replay
     if len(inputs) != len(starts):
@@ -873,13 +878,13 @@ def main():
     run = cmds.add_parser("run")
     run.add_argument("experiment", choices=tuple(PHASE), nargs="?", default="reference")
     run.add_argument("--plate", choices=("A", "B", "AB"), default="A",
-                     help="AB selects combined handoff, contact or parallel seating, retention and offset checks.")
+                     help="AB selects combined handoff, contact or parallel seating, retention, offset and receiver checks.")
     run.add_argument("--tool", choices=("hook", "probe"), default="hook")
     run.add_argument("--video-draft", metavar="TAG", help="Existing GitHub draft for the station MP4")
     run.add_argument("--replay-from", metavar="ID", help="Source recording or comma-separated A,B handoff recordings")
     run.add_argument("--grid", help="Handoff, replan or speed grid. For AB, cross accepts fixed, repeat or measured. "
                                      "Retention accepts core, mix or all. Append a start number to core or mix "
-                                     "for a single worker. Offset and adjust take all for AB, valid1 for A or B, "
+                                     "for a single worker. Offset, adjust and receiver take all for AB, valid1 for A or B, "
                                      "or valid2 for A. Isolate takes B with all, core16, core32, speed16 or speed32.")
     run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning.")
     run.add_argument("--reload", action="store_true", help="Recheck the private LoRA adapter without training.")
