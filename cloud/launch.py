@@ -20,8 +20,9 @@ import warnings
 
 from cloud import artifacts
 from cloud.trials import DUAL_ARM, SHALLOW
-from cloud.worker import (BOUNDED, COLLECTION, DIAGNOSTICS, GPU, HANDOFF_CONTACT, HANDOFF_SWEEPS, INFERENCE, PAIRED,
-                          PARALLEL, POLICY, REPLANS, TRAINING, worker_cores, worker_memory_gib, worker_timeout)
+from cloud.worker import (BOUNDED, COLLECTION, DIAGNOSTICS, GPU, HANDOFF_CONTACT, HANDOFF_SWEEPS, INFERENCE,
+                          LIVE_OFFSETS, PAIRED, PARALLEL, POLICY, REPLANS, TRAINING,
+                          worker_cores, worker_memory_gib, worker_timeout)
 
 PRIVATE = Path(".private")
 LEDGER = PRIVATE / "ledger.jsonl"
@@ -477,7 +478,7 @@ def _batch_starts(experiment, plate, grid):
         if (plate, grid) == ("B", "all"):
             starts = [("B", g) for g in ("core16", "core32", "speed16", "speed32")]
         valid = all(isolate.valid_grid(p, g) for p, g in starts)
-    elif experiment in ("offset", "adjust", "receiver"):
+    elif experiment in (*LIVE_OFFSETS, "receiver"):
         if experiment == "receiver":
             from cloud.receiver import valid_grid
         else:
@@ -507,7 +508,7 @@ def _launch_batch(cfg, rows, experiment, starts, pins, commit, video_draft, draf
         from cloud.receiver import check_source, source
     elif experiment == "isolate":
         from cloud.isolate import check_source, source
-    elif experiment in ("offset", "adjust"):
+    elif experiment in LIVE_OFFSETS:
         from cloud.offset import check_source, source
         continued, _ = _approach_source(rows, "approachcheck")
         prior = _validation_source(rows)
@@ -519,11 +520,11 @@ def _launch_batch(cfg, rows, experiment, starts, pins, commit, video_draft, draf
     else:
         from cloud import replan
         source = replan.retention_source if experiment == "retention" else replan.cross_source
-    options = {"adjust": True} if experiment == "adjust" else {}
+    options = {experiment: True} if experiment in ("adjust", "livearms") else {}
     for plate, grid in starts:
         try:
             replay = dict(source(plate, grid, pins, lookup, volume, **options), **adapters)
-            if experiment in ("offset", "adjust", "isolate", "receiver"):
+            if experiment in (*LIVE_OFFSETS, "isolate", "receiver"):
                 check_source(plate, replay)
         except (IndexError, KeyError, OSError, StopIteration, TypeError, ValueError):
             raise Blocked("Unable to verify the seating recordings.") from None
@@ -884,8 +885,9 @@ def main():
     run.add_argument("--replay-from", metavar="ID", help="Source recording or comma-separated A,B handoff recordings")
     run.add_argument("--grid", help="Handoff, replan or speed grid. For AB, cross accepts fixed, repeat or measured. "
                                      "Retention accepts core, mix or all. Append a start number to core or mix "
-                                     "for a single worker. Offset, adjust and receiver take all for AB, valid1 for A or B, "
-                                     "or valid2 for A. Isolate takes B with all, core16, core32, speed16 or speed32.")
+                                     "for a single worker. Offset, adjust, livearms and receiver take all for AB, "
+                                     "valid1 for A or B, or valid2 for A. Isolate takes B with all, core16, core32, "
+                                     "speed16 or speed32.")
     run.add_argument("--fixed-kernels", action="store_true", help="Disable XLA GPU autotuning.")
     run.add_argument("--reload", action="store_true", help="Recheck the private LoRA adapter without training.")
     run.add_argument("--primed", action="store_true", help="Run both policies with the demonstration tracker.")

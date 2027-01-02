@@ -105,6 +105,55 @@ class OffsetTests(unittest.TestCase):
         self.assertEqual(o._deltas(a, b), dict(common=16, arms=[3], clips=[4, 12]))
         self.assertEqual(o._deltas(a, dict(b, frames=4)), dict(common=4, arms=[3], clips=[]))
 
+    def test_live_arms_pin_the_picker_correction_and_check_unused_previews(self):
+        results = controls()
+        for dx, fixed, live in zip(o.OFFSETS, results[::2], results[1::2]):
+            for item in (fixed, live):
+                item.update(seed=1007, matched_reference=True)
+            live.update(matched_first=True, matched_reset=True, requests=4,
+                        calls=[dict(noise=i, dx=dx) for i in range(4)])
+        src = dict(experiment="livearms", state=row(), seed=1007, grid="valid1", pins={}, adapters=[],
+                   recording=o.REFERENCES["A", "valid1"], noise=list(range(4)), prefix=bytes(2*o.WIDTH))
+        protocol = dict(grid="valid1", recording=src["recording"], adapters=[], split=o.adapt.digest({}),
+                        compiler_flag=o.pi05.FIXED_KERNELS, opening_sha256=o.hashlib.sha256(src["prefix"]).hexdigest(),
+                        offsets_um=list(o.OFFSETS), progressive=True, nodes=96, after_first=16, fixed_strides=1.775,
+                        picker_schedule="fixed", baseline=o.BASELINES["A", "valid1"])
+        doc = dict(plate="A", experiment="adjust", replay_identical=True, protocol=protocol, results=results)
+        src["checks"] = o._checks(doc, "A", src)
+        for obj, change in ((doc, dict(experiment="offset")), (protocol, dict(picker_schedule="live")),
+                            (results[3], dict(matched_first=False)), (results[4], dict(matched_reference=False))):
+            with patch.dict(obj, change), self.assertRaises(ValueError):
+                o._checks(doc, "A", src)
+        # Keep live arm commands free to differ, including in the last unused preview.
+        data = bytearray.fromhex(results[1]["applied"])
+        last = 4*o.CHUNK-o.WIDTH
+        o.collection.JOINTS.pack_into(data, last, *row(arm=.5))
+        results[1]["applied"] = data.hex()
+        o._compare(results, src)
+        for k, message in ((last+24, "Picker"), (last+52, "Receiver"), (4*o.CHUNK+4, "lift")):
+            bad = bytearray(data)
+            bad[k] ^= 1
+            with patch.dict(results[1], applied=bad.hex()), self.assertRaisesRegex(ValueError, message):
+                o._compare(results, src)
+
+    def test_both_clips_follow_the_absolute_clock_across_replans(self):
+        pack = o.collection.JOINTS.pack
+        steps = [0, 95.04]+[270]*10+[135]+[0]*15
+        previous = None
+        for frame in (0, 4, 8, 12):
+            raw = pack(*row(clip=.1))*16
+            tape = b"".join(pack(*row(clip=q/380)) for q in steps[frame:frame+16])
+            def audit(applied):
+                o.replan._audit("seat", frame, raw, applied, bytes(2*o.WIDTH), previous,
+                                fixed_picker=True, fixed_receiver=True)
+            audit(tape)
+            for joint in (6, 13):
+                bad = bytearray(tape)
+                bad[15*o.WIDTH+4*joint] ^= 1
+                with self.assertRaisesRegex(ValueError, "aperture"):
+                    audit(bad)
+            previous = tape
+
     @patch.object(o.replan, "_audit")
     @patch.object(o.handoff, "_chunk_hash", return_value="ok")
     def test_four_live_updates_then_scripted_lift(self, _, audit):

@@ -687,6 +687,20 @@ The three A100 workers repeat the original pairs with live inference. The picker
 
 Check `matched_reference` on every fixed run and `matched_reset` and `matched_first` on every live run against the original offset recordings. The [checker](../cloud/offset.py) compares the left clip with the paired fixed tape, including previews. Later predictions may differ as the controller observes its own motion.
 
+### Live arms with fixed clips
+
+Phase `livearms` uses the three [picker correction](#picker-clearance-on-b1) recordings to check the starting images, first predictions and fixed-speed trajectories. It also needs the two private adapters and their original split. Set `$tag` to a fresh GitHub draft.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m cloud.launch run livearms --plate AB --grid all --tool hook --fixed-kernels --primed --video-draft $tag
+```
+
+Three A100 workers start together. Each compares both controllers at −25, 0 and +25 µm along X from the same initial joints. Select a single worker with `--plate A --grid valid1`, `--plate A --grid valid2` or `--plate B --grid valid1`. A uses the 49-update adapter and B uses the one-update adapter. Compare controllers within each pair.
+
+Both approaches use two common opening arm targets. The fixed arm controller advances 1.775 strides per command. In `--offset` mode `arms`, [C++](../src/simulation/preview.h) bounds π0.5 arm motion to the approach axes and replaces both clip channels with the fixed schedule before interpolation. The policy sees new camera views and joints at commands 0, 4, 8 and 12 unless a guard stops the run. The lift and hold are scripted.
+
+Check `matched_reference` on each fixed trial, `matched_reset` and `matched_first` on each live trial, and `lift.passed` on both. [The comparison](../cloud/offset.py) checks every clip command and preview against fixed speed and compares the lift commands byte for byte. To test whether the bounded arms responded to the shift, inspect `from_nominal.arms` and compare the applied preview targets across offsets. A changed raw prediction can still produce the same bounded motion.
+
 ### Receiver clip
 
 Use the three [picker correction](#picker-clearance-on-b1) recordings and a fresh GitHub draft. Phase `receiver` starts one CPU worker each for A1, A2 and B1. To run a single start, specify plate A or B and grid `valid1`, or A and `valid2`.

@@ -17,6 +17,16 @@ OFFSETS = (-25, 0, 25)
 TITLES = {"fixed": "Fixed speed", "live": "Live π0.5"}
 FIXED_PICKER = ("During seating, π0.5 drives both arms and the right clip. The left clip follows the fixed schedule. "
                 "Both use the same 1.50 mm lift.")
+FIXED_CLIPS = ("Live π0.5 sets bounded arm speeds during seating only. Both approaches use fixed schedules for both clips "
+               "and the same 1.50 mm lift.")
+
+
+def _fixed_clips(row):
+    picker = row.get("picker_schedule") == "fixed"
+    receiver = row.get("receiver_schedule") == "fixed"
+    if receiver and not picker:
+        raise ValueError("Unexpected receiver-only schedule")
+    return "both" if receiver else "left" if picker else "none"
 
 
 def _pairs(plate, results):
@@ -36,8 +46,8 @@ def _pairs(plate, results):
         pairs.setdefault(offset, {})[key] = c
     if len(pairs)*2 != len(results) or any(p.keys() != TITLES.keys() for p in pairs.values()):
         raise ValueError("Missing fixed or live comparison")
-    if len({p["live"].get("picker_schedule") == "fixed" for p in pairs.values()}) != 1:
-        raise ValueError("Mixed picker schedules")
+    if len({_fixed_clips(p["live"]) for p in pairs.values()}) != 1:
+        raise ValueError("Mixed clip schedules")
     return [[pairs[d][key] for key in TITLES] for d in sorted(pairs)]
 
 
@@ -63,7 +73,7 @@ def _shift(offset):
 
 def _frame(build, pair, times, clock, span, t):
     c = pair[0]
-    corrected = pair[1].get("picker_schedule") == "fixed"
+    fixed = _fixed_clips(pair[1])
     canvas, draw = _page(c["plate"], c["mode"][-1], "Alignment",
                          f"Simulation   {1000*t:.4f} ms    ·    30 Hz")
     _text(draw, 805, 46, "Plate X", 24, MUTED)
@@ -79,8 +89,8 @@ def _frame(build, pair, times, clock, span, t):
         frame, exposure, replans, ended = _exposure(c, t)
         title = TITLES[c["variant"]]
         source = f"Replies   {min(4, replans+1)} / 4" if c["live"] else "No model input"
-        if corrected and c["live"]:
-            source = "Fixed left clip   ·   "+source
+        if c["live"] and fixed != "none":
+            source = ("Both clips fixed" if fixed == "both" else "Fixed left clip")+"   ·   "+source
         _text(draw, x, 117, title, 28, bold=True)
         _text(draw, x+230, 117, source, 22, MUTED)
         _text(draw, x+width, 117, f"Camera   {1000*exposure:.4f} ms", 21, MUTED, right=True)
@@ -101,7 +111,7 @@ def _frame(build, pair, times, clock, span, t):
             _text(draw, x+60+round((width-64)*clock[k]/clock[-1]), 798, label, 18, MUTED, right=True)
         _lift_metrics(draw, x, width, c["lift"], ended)
     draw.line((40, 947, 1880, 947), fill=LINE, width=2)
-    caption = (FIXED_PICKER if corrected else
+    caption = (FIXED_CLIPS if fixed == "both" else FIXED_PICKER if fixed == "left" else
                "Same starting joints and first two arm targets. Live updates end after seating. Both use the same 1.50 mm picker lift.")
     _text(draw, 40, 978, caption, 23)
     _text(draw, 40, 1016, "Lines show minimum swept clearance by arm. Cameras freeze at each stop. Dashes mark unavailable measurements.", 23, MUTED)
@@ -140,7 +150,11 @@ def compose(build, plate, results):
 def render_report(run, tag):
     data = json.loads((run/"summary.json").read_text())
     pairs = _pairs(data["plate"], data["results"])
-    corrected = pairs[0][1].get("picker_schedule") == "fixed"
+    fixed = _fixed_clips(pairs[0][1])
+    if (("protocol" in data and _fixed_clips(data["protocol"]) != fixed)
+            or data.get("experiment") == "livearms" and fixed != "both"):
+        raise ValueError("Clip schedules disagree with the report protocol")
+    suffix = {"both": " · arms only", "left": " · fixed left clip", "none": ""}[fixed]
     rows = []
     for pair in pairs:
         for c in pair:
@@ -148,7 +162,7 @@ def render_report(run, tag):
             tracked = s["node"] >= 0 and s["samples"]
             held = tracked and s["hold_samples"]
             status, _ = _lift_verdict(dict(c, trace=[terminal]))
-            label = TITLES[c["variant"]]+(" · fixed left clip" if corrected and c["live"] else "")
+            label = TITLES[c["variant"]]+(suffix if c["live"] else "")
             values = [_shift(c["offset_um"]), label, c["requests"], status,
                       f'{1000*c["elapsed_s"]:.4f}', *(f'{1e6*terminal[k+"_margin_m"]:.3f}' for k, _ in SIDES),
                       f'{1000*c["both_final_s"]:.3f}', f'{1e6*s["peak_m"]:.2f}' if tracked else "—",
@@ -158,9 +172,12 @@ def render_report(run, tag):
             rows.append("<tr>"+"".join(f"<td>{escape(str(v))}</td>" for v in values)+"</tr>")
     c = data["results"][0]
     title = f'Plate alignment on {c["plate"]}{c["mode"][-1]}'
-    if corrected:
+    if fixed == "both":
+        title += " with both clip schedules fixed"
+    elif fixed == "left":
         title += " with a fixed left clip schedule"
-    note = FIXED_PICKER if corrected else "Only the live approach queries π0.5 during seating. Both use the same 1.50 mm lift."
+    note = (FIXED_CLIPS if fixed == "both" else FIXED_PICKER if fixed == "left" else
+            "Only the live approach queries π0.5 during seating. Both use the same 1.50 mm lift.")
     policy = _policy(tag).replace("script-src 'unsafe-inline'", "script-src 'none'")
     html = f"""<!doctype html><html lang="en"><meta charset="utf-8">{policy}
 <title>{title}</title><style>body{{font:16px system-ui;max-width:1240px;margin:2em auto;color:#18384a}}

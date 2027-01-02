@@ -284,6 +284,22 @@ class LaunchTests(unittest.TestCase):
                 launch.check(cfg, [], 0, 0, other)
         command.assert_not_called()
 
+    def test_live_arms_require_separate_gpu_reservations(self):
+        cfg = dict(self.cfg, phase="livearms", gpu_second=2, gpu_overhead=7, gpu_reserve=280000,
+                   max_runs=3, allocation=840000, lifetime_limit=840000, verified_credit=840000, workspace_limit=840000)
+        self.assertEqual(launch.PHASE["livearms"], "livearms")
+        self.assertIn("livearms", launch.GPU)
+        self.assertEqual(launch.estimate(cfg), (78*1368, 78*3542+7))
+        row = dict(event="reserve", phase="livearms", experiment="livearms", amount=280000)
+        self.assertEqual(launch.check(cfg, [row]*2, 0, 0, "livearms"), 280000)
+        with self.assertRaisesRegex(launch.Blocked, "run limit"):
+            launch.check(cfg, [row]*3, 0, 0, "livearms")
+        for other in ("adjust", "offset", "receiver"):
+            with self.assertRaises(launch.Blocked):
+                launch.check(dict(cfg, phase=other), [], 0, 0, "livearms")
+            with self.assertRaises(launch.Blocked):
+                launch.check(cfg, [], 0, 0, other)
+
     @patch("cloud.launch.command", side_effect=AssertionError)
     def test_clearance_grids_require_matching_plates_and_fixed_kernels(self, command):
         self.assertEqual(launch.PHASE["receiver"], "receiver")
@@ -291,7 +307,7 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(launch.estimate(dict(self.cfg, phase="receiver")), (24*1440, 24*3722+50))
         starts_ab = [("A", "valid1"), ("A", "valid2"), ("B", "valid1")]
         cases = [("isolate", "B", [("B", g) for g in ("core16", "core32", "speed16", "speed32")]),
-                 ("adjust", "AB", starts_ab), ("receiver", "AB", starts_ab)]
+                 ("adjust", "AB", starts_ab), ("receiver", "AB", starts_ab), ("livearms", "AB", starts_ab)]
         for name, plate, starts in cases:
             self.assertEqual(launch._batch_starts(name, plate, "all"), starts)
             for p, g in starts:
@@ -310,14 +326,14 @@ class LaunchTests(unittest.TestCase):
     def test_batches_preflight_all_reservations_and_keep_parallel_successes(self):
         for name, group in (("cross", "fixed"), ("retention", "core"), ("retention", "mix"),
                             ("retention", "all"), ("offset", "all"), ("adjust", "all"), ("isolate", "all"),
-                            ("receiver", "all")):
+                            ("receiver", "all"), ("livearms", "all")):
             with self.subTest(name=name, group=group):
                 self._check_batch(name, group)
 
     @patch("subprocess.run")
     def test_offset_workers_validate_live_inputs_before_build(self, execute):
         from cloud.worker import make_job
-        for name in ("offset", "adjust"):
+        for name in ("offset", "adjust", "livearms"):
             with self.subTest(name=name):
                 execute.reset_mock()
                 self._check_live_worker(make_job, execute, name)
@@ -328,7 +344,7 @@ class LaunchTests(unittest.TestCase):
         with patch.dict("sys.modules", {"modal": sdk}):
             app, job = make_job("example", name)
         limits = app.function.call_args.kwargs
-        cpu, timeout = (12, 3420) if name == "adjust" else (8, 3600)
+        cpu, timeout = (8, 3600) if name == "offset" else (12, 3420)
         for key, value in dict(block_network=True, max_containers=3, retries=0, cpu=(cpu, cpu), gpu="A100-80GB",
                                memory=(65536, 65536), timeout=timeout, startup_timeout=120, scaledown_window=2).items():
             self.assertEqual(limits[key], value)
@@ -409,7 +425,8 @@ class LaunchTests(unittest.TestCase):
                 self.assertLessEqual(run.call_args.kwargs["remaining"](), 3500)
 
     def _check_batch(self, name, group):
-        offset = name in ("offset", "adjust")
+        offset = name in ("offset", "adjust", "livearms")
+        timeout = 3420 if name in ("adjust", "livearms") else 3600
         plate = "B" if name == "isolate" else "AB"
         starts = launch._batch_starts(name, plate, group)
         n = len(starts)
@@ -424,7 +441,7 @@ class LaunchTests(unittest.TestCase):
         caller = current_thread()
         module = "cloud.offset" if offset else f"cloud.{name}"
         origin = module+".source" if offset or name in ("isolate", "receiver") else f"cloud.replan.{name}_source"
-        review = patch(module+".check_source") if cfg["phase"] in ("adjust", "receiver") else contextlib.nullcontext()
+        review = patch(module+".check_source") if cfg["phase"] in ("adjust", "receiver", "livearms") else contextlib.nullcontext()
         prior = dict(key="prior", summary={"updates": 1, "adapter": "one"}, pins={})
         continued = dict(key="continued", parent=prior["summary"], summary={"updates": 48, "adapter": "continued"},
                          pins={}, controller="primed")
@@ -433,7 +450,7 @@ class LaunchTests(unittest.TestCase):
             return [json.loads(line) for line in launch.LEDGER.read_text().splitlines()][1:]
 
         def source(plate, grid, pins, lookup, volume, **options):
-            self.assertEqual(options, {"adjust": True} if name == "adjust" else {})
+            self.assertEqual(options, {"adjust": {"adjust": True}, "livearms": {"livearms": True}}.get(name, {}))
             replay = dict(experiment=name, grid=grid, controller="primed", pins=pins)
             if offset:
                 from cloud.offset import REFERENCES, WIDTH
@@ -445,7 +462,7 @@ class LaunchTests(unittest.TestCase):
 
         def run(key, commit, plate, tool, tag, *, replay, fixed_kernels, deadline):
             self.assertTrue(fixed_kernels and (launch.PRIVATE/"launch.lock").exists())
-            self.assertEqual(deadline, 3543 if name == "adjust" else 3723)
+            self.assertEqual(deadline, 123+timeout)
             if offset:
                 self.assertEqual(replay["prior_key"], prior["key"])
                 self.assertEqual({k: replay[k] for k in continued}, continued)
@@ -509,7 +526,7 @@ class LaunchTests(unittest.TestCase):
                 original.assert_not_called()
             make.assert_called_once_with("example", name)
             make.return_value[0].run.assert_called_once()
-            timer.assert_called_once_with(3420 if name == "adjust" else 3600, make.return_value[0].stop)
+            timer.assert_called_once_with(timeout, make.return_value[0].stop)
             timer.return_value.start.assert_called_once_with()
             timer.return_value.cancel.assert_called_once_with()
             meter.assert_called_once()
@@ -1227,7 +1244,8 @@ class LaunchTests(unittest.TestCase):
     def test_station_trials_require_linked_recordings(self):
         with tempfile.TemporaryDirectory() as root:
             video = dict(tag="station-blades", sha256="a"*64, size_bytes=321)
-            for experiment in ("bend", "tolerance", "margin", *SHALLOW, *DUAL_ARM, "offset", "isolate", "adjust", "receiver"):
+            for experiment in ("bend", "tolerance", "margin", *SHALLOW, *DUAL_ARM,
+                               "offset", "isolate", "adjust", "receiver", "livearms"):
                 with self.subTest(experiment=experiment):
                     key = artifacts.new_id()
                     path = Path(root) / key
