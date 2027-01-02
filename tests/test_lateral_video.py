@@ -21,13 +21,16 @@ def controls(experiment="lateral"):
     return results
 
 
-def ramps():
+def ramps(experiment="early"):
     rows = []
+    timing = (("short", 2), ("lead", 2)) if experiment == "ramp" else (("current", 4), ("early", 3))
     for control in controls("wrist")[1::2]:
-        for variant, knot in (("current", 4), ("early", 3)):
+        for variant, knot in timing:
             c = trial(control["offset_um"], variant)
+            if experiment == "ramp":
+                c["half_shift_knot"] = 1 if variant == "lead" else None
             gap = min(c["terminal"]["left_margin_m"], c["terminal"]["right_margin_m"])
-            rows.append(dict(c, experiment="early", full_shift_knot=knot, vision=dict(control["vision"]),
+            rows.append(dict(c, experiment=experiment, full_shift_knot=knot, vision=dict(control["vision"]),
                              correction_um=control["correction_um"], gap_m=gap))
     return rows
 
@@ -36,12 +39,12 @@ class LateralVideoTests(unittest.TestCase):
     @patch("cloud.offset_video.os.link")
     @patch("cloud.lateral_video._frame")
     def test_common_clock_and_offset_order(self, frame, link):
-        for exp in ("lateral", "wrist", "early"):
-            variants = ["current", "early"] if exp == "early" else ["fixed", "corrected"]
+        for exp in ("lateral", "wrist", "early", "ramp"):
+            variants = {"early": ["current", "early"], "ramp": ["short", "lead"]}.get(exp, ["fixed", "corrected"])
             for plate, mode, seed in (("A", "valid1", 1007), ("A", "valid2", 1008), ("B", "valid1", 2007)):
                 frame.reset_mock()
                 link.reset_mock()
-                cases = ramps() if exp == "early" else controls(exp)
+                cases = ramps(exp) if exp in ("early", "ramp") else controls(exp)
                 rows = [dict(c, plate=plate, mode=mode, seed=seed) for c in reversed(cases)]
                 self.assertEqual(lateral.compose(MagicMock(), plate, rows), 450)
                 self.assertEqual((frame.call_count, link.call_count), (273, 177))
@@ -76,6 +79,49 @@ class LateralVideoTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             lateral._pairs("A", rows)
 
+    def test_reject_mislabelled_lead_or_unmatched_wrist_estimate(self):
+        rows = ramps("ramp")
+        for index, change in ((0, dict(half_shift_knot=1)), (1, dict(half_shift_knot=None)),
+                              (1, dict(full_shift_knot=3)), (1, dict(variant="early")),
+                              (1, dict(vision=dict(rows[0]["vision"], right_um=-21)))):
+            with patch.dict(rows[index], change), self.assertRaises(ValueError):
+                lateral._pairs("A", rows)
+        del rows[0]["half_shift_knot"]
+        with self.assertRaises(ValueError):
+            lateral._pairs("A", rows)
+
+    @patch("cloud.offset_video._draw_frame")
+    def test_ramp_captions_distinguish_first_preview_from_shared_target(self, draw):
+        pair = ramps("ramp")[:2]
+        lateral._frame(Path("build"), pair, [], [], (0, 80), 0)
+        labels, caption = draw.call_args.args[-2:]
+        self.assertEqual(labels(pair[0], 0), ("Short ramp", "X target at 33 ms   0.00 µm"))
+        self.assertEqual(labels(pair[1], 0), ("Lead ramp", "X target at 33 ms   -11.45 µm"))
+        self.assertIn("Both X targets at 67 ms   -22.90 µm", caption)
+
+    def test_ramp_report_names_shared_initial_target_and_signed_change(self):
+        rows = ramps("ramp")
+        rows[1]["terminal"]["left_margin_m"] = rows[1]["gap_m"] = 27e-6
+        for c in rows:
+            del c["trace"]
+        protocol = dict(full_shift_knot=2, lead_half_shift_knot=1)
+        data = dict(plate="A", experiment="ramp", results=rows[::-1], protocol=protocol)
+        with tempfile.TemporaryDirectory() as root:
+            run = Path(root)/("art_"+"a"*32)
+            run.mkdir()
+            (run/"summary.json").write_text(json.dumps(data))
+            lateral.render_report(run, "station-ramp")
+            page = (run/"report.html").read_text(encoding="utf8")
+            self.assertIn("share the initial target", page)
+            self.assertNotIn("first two arm targets", page)
+            self.assertIn("Both command the full shift at 67 ms.", page)
+            self.assertIn("Lead ramp</td><td>-22.90</td><td>27.000</td><td>+2.000", page)
+            self.assertIn("Short ramp</td><td>-22.90</td><td>25.000</td><td>—", page)
+            protocol["lead_half_shift_knot"] = 2
+            (run/"summary.json").write_text(json.dumps(data))
+            with self.assertRaises(ValueError):
+                lateral.render_report(run, "station-ramp")
+
     @patch("cloud.offset_video._camera")
     @patch("cloud.offset_video._page", return_value=(MagicMock(), MagicMock()))
     @patch("cloud.offset_video._text")
@@ -106,6 +152,7 @@ class LateralVideoTests(unittest.TestCase):
             (run/"summary.json").write_text(json.dumps(data))
             lateral.render_report(run, "station-early")
             page = (run/"report.html").read_text(encoding="utf8")
+            self.assertIn("first two arm targets", page)
             self.assertIn("Earlier ramp</td><td>-22.90</td><td>24.000</td><td>-1.000", page)
             self.assertIn("Earlier ramp</td><td>0.00</td><td>60.000</td><td>—", page)
             self.assertIn("Plate clearance", page)

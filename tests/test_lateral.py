@@ -60,6 +60,13 @@ class LateralTests(unittest.TestCase):
             l.check_source("A", s)
             self.assertEqual(s["recording"], l.WRIST["A","valid1"])
             self.assertEqual(s["controls"], [l._timing_reference(r) for r in results[1::2]])
+            ramp = l.source("A", "valid1", {}, None, None, ramp=True)
+            l.check_source("A", ramp)
+            self.assertEqual(ramp["estimates"], s["estimates"])
+            self.assertEqual(ramp["controls"], s["controls"])
+            self.assertEqual(ramp["tapes"], [bytes.fromhex(r["applied"]) for r in results[1::2]])
+            with self.assertRaises(ValueError):
+                l.source("A", "valid1", {}, None, None, early=True, ramp=True)
             for item, change in ((p, dict(full_shift_knot=3)), (results[1], dict(gap_m=2.)),
                                  (results[3], dict(correction_um=1)), (results[5], dict(variant="fixed"))):
                 with patch.dict(item, change), self.assertRaises(ValueError):
@@ -85,6 +92,28 @@ class LateralTests(unittest.TestCase):
         for change in (dict(vision={}), dict(correction_um=-22), dict(full_shift_knot=4), dict(states=[[1]*61])):
             with self.assertRaises(ValueError):
                 l._audit(current, dict(early, **change), early=True)
+
+    def test_ramps_differ_at_target_one_only(self):
+        base = dict(fixed_run(), gap_m=1., full_shift_knot=2, vision=l._estimate(-23,-23,-23,-23,1), correction_um=-23)
+        original = bytes.fromhex(base["applied"])
+        source = dict(tapes=[original], resets=[base["reset_rgb"]], scenes=[l.adapt.digest(base["scene"])],
+                      estimates=[base["vision"]], controls=[l._timing_reference(base)])
+        tape = bytearray(original)
+        for k in (2, 3):
+            tape[k*l.WIDTH+4] = 1
+        short = dict(base, applied=tape.hex(), half_shift_knot=None)
+        tape[l.WIDTH+4] = 1
+        lead = dict(base, applied=tape.hex(), half_shift_knot=1)
+        l._audit_ramp(source, 0, short, lead)
+        l._audit_ramp(source, 0, short, dict(lead, applied=tape[:l.replan.CHUNK].hex()))
+        for i in (0, l.WIDTH+4, l.WIDTH+24, 2*l.WIDTH+4, 3*l.WIDTH+4, 4*l.WIDTH+4, len(tape)-1):
+            bad = tape.copy()
+            bad[i] ^= 1
+            with self.assertRaises(ValueError):
+                l._audit_ramp(source, 0, short, dict(lead, applied=bad.hex()))
+        for change in (dict(vision={}), dict(half_shift_knot=None), dict(scene={}), dict(offset_um=25)):
+            with self.assertRaises(ValueError):
+                l._audit_ramp(source, 0, short, dict(lead, **change))
 
     def test_correction_keeps_reset_and_both_clips(self):
         control = fixed_run()

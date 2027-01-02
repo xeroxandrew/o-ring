@@ -183,7 +183,8 @@ def render_report(run, tag):
     _write_report(run, tag, pairs, title, "Fixed speed uses no model input. "+note, ("Approach", "Replies"), columns)
 
 
-def _write_report(run, tag, pairs, title, note, headings, columns):
+def _write_report(run, tag, pairs, title, note, headings, columns, *,
+                  opening="The arms start at the same joints and share the first two arm targets."):
     headers = "".join(f"<th>{escape(h)}</th>" for h in headings)
     rows = []
     for pair in pairs:
@@ -204,7 +205,7 @@ def _write_report(run, tag, pairs, title, note, headings, columns):
 <title>{title}</title><style>body{{font:16px system-ui;max-width:1240px;margin:2em auto;color:#18384a}}
 video,table{{width:100%}}div{{overflow:auto}}table{{border-collapse:collapse;font-variant-numeric:tabular-nums}}
 td,th{{text-align:right;padding:7px;border-bottom:1px solid #ccd9dd}}tr:nth-child(even){{background:#edf6f6}}
-</style><h1>{title}</h1><p>The plate shifts along X. The arms start at the same joints and share the first two arm targets.
+</style><h1>{title}</h1><p>The plate shifts along X. {escape(opening)}
 {escape(note)}</p>
 {player(run.name, tag)}<div><table><tr><th>Plate X</th>{headers}<th>Result</th>
 <th>End (ms)</th><th>Left (µm)</th><th>Right (µm)</th><th>Final contact (ms)</th><th>Peak (µm)</th>
