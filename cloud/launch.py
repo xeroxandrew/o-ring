@@ -222,10 +222,10 @@ def command(*args):
 
 
 @contextlib.contextmanager
-def _deadline(app):
+def _deadline(app, experiment="bounded"):
     # Infrastructure restarts get a new function timeout, even with retries=0.
     # One deadline covers the whole batch, including replacement containers.
-    seconds = worker_timeout("bounded")
+    seconds = worker_timeout(experiment)
     deadline = time.time() + seconds
     timer = threading.Timer(seconds, app.stop)
     timer.start()
@@ -548,7 +548,7 @@ def _launch_batch(cfg, rows, experiment, starts, pins, commit, video_draft, draf
     remaining = set(inputs)
     failed = 0
     try:
-        with app.run(), _deadline(app) as deadline, ThreadPoolExecutor(max_workers=len(inputs)) as pool:
+        with app.run(), _deadline(app, experiment) as deadline, ThreadPoolExecutor(max_workers=len(inputs)) as pool:
             runs = {pool.submit(job.remote, key, commit, plate, "hook", video_draft,
                                 replay=replay, fixed_kernels=True, deadline=deadline): key
                     for key, (plate, _, replay) in inputs.items()}

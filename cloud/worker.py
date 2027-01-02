@@ -57,6 +57,9 @@ COLLECTION = ("collect", "control", "outward", "readback", *PILOT)
 
 
 def worker_cores(experiment):
+    # Six matched trials and six independent C++ replays run concurrently.
+    if experiment == "adjust":
+        return 12
     if experiment in (*TRAINING, *PAIRED, "impact", "pi05refined", "pi05repeat", *COLLECTION):
         return 8
     if experiment in POLICY:
@@ -71,6 +74,8 @@ def worker_memory_gib(experiment):
 
 
 def worker_timeout(experiment):
+    if experiment == "adjust":
+        return 57*60
     if experiment in ("outward", *BOUNDED, *HANDOFF_SWEEPS):
         return 3600
     if experiment == "lora" or experiment in PILOT:

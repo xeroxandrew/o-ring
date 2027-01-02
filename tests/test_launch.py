@@ -321,8 +321,9 @@ class LaunchTests(unittest.TestCase):
         with patch.dict("sys.modules", {"modal": sdk}):
             app, job = make_job("example", name)
         limits = app.function.call_args.kwargs
-        for key, value in dict(block_network=True, max_containers=3, retries=0, cpu=(8, 8), gpu="A100-80GB",
-                               memory=(65536, 65536), timeout=3600, startup_timeout=120, scaledown_window=2).items():
+        cpu, timeout = (12, 3420) if name == "adjust" else (8, 3600)
+        for key, value in dict(block_network=True, max_containers=3, retries=0, cpu=(cpu, cpu), gpu="A100-80GB",
+                               memory=(65536, 65536), timeout=timeout, startup_timeout=120, scaledown_window=2).items():
             self.assertEqual(limits[key], value)
         image = sdk.Image.debian_slim.return_value
         sources = {call.args[1] for call in image.add_local_file.call_args_list}
@@ -430,7 +431,7 @@ class LaunchTests(unittest.TestCase):
 
         def run(key, commit, plate, tool, tag, *, replay, fixed_kernels, deadline):
             self.assertTrue(fixed_kernels and (launch.PRIVATE/"launch.lock").exists())
-            self.assertEqual(deadline, 3723)
+            self.assertEqual(deadline, 3543 if name == "adjust" else 3723)
             if offset:
                 self.assertEqual(replay["prior_key"], prior["key"])
                 self.assertEqual({k: replay[k] for k in continued}, continued)
@@ -493,7 +494,7 @@ class LaunchTests(unittest.TestCase):
                 original.assert_not_called()
             make.assert_called_once_with("example", name)
             make.return_value[0].run.assert_called_once()
-            timer.assert_called_once_with(3600, make.return_value[0].stop)
+            timer.assert_called_once_with(3420 if name == "adjust" else 3600, make.return_value[0].stop)
             timer.return_value.start.assert_called_once_with()
             timer.return_value.cancel.assert_called_once_with()
             meter.assert_called_once()
